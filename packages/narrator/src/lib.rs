@@ -1,4 +1,4 @@
-pub mod groups;
-pub mod model;
+//! Bounded execution service. Product semantics are supplied by owner adapters.
 #[cfg(target_arch = "wasm32")]
-mod wasm;
+mod execution_runtime;
+pub mod runner;

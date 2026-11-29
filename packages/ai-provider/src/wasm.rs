@@ -1,4 +1,6 @@
 //! World-scoped bounded HTTP/SSE adapter. No World writes during generation.
+#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
+mod replies;
 use crate::model::{self, Catalog, Config, Connection, Template};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa_ai_provider::{
@@ -9,17 +11,17 @@ use rintawa_ai_provider::{
 };
 use rintawa_domain_operations::{Caller, Operations};
 use rintawa_inference_contracts::{InferenceChunk, InferenceMessage, InferenceRequest};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin"});
+wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
 use rintawa::engine::{
     host, http_request, preferences, registration, runtime_context, runtime_tasks, secrets,
-    transport,
+    transport, world_data, world_registration, world_system_snapshot,
 };
 const CONTRACT: &str = "rintawa.inference.text";
-const POINT: &str = "rintawa/inference/v1";
+const POINT: &str = "rintawa/ai-provider/v1";
 struct Http {
     handle: u64,
     decoder: OpenAiStreamDecoder,
@@ -36,34 +38,22 @@ enum Work {
     Unstarted,
     Http(Box<Http>),
     Models(Probe),
+    World(u64),
 }
-#[derive(Serialize)]
-#[serde(
-    tag = "status",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-enum ResultValue {
-    Completed {
-        text: String,
-    },
-    #[serde(rename = "completed")]
-    Models {
-        models: Vec<String>,
-        omitted: usize,
-    },
-    Failed {
-        reason: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-    },
-}
+use crate::generation::{Choice, ResultValue, Terminal};
+#[path = "execution.rs"]
+mod execution;
+#[path = "instance_policy.rs"]
+mod instance_policy;
 #[derive(Default)]
 struct State {
+    replies: replies::Replies,
     task: Option<u64>,
     declaration: Option<u64>,
     creation_declaration: Option<u64>,
-    operations: Operations<Work, ResultValue>,
+    execution_declaration: Option<u64>,
+    now: u64,
+    operations: Operations<Work, Terminal>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 struct Provider;
@@ -98,8 +88,11 @@ enum Call {
         config: Config,
         expected: Option<Connection>,
     },
-    BeginGenerate {
-        messages: Vec<InferenceMessage>,
+    BeginSetInstanceDefault {
+        #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+        expected_revision: Option<String>,
+        #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+        model_choice: Option<Choice>,
     },
     Status {
         operation: String,
@@ -184,9 +177,6 @@ fn new_connection_id() -> Result<Uuid, &'static str> {
         .map_err(|_| "unavailable")?;
     Ok(Uuid::from_bytes(bytes))
 }
-fn resolve_connection(world: bool) -> Result<Connection, &'static str> {
-    catalog(world)?.primary()
-}
 fn api_key(connection: &Connection) -> Result<String, &'static str> {
     let value = secrets::read(&connection.secret_path()).map_err(|error| match error {
         secrets::Error::AccessDenied => "secret-read-permission-required",
@@ -216,6 +206,7 @@ fn failed(reason: &str) -> ResultValue {
 }
 impl exports::rintawa::engine::guest::Guest for Provider {
     fn register() {
+        instance_policy::register();
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("inference contract");
         registration::provide_contract(CONTRACT, 1, &[]).expect("provider");
@@ -235,17 +226,19 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
         let Ok(context) = runtime_context::current() else {
             return;
         };
-        if !selected(CONTRACT).is_some_and(|p| same(&p, &context.principal)) {
+        let Ok(now) = host::monotonic_millis() else {
             return;
-        }
+        };
         STATE.with_borrow_mut(|s| {
+            s.now=now;
+            s.operations.retain_terminal(|r|r.expires>now);
             if s.task != Some(handle) {
                 return;
             }
             for id in s.operations.pending_ids() {
                 let outcome = poll(s.operations.work_mut(&id).unwrap());
                 if let Some(result) = outcome {
-                    let _ = s.operations.finish(&id, result);
+                    let _ = s.operations.finish(&id, Terminal::new(result,now));
                 }
             }
             if context.world_id.is_none() {
@@ -254,6 +247,7 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
                 }
                 if let Some(declaration) = s.creation_declaration {
                     for _ in 0..4 {
+                        if !s.replies.flush(){break}
                         let Ok(Some(q)) = transport::next_query(declaration) else { break; };
                         let permitted = selected("rintawa.host.shell").is_some_and(|p| same(&p, &q.caller));
                         let describe = serde_json::from_slice::<Value>(&q.payload).ok() == Some(json!({"method":"describe"}));
@@ -269,10 +263,11 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
                                 serde_json::to_vec(&json!({"componentId":"backend","label":"Ai Provider connections","httpOrigins":origins,"secretRead":paths})).ok()
                             })
                         } else { None };
-                        let _ = transport::reply_query(q.handle, response.as_deref());
+                        if !s.replies.send(q.handle,response.as_deref()){break}
                     }
                 }
             }
+            s.execution_tick(&context);
             let declaration = match s.declaration {
                 Some(d) => d,
                 None => match transport::declare_polled(POINT) {
@@ -284,12 +279,13 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
                 },
             };
             for _ in 0..4 {
+                if !s.replies.flush(){break}
                 let q = match transport::next_query(declaration) {
                     Ok(Some(q)) => q,
                     _ => break,
                 };
                 let response = answer(s.dispatch(&context, &q.caller, &q.payload));
-                let _ = transport::reply_query(q.handle, Some(&response));
+                if !s.replies.send(q.handle,Some(&response)){break}
             }
         });
     }
@@ -309,7 +305,9 @@ impl State {
             Ok(work) => *self.operations.work_mut(&token).unwrap() = work,
             Err(error) => {
                 let _ = self.operations.release(&token, &who);
-                let _ = self.operations.finish(&token, failed(error));
+                let _ = self
+                    .operations
+                    .finish(&token, Terminal::new(failed(error), self.now));
                 return Err(error);
             }
         }
@@ -324,20 +322,33 @@ impl State {
         if bytes.len() > 64 * 1024 {
             return Err("message-too-large");
         }
-        let raw: Value = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
+        let raw: Value = rintawa_execution_contracts::decode(bytes)?;
         if let Some(Value::String(id)) = raw.get("expected").and_then(|v| v.get("id"))
             && !Uuid::parse_str(id).is_ok_and(|p| p.to_string() == *id)
         {
             return Err("invalid-request");
         }
-        let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
+        let call: Call = rintawa_execution_contracts::decode(bytes)?;
         let who = caller(p);
         let settings =
             p.instance_id == context.principal.instance_id && p.component_id == "settings";
         match call {
             Call::Describe => {
                 let data = load_catalog(context.world_id.is_some());
-                let info = data.as_ref().map_err(|e| *e).and_then(|(c, _)| c.primary());
+                let instance_default = context
+                    .world_id
+                    .is_some()
+                    .then(|| instance_policy::own_default(&context.principal))
+                    .transpose()?;
+                let info = data.as_ref().map_err(|e| *e).and_then(|(catalog, _)| {
+                    crate::generation::resolve(
+                        catalog,
+                        None,
+                        instance_default
+                            .as_ref()
+                            .and_then(|(_, choice)| choice.as_ref()),
+                    )
+                });
                 let mut value = json!({"ready":info.is_ok(),"reason":info.err()});
                 if settings {
                     value["worldId"] = json!(context.world_id);
@@ -349,6 +360,10 @@ impl State {
                             .and_then(|(c, _)| c.default_connection_id)
                     );
                     value["catalogError"] = json!(data.err());
+                    if let Some((revision, model_choice)) = instance_default {
+                        value["instanceDefault"] =
+                            json!({"revision":revision,"modelChoice":model_choice});
+                    }
                 }
                 Ok(value)
             }
@@ -361,7 +376,7 @@ impl State {
                     Some(Work::Http(work)) => json!({"status":"pending","text":work.text}),
                     _ => json!({"status":"pending"}),
                 }),
-                Some(v) => serde_json::to_value(v).map_err(|_| "unavailable"),
+                Some(v) => serde_json::to_value(&v.result).map_err(|_| "unavailable"),
             },
             Call::Cancel { operation } => {
                 if let Some(result) = self
@@ -369,7 +384,7 @@ impl State {
                     .status(&operation, &who)
                     .map_err(|_| "invalid-operation")?
                 {
-                    return serde_json::to_value(result).map_err(|_| "unavailable");
+                    return serde_json::to_value(&result.result).map_err(|_| "unavailable");
                 }
                 match self.operations.work_mut(&operation) {
                     Some(Work::Http(work)) => {
@@ -378,12 +393,13 @@ impl State {
                     Some(Work::Models(work)) => {
                         let _ = http_request::close(work.handle);
                     }
+                    Some(Work::World(_)) => return Ok(json!({"status":"pending"})),
                     _ => {}
                 }
                 // The native worker retains its global permit until its blocking
                 // read retires. Releasing this observer cannot bypass that quota.
                 self.operations
-                    .finish(&operation, failed("cancelled"))
+                    .finish(&operation, Terminal::new(failed("cancelled"), self.now))
                     .map_err(|_| "invalid-operation")?;
                 Ok(json!({"status":"failed","reason":"cancelled"}))
             }
@@ -403,7 +419,10 @@ impl State {
                     .release(&operation, &who)
                     .map_err(|_| "invalid-operation")?;
                 if probe {
-                    let _ = self.operations.finish(&operation, failed("probe-released"));
+                    let _ = self.operations.finish(
+                        &operation,
+                        Terminal::new(failed("probe-released"), self.now),
+                    );
                 }
                 Ok(Value::Null)
             }
@@ -582,81 +601,128 @@ impl State {
                     }))
                 })
             }
-            Call::BeginGenerate { messages } => {
-                if context.world_id.is_none()
-                    || !["rintawa.narrator", "rintawa.memory"]
-                        .into_iter()
-                        .any(|contract| selected(contract).is_some_and(|n| same(&n, p)))
-                {
+            Call::BeginSetInstanceDefault {
+                expected_revision,
+                model_choice,
+            } => {
+                if !settings || context.world_id.is_none() {
                     return Err("access-denied");
                 }
-                if self.operations.len() >= 16 {
-                    return Err("limit-exceeded");
+                if model_choice.as_ref().is_some_and(|choice| !choice.valid()) {
+                    return Err("invalid-defaults");
                 }
-                model::validate_messages(&messages)?;
-                let selected_connection = resolve_connection(true)?;
-                let config = selected_connection.config.clone();
-                let connection = config.connection();
-                let request = InferenceRequest::Generate {
-                    model: None,
-                    messages,
-                    max_output_tokens: Some(config.max_output_tokens),
-                    temperature: Some(config.temperature),
-                };
-                let body = selected_connection.generation_body(&request)?;
-                if body.len() > 60 * 1024 {
-                    return Err("prompt-too-large");
-                }
-                let mut headers = vec![
-                    http_request::Header {
-                        name: "content-type".into(),
-                        value: "application/json".into(),
-                    },
-                    http_request::Header {
-                        name: "accept".into(),
-                        value: "text/event-stream".into(),
-                    },
-                ];
-                if config.requires_api_key {
-                    let key = api_key(&selected_connection)?;
-                    headers.push(http_request::Header {
-                        name: "authorization".into(),
-                        value: format!("Bearer {key}"),
-                    });
+                if let Some(choice) = model_choice.as_ref() {
+                    let _ = crate::generation::resolve(&catalog(true)?, Some(choice), None)?;
                 }
                 self.begin(who, vec![], || {
-                    let handle = http_request::start_with_timeout(
-                        &http_request::Request {
-                            method: "POST".into(),
-                            url: connection
-                                .chat_completions_url()
-                                .map_err(|_| "invalid-configuration")?,
-                            headers,
-                            body,
-                            max_response_bytes: 256 * 1024,
-                        },
-                        90_000,
-                    )
-                    .map_err(|e| match e {
-                        http_request::Error::PermissionDenied
-                        | http_request::Error::ForbiddenDestination => "http-permission-required",
-                        _ => "http-unavailable",
-                    })?;
-                    Ok(Work::Http(Box::new(Http {
-                        handle,
-                        decoder: OpenAiStreamDecoder::default(),
-                        text: String::new(),
-                        model: config.model,
-                        ok: false,
-                    })))
+                    let payload =
+                        json!({"expectedRevision":expected_revision,"modelChoice":model_choice});
+                    world_data::submit(instance_policy::SET_DEFAULT, &payload.to_string())
+                        .map(Work::World)
+                        .map_err(|_| "world-unavailable")
                 })
             }
         }
     }
 }
+impl State {
+    fn begin_generation(
+        &mut self,
+        context: &runtime_context::Context,
+        p: &runtime_context::Principal,
+        messages: Vec<InferenceMessage>,
+        model_choice: Option<Choice>,
+    ) -> Result<Value, &'static str> {
+        if context.world_id.is_none()
+            || !instance_policy::permits(&context.principal, p, "generate")
+        {
+            return Err("access-denied");
+        }
+        if self.operations.len() >= 16 {
+            return Err("limit-exceeded");
+        }
+        model::validate_messages(&messages)?;
+        let (_, default_choice) = instance_policy::own_default(&context.principal)?;
+        let selected = crate::generation::resolve(
+            &catalog(true)?,
+            model_choice.as_ref(),
+            default_choice.as_ref(),
+        )?;
+        let config = selected.config.clone();
+        let connection = config.connection();
+        let request = InferenceRequest::Generate {
+            model: None,
+            messages,
+            max_output_tokens: Some(config.max_output_tokens),
+            temperature: Some(config.temperature),
+        };
+        let body = selected.generation_body(&request)?;
+        if body.len() > 60 * 1024 {
+            return Err("prompt-too-large");
+        }
+        let mut headers = vec![
+            http_request::Header {
+                name: "content-type".into(),
+                value: "application/json".into(),
+            },
+            http_request::Header {
+                name: "accept".into(),
+                value: "text/event-stream".into(),
+            },
+        ];
+        if config.requires_api_key {
+            let key = api_key(&selected)?;
+            headers.push(http_request::Header {
+                name: "authorization".into(),
+                value: format!("Bearer {key}"),
+            });
+        }
+        self.begin(caller(p), vec![], || {
+            let handle = http_request::start_with_timeout(
+                &http_request::Request {
+                    method: "POST".into(),
+                    url: connection
+                        .chat_completions_url()
+                        .map_err(|_| "invalid-configuration")?,
+                    headers,
+                    body,
+                    max_response_bytes: 256 * 1024,
+                },
+                90_000,
+            )
+            .map_err(|e| match e {
+                http_request::Error::PermissionDenied
+                | http_request::Error::ForbiddenDestination => "http-permission-required",
+                _ => "http-unavailable",
+            })?;
+            Ok(Work::Http(Box::new(Http {
+                handle,
+                decoder: OpenAiStreamDecoder::default(),
+                text: String::new(),
+                model: config.model,
+                ok: false,
+            })))
+        })
+    }
+}
 fn poll(work: &mut Work) -> Option<ResultValue> {
     match work {
         Work::Unstarted => Some(failed("unavailable")),
+        Work::World(ticket) => match world_data::poll(*ticket) {
+            Ok(world_data::TicketStatus::Pending) => None,
+            Ok(world_data::TicketStatus::Committed) => {
+                let _ = world_data::close(*ticket);
+                Some(ResultValue::Saved { item_ids: vec![] })
+            }
+            Ok(world_data::TicketStatus::Failed(reason)) => {
+                let _ = world_data::close(*ticket);
+                Some(failed(&reason))
+            }
+            Err(_) => {
+                let _ = world_data::close(*ticket);
+                Some(ResultValue::Unknown { item_ids: vec![] })
+            }
+        },
         Work::Models(probe) => {
             for _ in 0..4 {
                 let step = match http_request::poll(probe.handle, 8192) {

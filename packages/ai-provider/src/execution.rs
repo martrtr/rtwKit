@@ -1,0 +1,210 @@
+//! Owner adapter over the SAME HTTP operation pool, keys and native permits.
+use super::*;
+use rintawa_execution_contracts::{self as x, context::INFERENCE};
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Input {
+    messages: Vec<InferenceMessage>,
+    model_choice: Option<Choice>,
+}
+fn descriptor() -> Value {
+    json!({"contract":"rintawa.execution-call@1","operations":[{"operation":"generate","inputSchema":x::context::INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["owner ACL generate; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}}]})
+}
+fn reply(
+    operation: Option<&str>,
+    result: Option<&ResultValue>,
+    text: &str,
+    after: Option<&str>,
+) -> Result<Value, &'static str> {
+    if let Some(after) = after {
+        crate::generation::cursor(Some(after), text)?;
+    }
+    let value = json!({"text":text});
+    let mut r = match result {
+        None => x::ProviderReply {
+            status: x::Status::Pending,
+            operation: operation.map(str::to_owned),
+            output_schema: INFERENCE.into(),
+            value: value.clone(),
+            error: None,
+            receipt: Value::Null,
+            progress: vec![],
+            next: Some(text.len().to_string()),
+        },
+        Some(ResultValue::Completed { .. }) => x::ProviderReply::completed(
+            INFERENCE,
+            value.clone(),
+            json!({"submitted":true,"response":"completed"}),
+        ),
+        Some(ResultValue::Failed { reason, .. }) => x::ProviderReply {
+            status: if reason == "cancelled" {
+                x::Status::Cancelled
+            } else {
+                x::Status::Failed
+            },
+            operation: None,
+            output_schema: INFERENCE.into(),
+            value: value.clone(),
+            error: Some(x::Failure {
+                code: reason.clone(),
+                outcome: x::Outcome::Partial,
+            }),
+            receipt: json!({"submitted":true,"response":"interrupted"}),
+            progress: vec![],
+            next: None,
+        },
+        Some(
+            ResultValue::Models { .. } | ResultValue::Saved { .. } | ResultValue::Unknown { .. },
+        ) => return Err("invalid-operation"),
+    };
+    // Cumulative snapshots are cursor-bound. Empty text is still a valid Stop
+    // observation; no fabricated final text or inference retry.
+    if after != Some(text.len().to_string().as_str()) && !text.is_empty() {
+        r.progress.push(x::ProviderProgress {
+            kind: "text".into(),
+            schema: INFERENCE.into(),
+            value,
+        });
+    }
+    r.next = Some(text.len().to_string());
+    serde_json::to_value(r).map_err(|_| "unavailable")
+}
+impl State {
+    fn release_operation(&mut self, operation: &str, who: &Caller) -> Result<(), &'static str> {
+        self.operations
+            .status(operation, who)
+            .map_err(|_| "invalid-operation")?;
+        self.operations
+            .release(operation, who)
+            .map_err(|_| "invalid-operation")?;
+        Ok(())
+    }
+    pub(super) fn execution_tick(&mut self, context: &runtime_context::Context) {
+        if context.world_id.is_none() {
+            return;
+        }
+        let Some(d) = self.execution_declaration else {
+            self.execution_declaration = transport::declare_polled(x::CALL).ok();
+            return;
+        };
+        for _ in 0..4 {
+            if !self.replies.flush() {
+                break;
+            }
+            let Ok(Some(q)) = transport::next_query(d) else {
+                break;
+            };
+            let response = answer(self.execution_dispatch(context, &q.caller, &q.payload));
+            if !self.replies.send(q.handle, Some(&response)) {
+                break;
+            }
+        }
+    }
+    fn execution_dispatch(
+        &mut self,
+        context: &runtime_context::Context,
+        p: &runtime_context::Principal,
+        bytes: &[u8],
+    ) -> Result<Value, &'static str> {
+        let who = caller(p);
+        match x::decode::<x::ProviderRequest>(bytes)? {
+            x::ProviderRequest::Describe => Ok(descriptor()),
+            x::ProviderRequest::Invoke {
+                operation,
+                input_schema,
+                input,
+                ..
+            } => {
+                let result = (|| {
+                    if operation != "generate" || input_schema != x::context::INFERENCE_INPUT {
+                        return Err("unsupported-operation");
+                    }
+                    let input: Input = x::decode(&x::encode(&input)?)?;
+                    self.begin_generation(context, p, input.messages, input.model_choice)
+                })();
+                match result {
+                    Ok(v) => self.execution_status(
+                        v["operation"].as_str().ok_or("invalid-operation")?,
+                        &who,
+                        None,
+                    ),
+                    Err(code) => Ok(serde_json::to_value(x::ProviderReply {
+                        status: x::Status::Failed,
+                        operation: None,
+                        output_schema: INFERENCE.into(),
+                        value: Value::Null,
+                        error: Some(x::Failure {
+                            code: code.into(),
+                            outcome: x::Outcome::NotStarted,
+                        }),
+                        receipt: Value::Null,
+                        progress: vec![],
+                        next: None,
+                    })
+                    .unwrap()),
+                }
+            }
+            x::ProviderRequest::Status { operation, after } => {
+                self.execution_status(&operation, &who, after.as_deref())
+            }
+            x::ProviderRequest::Release { operation } => {
+                self.release_operation(&operation, &who)?;
+                Ok(Value::Null)
+            }
+            x::ProviderRequest::Cancel { operation, after } => {
+                self.operations
+                    .status(&operation, &who)
+                    .map_err(|_| "invalid-operation")?;
+                if let Some(t) = self
+                    .operations
+                    .terminal_mut(&operation, &who)
+                    .map_err(|_| "invalid-operation")?
+                {
+                    let text = t.result.text().ok_or("invalid-operation")?;
+                    t.result = ResultValue::cancelled(text, after.as_deref())?;
+                } else {
+                    let Some(Work::Http(h)) = self.operations.work_mut(&operation) else {
+                        return Err("invalid-operation");
+                    };
+                    let result = ResultValue::cancelled(&h.text, after.as_deref())?;
+                    let _ = http_request::close(h.handle);
+                    self.operations
+                        .finish(&operation, Terminal::new(result, self.now))
+                        .map_err(|_| "invalid-operation")?;
+                }
+                Ok(json!({"status":"requested"}))
+            }
+        }
+    }
+    fn execution_status(
+        &mut self,
+        operation: &str,
+        who: &Caller,
+        after: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        if let Some(t) = self
+            .operations
+            .status(operation, who)
+            .map_err(|_| "invalid-operation")?
+        {
+            return reply(None, Some(&t.result), t.result.text().unwrap_or(""), after);
+        }
+        let Some(Work::Http(h)) = self.operations.work_mut(operation) else {
+            return Err("invalid-operation");
+        };
+        reply(Some(operation), None, &h.text, after)
+    }
+}
+impl exports::rintawa::engine::world_system::Guest for Provider {
+    fn evaluate(command: String) -> Result<String, exports::rintawa::engine::world_system::Error> {
+        let result = (|| {
+            let envelope: Value = x::decode(command.as_bytes())?;
+            instance_policy::evaluate(&envelope)?
+                .ok_or("unsupported-command")
+                .map(|v| v.to_string())
+        })();
+        result.map_err(|reason| {
+            exports::rintawa::engine::world_system::Error::Rejected(reason.into())
+        })
+    }
+}

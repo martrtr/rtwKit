@@ -121,14 +121,26 @@ export class Client {
     if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
     return handle(await this.request('transport.begin-query', { point, payload: encodeBytes(payload) }));
   }
-  async beginQueryTo(point: string, payload: Uint8Array, expected: Caller): Promise<string> {
+  beginQueryTo(point: string, payload: Uint8Array, expected: Caller): Promise<string> {
+    return this.beginDirectedQuery('transport.begin-query-to', point, payload, expected);
+  }
+  beginQueryPeer(point: string, payload: Uint8Array, expected: Caller): Promise<string> {
+    return this.beginDirectedQuery('transport.begin-query-peer', point, payload, expected);
+  }
+  private async beginDirectedQuery(method: string, point: string, payload: Uint8Array, expected: Caller): Promise<string> {
     if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
     if (!expected || typeof expected.instanceId !== 'string' || typeof expected.componentId !== 'string' || !expected.instanceId || !expected.componentId || expected.instanceId.length > 256 || expected.componentId.length > 256) throw new BridgeError('invalid-request', 'not-started');
-    return handle(await this.request('transport.begin-query-to', { point, payload: encodeBytes(payload), expected: { instanceId: expected.instanceId, componentId: expected.componentId, activation: handle(expected.activation) } }));
+    return handle(await this.request(method, { point, payload: encodeBytes(payload), expected: { instanceId: expected.instanceId, componentId: expected.componentId, activation: handle(expected.activation) } }));
   }
-  async queryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
+  queryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
+    return this.directedQuery(false, point, payload, expected, signal);
+  }
+  queryPeer(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
+    return this.directedQuery(true, point, payload, expected, signal);
+  }
+  private async directedQuery(peer: boolean, point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await this.beginQueryTo(point, payload, expected);
+    const query = await (peer ? this.beginQueryPeer(point, payload, expected) : this.beginQueryTo(point, payload, expected));
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -674,4 +686,46 @@ export class RootBridge {
   async resetLayout(): Promise<unknown> { return this.client.request('ui.layout.reset'); }
   async logout(): Promise<void> { try { await this.client.request('session.close'); } finally { forgetSession(); this.disconnect(); } }
   disconnect(): void { this.#closed = true; clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch); clearTimeout(this.#reconcileTimer); window.removeEventListener('message', this.#receive); for (const binding of this.#frames) this.#detach(binding); this.#socket.close(); this.#rpc.close(); this.client.dispose(); }
+}
+
+/** Strict decoding of bounded application JSON, including opaque nested data. */
+export function parseUniqueJson(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  let offset = 0;
+  const space = () => { while (/\s/.test(text[offset] ?? '') && offset < text.length) offset++; };
+  const string = (): string => {
+    const start = offset++;
+    while (offset < text.length) {
+      const ch = text[offset++];
+      if (ch === '\\') offset++;
+      else if (ch === '"') return JSON.parse(text.slice(start, offset)) as string;
+    }
+    throw SyntaxError('invalid JSON string');
+  };
+  const scan = (depth: number): void => {
+    if (depth > 128) throw SyntaxError('JSON nesting limit');
+    space();
+    const ch = text[offset];
+    if (ch === '"') { string(); return; }
+    if (ch === '{') {
+      offset++; space(); const keys = new Set<string>();
+      while (text[offset] !== '}') {
+        space(); const key = string();
+        if (keys.has(key)) throw SyntaxError('duplicate JSON key');
+        keys.add(key); space(); offset++; scan(depth + 1); space();
+        if (text[offset] !== ',') break;
+        offset++;
+      }
+      offset++; return;
+    }
+    if (ch === '[') {
+      offset++; space();
+      while (text[offset] !== ']') {
+        scan(depth + 1); space(); if (text[offset] !== ',') break; offset++;
+      }
+      offset++; return;
+    }
+    while (offset < text.length && !/[\s,\]}]/.test(text[offset])) offset++;
+  };
+  scan(0); return value;
 }

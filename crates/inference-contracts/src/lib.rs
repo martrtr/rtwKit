@@ -65,31 +65,6 @@ pub enum InferenceRequest {
     },
 }
 
-/// Provider's description or immediate status of a request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum InferenceResponse {
-    /// Provider capabilities for negotiation before text generation.
-    Capabilities {
-        /// Provider implementation key.
-        backend: String,
-        /// Whether model selection is supported.
-        selectable_model: bool,
-        /// Whether text is delivered incrementally through an async operation.
-        streaming: bool,
-    },
-    /// Request accepted. Only the authenticated service caller may poll this token.
-    Accepted {
-        /// Opaque Host-issued caller-bound observer token.
-        observer_token: String,
-    },
-    /// Invalid/unavailable configuration or request.
-    Rejected {
-        /// Bounded, redacted user-facing reason.
-        reason: String,
-    },
-}
-
 /// Typed provisional data chunks inside ordered async-operation events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -132,51 +107,6 @@ pub enum InferenceCodecError {
     /// Malformed or unsupported payload.
     #[error("invalid inference payload")]
     Invalid,
-}
-
-/// Encodes one service message under the protocol size limit.
-pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, InferenceCodecError> {
-    let bytes = serde_json::to_vec(message).map_err(|_| InferenceCodecError::Invalid)?;
-    if bytes.len() > MAX_INFERENCE_MESSAGE_BYTES {
-        return Err(InferenceCodecError::TooLarge);
-    }
-    Ok(bytes)
-}
-
-/// Decodes and validates one request.
-pub fn decode_request(payload: &[u8]) -> Result<InferenceRequest, InferenceCodecError> {
-    if payload.len() > MAX_INFERENCE_MESSAGE_BYTES {
-        return Err(InferenceCodecError::TooLarge);
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|_| InferenceCodecError::Invalid)?;
-    let fields = value.as_object().ok_or(InferenceCodecError::Invalid)?;
-    let allowed: &[&str] = match fields.get("action").and_then(serde_json::Value::as_str) {
-        Some("describe") => &["action"],
-        Some("generate") => &[
-            "action",
-            "model",
-            "messages",
-            "max_output_tokens",
-            "temperature",
-        ],
-        _ => return Err(InferenceCodecError::Invalid),
-    };
-    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(InferenceCodecError::Invalid);
-    }
-    let request: InferenceRequest =
-        serde_json::from_value(value).map_err(|_| InferenceCodecError::Invalid)?;
-    request.validate()?;
-    Ok(request)
-}
-
-/// Decodes one provider service response.
-pub fn decode_response(payload: &[u8]) -> Result<InferenceResponse, InferenceCodecError> {
-    if payload.len() > MAX_INFERENCE_MESSAGE_BYTES {
-        return Err(InferenceCodecError::TooLarge);
-    }
-    serde_json::from_slice(payload).map_err(|_| InferenceCodecError::Invalid)
 }
 
 impl InferenceRequest {
@@ -232,20 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn should_roundtrip_bounded_generate_request() {
-        let encoded = encode(&valid()).unwrap();
-        assert_eq!(decode_request(&encoded).unwrap(), valid());
-    }
-
-    #[test]
-    fn should_reject_unbounded_or_unrecognized_input() {
-        for bad in [
-            br#"{"action":"generate","model":null,"messages":[],"max_output_tokens":null,"temperature":null}"#.as_slice(),
-            br#"{"action":"describe","ignored":true}"#.as_slice(),
-            br#"{"action":"generate","model":null,"messages":[{"role":"user","content":"x","extra":"y"}],"max_output_tokens":0,"temperature":null}"#.as_slice(),
-        ] {
-            assert!(decode_request(bad).is_err());
-        }
+    fn should_reject_unbounded_input() {
         let mut wrong = valid();
         if let InferenceRequest::Generate { messages, .. } = &mut wrong {
             messages[0].content = "z".repeat(MAX_INFERENCE_CONTENT_BYTES + 1);

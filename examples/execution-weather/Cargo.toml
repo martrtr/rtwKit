@@ -1,0 +1,13 @@
+[package]
+name = "rintawa-execution-weather-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+serde_json = "1"
+wit-bindgen = "=0.57.1"
+rintawa-domain-operations = {path="../../crates/domain-operations"}
+rintawa-execution-contracts = {path="../../crates/execution-contracts"}

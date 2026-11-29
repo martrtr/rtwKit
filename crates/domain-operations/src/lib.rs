@@ -1,5 +1,7 @@
 //! Bounded, activation-owned operation state for domain backends.
 
+mod replies;
+pub use replies::{ReplyDelivery, ReplySlot};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -95,6 +97,19 @@ impl<W, R> Operations<W, R> {
             State::Terminal(outcome) => Some(outcome),
         })
     }
+    /// Original observer may reconcile a terminal projection (for example Stop
+    /// racing a completed stream). Released or foreign handles cannot be changed.
+    pub fn terminal_mut(&mut self, token: &str, caller: &Caller) -> Result<Option<&mut R>, Error> {
+        let slot = self
+            .slots
+            .get_mut(token)
+            .filter(|slot| !slot.released && slot.caller == *caller)
+            .ok_or(Error::InvalidOperation)?;
+        Ok(match &mut slot.state {
+            State::Pending(_) => None,
+            State::Terminal(value) => Some(value),
+        })
+    }
     pub fn release(&mut self, token: &str, caller: &Caller) -> Result<(), Error> {
         let slot = self
             .slots
@@ -133,6 +148,13 @@ impl<W, R> Operations<W, R> {
         }
         Ok(())
     }
+    /// Evict expired terminal observations without touching admitted pending work.
+    pub fn retain_terminal(&mut self, mut keep: impl FnMut(&R) -> bool) {
+        self.slots.retain(|_, slot| match &slot.state {
+            State::Pending(_) => true,
+            State::Terminal(result) => keep(result),
+        });
+    }
     pub fn drain_pending(&mut self) -> Vec<W> {
         std::mem::take(&mut self.slots)
             .into_values()
@@ -164,6 +186,24 @@ mod tests {
         Outcome::Committed {
             item_ids: vec!["item".into()],
         }
+    }
+    #[test]
+    fn terminal_reconciliation_requires_original_unreleased_activation() {
+        let mut ops = Operations::<(), usize>::new();
+        let owner = caller();
+        let mut foreign = owner.clone();
+        foreign.activation += 1;
+        ops.admit("op".into(), owner.clone(), ()).unwrap();
+        assert_eq!(ops.terminal_mut("op", &owner), Ok(None));
+        ops.finish("op", 1).unwrap();
+        assert_eq!(
+            ops.terminal_mut("op", &foreign),
+            Err(Error::InvalidOperation)
+        );
+        *ops.terminal_mut("op", &owner).unwrap().unwrap() = 2;
+        assert_eq!(ops.status("op", &owner), Ok(Some(&2)));
+        ops.release("op", &owner).unwrap();
+        assert_eq!(ops.terminal_mut("op", &owner), Err(Error::InvalidOperation));
     }
     #[test]
     fn released_pending_work_keeps_quota_until_finished() {

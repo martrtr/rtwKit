@@ -30,6 +30,6 @@ function App() {
     return ()=>{disposed=true;watch.current?.close();active?.dispose();};
   }, []);
   const item = items.find(item => item.id === selected) ?? items[0] ?? null;
-  return <main className="settings-layout"><aside className="settings-navigation" aria-label="Settings sections">{items.map(section => <button key={section.id} aria-current={item?.id === section.id ? 'page' : undefined} onClick={() => setSelected(section.id)}>{section.label}</button>)}<>{error && <div><Status error>{error}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>Retry reads</Button></div>}</></aside>{client && <Section client={client} item={item} />}</main>;
+  return <main className="settings-layout"><aside className="settings-navigation" aria-label="Settings sections">{items.map(section => <button key={section.id} title={section.view.restoreKey.instanceId} aria-current={item?.id === section.id ? 'page' : undefined} onClick={() => setSelected(section.id)}>{section.label}{items.some(other=>other.id!==section.id&&other.label===section.label)&&` · ${section.view.restoreKey.instanceId.slice(-8)}`}</button>)}<>{error && <div><Status error>{error}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>Retry reads</Button></div>}</></aside>{client && <Section client={client} item={item} />}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

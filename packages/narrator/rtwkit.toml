@@ -3,7 +3,7 @@ schema = 2
 id = "rintawa.rtwkit.narrator"
 name = "Narrator"
 version = "0.1.0"
-description = "World-scoped Narrator for bounded story generation"
+description = "Bounded generic execution runner with replaceable policies and owner bindings"
 license = "GPL-3.0-only"
 authors = ["martrtr"]
 [build]

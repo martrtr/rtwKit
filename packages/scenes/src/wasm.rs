@@ -1,3 +1,11 @@
+#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
+mod admission;
+#[path = "../../../crates/execution-contracts/src/guest_context.rs"]
+mod callable_context;
+#[path = "execution.rs"]
+mod execution;
+#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
+mod replies;
 use crate::model::{self, CONTEXT, EDIT, Graph, MEMBER, Mutation, Result};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa_domain_operations::{Caller, Operations, Outcome};
@@ -18,9 +26,11 @@ struct Work {
 }
 #[derive(Default)]
 struct State {
+    replies: replies::Replies,
     task: Option<u64>,
     declaration: Option<u64>,
     operations: Operations<Work>,
+    context: callable_context::Service,
 }
 thread_local! {static LOCAL:RefCell<State>=RefCell::new(State::default());}
 #[derive(Serialize, Deserialize)]
@@ -37,6 +47,9 @@ enum Read {
     },
     ListScenes {
         after: Option<Uuid>,
+    },
+    GetSelection {
+        item_id: Uuid,
     },
     GetScene {
         scene_id: Uuid,
@@ -131,14 +144,32 @@ fn response(r: Result<Value>) -> Vec<u8> {
 }
 impl exports::rintawa::engine::guest::Guest for Scenes {
     fn register() {
+        admission::register("rintawa.scenes");
         registration::define_contract("rintawa.scenes", 2, registration::ResolutionPolicy::Single)
             .expect("Scenes contract");
         registration::provide_contract("rintawa.scenes", 2, &[]).expect("Scenes provider");
+        world_registration::register_world_schema(
+            "rintawa.scenes.selection",
+            1,
+            world_registration::SchemaKind::Property,
+            world_registration::SchemaOwnership::Exclusive,
+            &crate::selection::property_schema().to_string(),
+        )
+        .expect("selection property");
+        world_registration::register_world_schema(
+            "rintawa.scenes.set-selection",
+            1,
+            world_registration::SchemaKind::Command,
+            world_registration::SchemaOwnership::Exclusive,
+            &crate::selection::command_schema().to_string(),
+        )
+        .expect("selection command");
         for (key, schema) in model::property_schemas() {
             world_registration::register_world_schema(
                 key.strip_suffix("@1").unwrap(),
                 1,
                 world_registration::SchemaKind::Property,
+                world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
             )
             .expect("Scenes property");
@@ -147,6 +178,7 @@ impl exports::rintawa::engine::guest::Guest for Scenes {
             "rintawa.scenes.edit",
             1,
             world_registration::SchemaKind::Command,
+            world_registration::SchemaOwnership::Exclusive,
             &model::command_schema().to_string(),
         )
         .expect("Scenes command");
@@ -170,6 +202,15 @@ impl exports::rintawa::engine::world_system::Guest for Scenes {
     ) -> std::result::Result<String, exports::rintawa::engine::world_system::Error> {
         let result = (|| {
             let v = parse(raw)?;
+            if let Some(changes) = admission::evaluate("rintawa.scenes", &v)? {
+                return Ok(changes);
+            }
+            if v["schema"] == crate::selection::COMMAND {
+                return crate::selection::changes(
+                    &Snapshot,
+                    &serde_json::from_value(v["payload"].clone()).map_err(|_| "invalid-command")?,
+                );
+            }
             if v["schema"] != EDIT {
                 return Err("invalid-command");
             }
@@ -218,6 +259,7 @@ impl exports::rintawa::engine::task_handler::Guest for Scenes {
                 };
                 let _ = s.operations.finish(&token, out);
             }
+            s.context.tick("rintawa.scenes",&["collect","page","revalidate"],json!({"pageSize":32,"membership":"exact candidate relations; no whole-scene cast scan"}),execution::invoke);
             let d = match s.declaration {
                 Some(d) => d,
                 None => match transport::declare_polled(POINT) {
@@ -229,13 +271,12 @@ impl exports::rintawa::engine::task_handler::Guest for Scenes {
                 },
             };
             for _ in 0..4 {
+                if !s.replies.flush(){break}
                 let Ok(Some(q)) = transport::next_query(d) else {
                     break;
                 };
-                let _ = transport::reply_query(
-                    q.handle,
-                    Some(&response(s.dispatch(&ctx, &q.caller, &q.payload))),
-                );
+                let bytes=response(s.dispatch(&ctx,&q.caller,&q.payload));
+                if !s.replies.send(q.handle,Some(&bytes)){break}
             }
         });
     }
@@ -243,7 +284,7 @@ impl exports::rintawa::engine::task_handler::Guest for Scenes {
 impl State {
     fn dispatch(
         &mut self,
-        ctx: &runtime_context::Context,
+        _ctx: &runtime_context::Context,
         p: &runtime_context::Principal,
         bytes: &[u8],
     ) -> Result<Value> {
@@ -255,9 +296,9 @@ impl State {
             component_id: p.component_id.clone(),
             activation: p.activation,
         };
-        let writer = (ctx.principal.instance_id == p.instance_id && p.component_id == "ui")
-            || selected("rintawa.narrator", 1, p);
-        let v: Value = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
+        let v: Value = rintawa_execution_contracts::decode(bytes)?;
+        let method = v["method"].as_str().ok_or("invalid-request")?;
+        let writer = admission::permits("rintawa.scenes", p, method);
         if v["method"]
             .as_str()
             .is_some_and(|s| s.starts_with("begin-"))
@@ -265,15 +306,31 @@ impl State {
             if !writer {
                 return Err("access-denied");
             }
-            let m: Mutation = strict(bytes)?;
-            let scene = m.scene_id();
+            let (scene, schema, payload) = if method == "begin-set-selection" {
+                let mut payload = v.clone();
+                payload.as_object_mut().unwrap().remove("method");
+                let set: crate::selection::Set =
+                    serde_json::from_value(payload.clone()).map_err(|_| "invalid-request")?;
+                if serde_json::to_value(&set).map_err(|_| "invalid-request")? != payload {
+                    return Err("invalid-request");
+                }
+                crate::selection::validate_ids(&set.scene_ids)?;
+                (set.item_id, crate::selection::COMMAND, payload)
+            } else {
+                let m: Mutation = strict(bytes)?;
+                (
+                    m.scene_id(),
+                    EDIT,
+                    serde_json::to_value(m).map_err(|_| "invalid-request")?,
+                )
+            };
             let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
             self.operations
                 .admit(token.clone(), who.clone(), Work { ticket: 0, scene })
                 .map_err(|_| "limit-exceeded")?;
             match world_data::submit(
-                EDIT,
-                &serde_json::to_string(&m).map_err(|_| "invalid-request")?,
+                schema,
+                &serde_json::to_string(&payload).map_err(|_| "invalid-request")?,
             ) {
                 Ok(ticket) => self.operations.work_mut(&token).unwrap().ticket = ticket,
                 Err(e) => {
@@ -304,7 +361,9 @@ impl State {
                     .map_err(|_| "invalid-operation")?;
                 Ok(Value::Null)
             }
-            Read::Describe {} => Ok(json!({"contract":"rintawa.scenes@2","canWrite":writer})),
+            Read::Describe {} => Ok(
+                json!({"contract":"rintawa.scenes@2","operations":(["allocate","begin-create-scene","begin-update-scene","begin-add-member","begin-remove-member","begin-set-selection"].into_iter().filter(|op|admission::permits("rintawa.scenes",p,op)).collect::<Vec<_>>())}),
+            ),
             Read::Allocate { count } => {
                 if !writer {
                     return Err("access-denied");
@@ -313,6 +372,9 @@ impl State {
                     return Err("invalid-request");
                 }
                 Ok(json!(world_data::new_item_ids(count).map_err(err)?))
+            }
+            Read::GetSelection { item_id } => {
+                Ok(json!({"itemId":item_id,"selection":crate::selection::read(&Live,item_id)?}))
             }
             Read::GetScene { scene_id } => {
                 Ok(json!({"id":scene_id,"scene":model::scene(&Live,scene_id)?}))

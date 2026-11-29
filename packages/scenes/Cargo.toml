@@ -15,3 +15,5 @@ sha2.workspace = true
 uuid = { version = "1.26", features = ["serde"] }
 wit-bindgen = "=0.57.1"
 rintawa-domain-operations = { path = "../../crates/domain-operations" }
+
+rintawa-execution-contracts = { path = "../../crates/execution-contracts" }

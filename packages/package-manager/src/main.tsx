@@ -8,7 +8,7 @@ import '@rintawa/ui/style.css';
 import './style.css';
 
 type Artifact = {digest:string;content:string|null;name:string;version:string|null;subject:string|null;error?:string|null};
-type Selection = {subject:string;name:string;version:string|null;digest:string;enabled:boolean;instanceId:string;scopeId:string};
+type Selection = {subject:string;slot:string|null;name:string;version:string|null;digest:string;enabled:boolean;instanceId:string;scopeId:string};
 type World = {worldId:string;title:string;active:boolean;pendingActive:boolean|null};
 type Page = {items:Artifact[];next:string|null};
 type Row = {key:string;artifact:Artifact;versions:Artifact[];selection?:Selection};
@@ -74,7 +74,7 @@ function Packages(){
   for(const artifact of artifacts){const key=isExtension(artifact)&&artifact.subject?'package:'+artifact.subject:artifact.digest;const items=result.get(key)??[];items.push(artifact);result.set(key,items);}
   return [...result].map(([key,versions])=>{
    versions.sort((a,b)=>(b.version??'').localeCompare(a.version??'',undefined,{numeric:true})||a.digest.localeCompare(b.digest));
-   const selected=selections.find(item=>versions.some(version=>version.digest===item.digest));
+   const selected=selections.find(item=>item.slot===null&&versions.some(version=>version.digest===item.digest));
    return {key,versions,artifact:versions.find(item=>item.digest===selected?.digest)??versions[0],selection:selected};
   });
  },[artifacts,selections]);
@@ -82,15 +82,15 @@ function Packages(){
   const items:Row[]=tab==='library'?groups:selections.map(selection=>{
    const artifact=artifacts.find(item=>item.digest===selection.digest)??fromSelection(selection);
    const versions=[artifact,...artifacts.filter(item=>item.subject===selection.subject&&item.digest!==artifact.digest)];
-   return {key:selection.subject,artifact,versions,selection};
+   return {key:selection.instanceId,artifact,versions,selection};
   });
   const query=search.trim().toLocaleLowerCase();
   return items.filter(row=>(filter==='all'||kind(row.artifact)===filter)&&(!query||[row.artifact.name,row.artifact.subject??'',...row.versions.flatMap(item=>[item.version??'',item.digest])].some(value=>value.toLocaleLowerCase().includes(query)))).sort((a,b)=>a.artifact.name.localeCompare(b.artifact.name));
  },[tab,groups,selections,artifacts,search,filter]);
  const selected=rows.find(row=>row.key===selectedKey)??rows[0]??null;
  const candidate=selected?.versions.find(item=>item.digest===chosenVersion)??selected?.artifact??null;
- const installedCandidate=candidate?selections.find(item=>item.digest===candidate.digest):undefined;
- const installedPackage=candidate?.subject?selections.find(item=>item.subject===candidate.subject):selected?.selection;
+ const installedCandidate=candidate?(tab==='installed'?(selected?.selection?.digest===candidate.digest?selected.selection:undefined):selections.find(item=>item.slot===null&&item.digest===candidate.digest)):undefined;
+ const installedPackage=candidate?.subject?selections.find(item=>item.slot===null&&item.subject===candidate.subject):selected?.selection;
  const selectRow=(key:string)=>{if(selected?.key===key)return;setSelectedKey(key);setChosenVersion(null);};
  const moveSelection=(event:KeyboardEvent<HTMLTableRowElement>,index:number)=>{
   if(busy||event.target!==event.currentTarget||!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
@@ -100,10 +100,10 @@ function Packages(){
  const mutate=async(method:string,args:Record<string,unknown>,label:string,installedSubject?:string)=>{
   const targetScope=String(args.scopeId);setBusy(true);setError('');setNotice('');let saved=false;
   try{
-   await domain.current!.request(method,args);saved=true;
+   const result=await domain.current!.request<{instanceId?:string}>(method,args);saved=true;
    if(!mounted.current)return;
    setReview(null);setNotice(label);await load(targetScope);
-   if(installedSubject){setTab('installed');setSelectedKey(installedSubject);setChosenVersion(null);setSearch('');}
+   if(installedSubject){setTab('installed');setSelectedKey(result?.instanceId??null);setChosenVersion(null);setSearch('');}
   }catch(failure){if(mounted.current){setError(message(failure));if(!saved){setUnknown(true);setNotice('Refresh before another change: the result was not confirmed.');}else setNotice(label+' Refresh to reload the list.');}}
   finally{if(mounted.current)setBusy(false);}
  };
@@ -119,7 +119,7 @@ function Packages(){
   const controller=new AbortController();uploadAbort.current=controller;setBusy(true);setError('');setNotice('');let confirmed:string|null=null;
   const adapter={request:async(method:string,args:Record<string,unknown>={})=>{
    if(!method.startsWith('packages.'))throw Error('Invalid transfer request');
-   try{return await domain.current!.request(method.slice(9),args);}catch(failure){if(failure instanceof DomainError)throw new BridgeError(failure.code,failure.outcome);throw failure;}
+   try{return await domain.current!.request(method.slice(9),args);}catch(failure){if(failure instanceof DomainError)throw new BridgeError(failure.code,failure.outcome === 'not-started' ? 'not-started' : 'unknown');throw failure;}
   }};
   try{
    for(const file of files){
@@ -145,9 +145,9 @@ function Packages(){
     <div className="package-tabs" role="tablist" aria-label="Package lists"><button role="tab" aria-selected={tab==='installed'} onClick={()=>changeTab('installed')}>Installed <span>{selections.length}</span></button><button role="tab" aria-selected={tab==='library'} onClick={()=>changeTab('library')}>Local library <span>{groups.length}{next?'＋':''}</span></button></div>
     <div className="package-filters"><label className="package-search"><Icon name="search" size={16}/><input aria-label="Search packages" placeholder="Search packages…" value={search} onChange={event=>setSearch(event.target.value)}/>{search&&<button aria-label="Clear search" onClick={()=>setSearch('')}><Icon name="close" size={14}/></button>}</label>{tab==='library'&&<select aria-label="Package type" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">All types</option><option value="Extension">Extensions</option><option value="World template">World templates</option><option value="Other">Other</option><option value="Unreadable">Unreadable</option></select>}</div>
     {locked&&<div className="scope-lock"><Icon name="power" size={14}/>Stop this World before changing its extensions.</div>}
-    <div className="package-table-scroll"><table className="package-table" role="grid" aria-label={tab==='installed'?'Installed extensions':'Local package library'}><thead><tr>{tab==='installed'&&<th className="enable-column"><span className="sr-only">Enabled</span></th>}<th>Name</th><th>Version</th><th>{tab==='installed'?'Status':'Type'}</th></tr></thead><tbody>{rows.map((row,index)=><tr key={row.key} ref={element=>{if(element)rowElements.current.set(row.key,element);else rowElements.current.delete(row.key);}} data-package-key={row.key} data-archive-digests={row.versions.map(item=>item.digest).join(' ')} aria-selected={selected?.key===row.key} tabIndex={selected?.key===row.key?0:-1} className={selected?.key===row.key?'selected':''} onClick={()=>{if(!busy)selectRow(row.key);}} onKeyDown={event=>moveSelection(event,index)} onDoubleClick={()=>{if(!changesBlocked&&isExtension(row.artifact))void inspect(row.artifact);}}>
-     {tab==='installed'&&<td className="enable-column"><input type="checkbox" aria-label={`Enable ${row.artifact.name}`} checked={row.selection!.enabled} disabled={changesBlocked} onClick={event=>event.stopPropagation()} onChange={event=>{selectRow(row.key);void mutate('set-enabled',{scopeId:scope,subject:row.selection!.subject,enabled:event.target.checked},`${row.artifact.name} ${event.target.checked?'enabled':'disabled'}.`);}}/></td>}
-     <td><span className="package-name"><Icon name={kind(row.artifact)==='World template'?'world':'grid'} size={17}/><span>{row.artifact.name}</span>{row.artifact.error&&<span className="row-error" title={row.artifact.error}>!</span>}</span></td><td className="package-version">{row.artifact.version??'—'}{row.versions.length>1&&<small> {row.versions.length} builds</small>}</td><td><span className={'package-state'+(row.selection?.enabled?' enabled':'')}>{tab==='installed'?(row.selection?.enabled?'Enabled':'Disabled'):kind(row.artifact)}</span></td></tr>)}</tbody></table>
+    <div className="package-table-scroll"><table className="package-table" role="grid" aria-label={tab==='installed'?'Installed extensions':'Local package library'}><thead><tr>{tab==='installed'&&<th className="enable-column"><span className="sr-only">Enabled</span></th>}<th>Name</th><th>Version</th><th>{tab==='installed'?'Status':'Type'}</th></tr></thead><tbody>{rows.map((row,index)=><tr key={row.key} ref={element=>{if(element)rowElements.current.set(row.key,element);else rowElements.current.delete(row.key);}} data-package-key={row.key} data-archive-digests={row.versions.map(item=>item.digest).join(' ')} aria-selected={selected?.key===row.key} tabIndex={selected?.key===row.key?0:-1} className={selected?.key===row.key?'selected':''} onClick={()=>{if(!busy)selectRow(row.key);}} onKeyDown={event=>moveSelection(event,index)} onDoubleClick={()=>{if(!changesBlocked&&row.selection?.slot==null&&isExtension(row.artifact))void inspect(row.artifact);}}>
+     {tab==='installed'&&<td className="enable-column"><input type="checkbox" aria-label={`Enable ${row.artifact.name}`} checked={row.selection!.enabled} disabled={changesBlocked} onClick={event=>event.stopPropagation()} onChange={event=>{selectRow(row.key);void mutate('set-enabled',{scopeId:scope,subject:row.selection!.subject,slot:row.selection!.slot,enabled:event.target.checked},`${row.artifact.name} ${event.target.checked?'enabled':'disabled'}.`);}}/></td>}
+     <td><span className="package-name"><Icon name={kind(row.artifact)==='World template'?'world':'grid'} size={17}/><span>{row.artifact.name}{row.selection?.slot&&<small> · {row.selection.slot}</small>}</span>{row.artifact.error&&<span className="row-error" title={row.artifact.error}>!</span>}</span></td><td className="package-version">{row.artifact.version??'—'}{row.versions.length>1&&<small> {row.versions.length} builds</small>}</td><td><span className={'package-state'+(row.selection?.enabled?' enabled':'')}>{tab==='installed'?(row.selection?.enabled?'Enabled':'Disabled'):kind(row.artifact)}</span></td></tr>)}</tbody></table>
      {!rows.length&&<div className="packages-empty"><Icon name={tab==='installed'?'grid':'search'} size={32}/><h3>{search||filter!=='all'?'No matching packages':tab==='installed'?'No extensions installed':'The library is empty'}</h3><p>{search||filter!=='all'?'Try a different name, version or type.':tab==='installed'?`Add an extension to ${scopeTitle}.`:'Import an RTW file or drop it here.'}</p>{!search&&filter==='all'&&tab==='installed'&&<Button disabled={busy||!ready} onClick={browse}>Browse local library</Button>}</div>}
     </div>
     {next&&tab==='library'&&<div className="library-more"><Button disabled={busy} onClick={()=>void read(async()=>{const page=await domain.current!.request<Page>('inventory',{after:next});if(mounted.current){setArtifacts(old=>[...new Map([...old,...page.items].map(item=>[item.digest,item])).values()]);setNext(page.next);}})}>Load more packages</Button></div>}
@@ -155,7 +155,8 @@ function Packages(){
    <aside className="package-details" aria-label="Selected package">{candidate?<><div className="details-icon"><Icon name={kind(candidate)==='World template'?'world':'grid'} size={30}/></div><h2>{candidate.name}</h2><span className="details-kind">{kind(candidate)}</span>
     {selected!.versions.length>1?<label className="version-picker">Version<select aria-label="Package version" value={candidate.digest} disabled={busy} onChange={event=>setChosenVersion(event.target.value)}>{selected!.versions.map(item=><option key={item.digest} value={item.digest}>{versionLabel(item)}</option>)}</select></label>:<p className="single-version">{candidate.version??'Unversioned archive'}</p>}
     {candidate.error&&<Status error>{candidate.error}</Status>}
-    <div className="details-actions">{isExtension(candidate)&&!candidate.error&&(installedCandidate?<><div className="installed-label">Installed in {scopeTitle}</div><Button disabled={changesBlocked} onClick={()=>void mutate('set-enabled',{scopeId:scope,subject:installedCandidate.subject,enabled:!installedCandidate.enabled},`${candidate.name} ${installedCandidate.enabled?'disabled':'enabled'}.`)}>{installedCandidate.enabled?'Disable':'Enable'}</Button><Button className="danger" disabled={changesBlocked} onClick={()=>void mutate('remove',{scopeId:scope,subject:installedCandidate.subject},`${candidate.name} removed from ${scopeTitle}. Its data and archive are kept.`)}>Remove from scope</Button></>:<Button className="primary" disabled={changesBlocked} onClick={()=>void inspect(candidate)}>{installedPackage?'Switch version':'Install'}</Button>)}
+    {selected?.selection?.slot&&<p>This is a named copy. Actions address this copy only. Shared artifact upgrades use the native atomic group configuration API.</p>}
+    <div className="details-actions">{isExtension(candidate)&&!candidate.error&&(installedCandidate?<><div className="installed-label">Installed in {scopeTitle}</div><Button disabled={changesBlocked} onClick={()=>void mutate('set-enabled',{scopeId:scope,subject:installedCandidate.subject,slot:installedCandidate.slot,enabled:!installedCandidate.enabled},`${candidate.name} ${installedCandidate.enabled?'disabled':'enabled'}.`)}>{installedCandidate.enabled?'Disable':'Enable'}</Button><Button className="danger" disabled={changesBlocked} onClick={()=>void mutate('remove',{scopeId:scope,subject:installedCandidate.subject,slot:installedCandidate.slot},`${candidate.name} removed from ${scopeTitle}. Its data and archive are kept.`)}>Remove from scope</Button></>:<Button className="primary" disabled={changesBlocked||selected?.selection?.slot!=null} onClick={()=>void inspect(candidate)}>{installedPackage?'Switch version':'Install'}</Button>)}
     {kind(candidate)==='World template'&&!candidate.error&&<><Button className="primary" disabled={busy||!ready} onClick={()=>void createWorld(candidate)}>Create World…</Button><p>Creates an independent World. Review its setup in the next window.</p></>}
     {!isExtension(candidate)&&kind(candidate)!=='World template'&&!candidate.error&&<p>This package type cannot be installed here yet.</p>}
     </div>

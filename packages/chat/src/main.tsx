@@ -1,3 +1,5 @@
+import { Draft } from '../../../web/ui/src/drafts';
+import { ContextComposerActions } from './ContextComposerActions';
 import { MessageView, useMessageViews } from './MessageViews';
 import { useMessageActions } from './useMessageActions';
 import { ComposerActions } from './ComposerActions';
@@ -5,7 +7,7 @@ import { ParticipantsDialog, type ParticipantDraft } from './ParticipantsDialog'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type AssetRef, type ViewState } from '@rintawa/bridge';
-import { DomainClient, DomainError, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
+import { ExecutionClient, type ExecutionOperation, DomainClient, DomainError, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
 import { Button, Dialog, Icon, Input, SplitPane, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
@@ -54,8 +56,8 @@ function Chat() {
   const bridge = useRef<Client | null>(null);
   const domain = useRef<DomainClient | null>(null);
   const characters = useRef<DomainClient | null>(null);
-  const narrator = useRef<DomainClient | null>(null);
-  const aiOperation = useRef<Operation | null>(null);
+  const narrator = useRef<ExecutionClient | null>(null);
+  const aiOperation = useRef<ExecutionOperation | null>(null);
   const aiAbort = useRef<AbortController | null>(null);
   const [aiAvailable, setAiAvailable] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -122,7 +124,9 @@ function Chat() {
   const [linked, setLinked] = useState<Character | null>(null);
   const [portrait, setPortrait] = useState<string | null>(null);
   const [title, setTitle] = useState('');
-  const [text, setText] = useState('');
+  const [text, updateText] = useState('');
+  const draft = useRef(new Draft()); draft.current.select(selected, text);
+  const setText = (value: string) => { draft.current.update(value); updateText(value); };
   const [historyChoice, setHistoryChoice] = useState<HistoryChoice | null>(null);
   const [replacementText, setReplacementText] = useState('');
   const [queuedRegeneration, setQueuedRegeneration] = useState<{ conversationId: string; userMessageId: string } | null>(null);
@@ -146,7 +150,7 @@ function Chat() {
       bridge.current = client;
       domain.current = new DomainClient(client, 'rintawa/chat/v1');
       characters.current = new DomainClient(client, 'rintawa/character/v1');
-      narrator.current = new DomainClient(client, 'rintawa/narrator/v1');
+      narrator.current = new ExecutionClient(client);
       listWatch.current = observeResource({ client, points: ['rintawa/chat/changed/v1'],
         read: async signal => {
           const items: ConversationRow[] = []; let next: string | null = null;
@@ -173,7 +177,7 @@ function Chat() {
       });
       void (async () => {
         for (let attempt = 0; attempt < 5 && mounted.current; attempt++) {
-          try { const value = await narrator.current!.request<{ available: boolean }>('describe'); if (mounted.current) setAiAvailable(value.available); return; }
+          try { await narrator.current!.describe(); await domain.current!.request('get-execution'); if (mounted.current) setAiAvailable(true); return; }
           catch (failure) { if (!(failure instanceof DomainError || failure instanceof BridgeError) || !['unavailable', 'limit-exceeded'].includes(failure.code)) return; }
           await new Promise(resolve => setTimeout(resolve, 80));
         }
@@ -405,47 +409,61 @@ function Chat() {
     const owner = narrator.current;
     const controller = new AbortController(); aiAbort.current = controller;
     const current = () => mounted.current && aiAbort.current === controller && !controller.signal.aborted && selectedRef.current === conversationId;
-    let operation: Operation | null = null, knownIds: string[] = [], beginSent = false;
+    let operation: ExecutionOperation | null = null, beginSent = false, committedOutput = false, streamed = '';
     const markPreview = (phase: ReplyPreview['phase']) => setReplyPreview(previous => previous?.conversationId === conversationId ? { ...previous, phase } : previous);
     stopRequested.current = false; setStopping(false); setCanStop(false);
     setAiBusy(true); setReplyPreview(null); setError(''); setNotice('');
     try {
-      const info = await new DomainClient(bridge.current, 'rintawa/inference/v1').request<{ ready: boolean; reason: string | null }>('describe', {}, controller.signal);
+      const configuration = await domain.current.request<{ profileId: string; inputSchema: string; config: Record<string, unknown> }>('get-execution', {}, controller.signal);
       if (!current()) return;
-      if (!info.ready) throw new Error(aiFailure(info.reason ?? 'The selected AI Provider is not ready.'));
-      knownIds = await domain.current.allocate(2);
-      if (!current()) return;
+      // This Chat UI is the consumer of the narrative input contract. Profiles
+      // bind replaceable owners; no component principal or point is embedded here.
+      if (configuration.inputSchema !== 'rintawa.narrative.request@1') throw new Error('This Chat UI does not support the configured execution input.');
+      const trigger = continuing ? { kind: 'continue', expectedRevision: basis!.revision, expectedHead: basis!.lastEntryId }
+        : { kind: 'message', messageId: userMessageId };
       beginSent = true;
-      operation = await owner.begin(continuing ? 'begin-group-continue' : groupExchange ? 'begin-group-generate' : 'begin-generate', {
-        conversationId, messageId: knownIds[0], entryId: knownIds[1],
-        ...(continuing ? { expectedConversationRevision: basis!.revision, expectedLastEntryId: basis!.lastEntryId } : { userMessageId }),
+      operation = await owner.begin(configuration.profileId, configuration.inputSchema, {
+        config: { ...configuration.config, maxOutputs: groupExchange ? configuration.config.maxOutputs : 1, allowUnattributed: groupExchange },
+        request: { conversationId, trigger },
       });
       aiOperation.current = operation;
       if (current()) setCanStop(true);
       if (!current()) return;
       followingReply.current = !transcript.current || transcript.current.scrollHeight - transcript.current.scrollTop - transcript.current.clientHeight < 64;
-      if (!groupExchange) setReplyPreview({ conversationId, messageId: knownIds[0], text: '', phase: 'streaming' });
-      const result = await owner.wait(operation, controller.signal, text => {
-        if (!current() || groupExchange) return;
+      const previewId = `execution:${operation.operation}`;
+      if (!groupExchange) setReplyPreview({ conversationId, messageId: previewId, text: '', phase: 'streaming' });
+      const result = await owner.wait(operation, controller.signal, row => {
+        if (!current()) return;
+        if (row.kind === 'receipt' && row.value && typeof row.value === 'object') {
+          const receipt = (row.value as { receipt?: { conversationId?: string; messageId?: string } }).receipt;
+          if (receipt?.conversationId === conversationId && typeof receipt.messageId === 'string') {
+            committedOutput = true;
+            if (!groupExchange) setReplyPreview(previous => previous?.conversationId === conversationId ? { ...previous, messageId: receipt.messageId!, phase: 'saved' } : previous);
+          }
+        }
+        if (groupExchange || stopRequested.current || row.kind !== 'text' || row.schema !== 'rintawa.inference.result@1' || !row.value || typeof row.value !== 'object') return;
+        const text = (row.value as { text?: unknown }).text;
+        if (typeof text !== 'string' || new TextEncoder().encode(text).length > 16 * 1024 || !text.startsWith(streamed)) throw new DomainError('invalid-stream-prefix');
+        streamed = text;
         const view = transcript.current;
         followingReply.current = !view || view.scrollHeight - view.scrollTop - view.clientHeight < 64;
-        setReplyPreview({ conversationId, messageId: knownIds[0], text, phase: 'streaming' });
+        setReplyPreview({ conversationId, messageId: previewId, text, phase: 'streaming' });
       });
       if (!current()) return;
-      if (result.status === 'committed') {
-        markPreview('saved');
-        await loadLatest(conversationId).catch(failure => readFailure('transcript', failure));
-      } else if (result.status === 'failed') {
-        if (result.reason === 'cancelled') setReplyPreview(null);
-        else { markPreview('interrupted'); setError(aiFailure(result.reason)); }
+      await loadLatest(conversationId).catch(failure => readFailure('transcript', failure));
+      if (result.status === 'completed' || committedOutput) setReplyPreview(null);
+      else if (result.status === 'cancelled') setReplyPreview(null);
+      else markPreview(result.status === 'unknown' ? 'unknown' : 'interrupted');
+      if (result.status === 'unknown') {
+        setUnknown([conversationId]); setNotice('Reply outcome unknown. Reread the World before trying again.');
+      } else if (result.status === 'partial' || result.status === 'failed') {
+        if (result.error?.code !== 'cancelled') setError(aiFailure(result.error?.code ?? 'Execution failed. Earlier committed replies remain saved.'));
       }
-      else { markPreview('unknown'); setUnknown(result.itemIds); setNotice('Reply outcome unknown. Reread the World before trying again.'); }
-      if (groupExchange && result.status !== 'committed') await loadLatest(conversationId).catch(failure => readFailure('transcript', failure));
     } catch (failure) {
       if (current()) {
         markPreview('interrupted');
         const notStarted = (failure instanceof DomainError || failure instanceof BridgeError) && failure.outcome === 'not-started';
-        if (beginSent && (operation || !notStarted)) { markPreview('unknown'); setUnknown(groupExchange ? [conversationId] : knownIds); setNotice('Reply outcome unknown. Reread the World before trying again.'); }
+        if (beginSent && (operation || !notStarted)) { markPreview('unknown'); setUnknown([conversationId]); setNotice('Reply outcome unknown. Reread the World before trying again.'); }
         setError(message(failure));
       }
     } finally {
@@ -460,7 +478,7 @@ function Chat() {
     const owner = narrator.current, operation = aiOperation.current, controller = aiAbort.current;
     if (!owner || !operation || !controller || stopRequested.current) return;
     stopRequested.current = true; setStopping(true);
-    try { await owner.request('stop', { operation: operation.operation }); }
+    try { await owner.cancel(operation); }
     catch (failure) {
       // The polling path may already have observed and released a terminal result.
       // Its result remains authoritative if a racing Stop finds no retained slot.
@@ -482,7 +500,7 @@ function Chat() {
     try { await loadLatest(id); } catch (failure) { setError(message(failure)); }
     let available = aiAvailable;
     if (!available && narrator.current) {
-      try { available = (await narrator.current.request<{ available: boolean }>('describe')).available; if (mounted.current) setAiAvailable(available); } catch { /* Manual Chat remains usable without Narrator. */ }
+      try { await narrator.current.describe(); await domain.current!.request('get-execution'); available = true; if (mounted.current) setAiAvailable(available); } catch { /* Manual Chat remains usable without Narrator. */ }
     }
     if (mounted.current && available) await generate(id, result.itemIds[0]);
   };
@@ -549,9 +567,9 @@ function Chat() {
       <header className="thread-header"><div className="chat-heading">{!pageConversation?.participants && portrait ? <img src={portrait} alt={linked?.card.name ?? ''} /> : <span className="header-hash"><Icon name="hash" size={24} /></span>}<div><h2>{selectedConversation?.title ?? 'Conversations'}</h2>{pageConversation?.participants ? <small>{pageConversation.participants.items.length} characters</small> : linked && <small>{linked.card.name}</small>}{context?.personaId && <small> · {personas.find(item => item.id === context.personaId)?.persona.name ?? 'Player preset unavailable'}</small>}</div></div><div className="thread-actions">{selected && <Button disabled={!pageConversation || busy || !!unknown} onClick={openParticipants}>Participants</Button>}<button className="icon-button navigation-toggle" title={navigationOpen ? 'Hide conversations' : 'Show conversations'} aria-label="Toggle conversations" aria-controls="conversation-navigation" aria-expanded={navigationOpen} disabled={!ready} ref={navigationToggle} onClick={() => toggleNavigation(!navigationOpen)}><Icon name="split" size={18} /></button></div></header>
       {selected && <label className="persona-selector">Player preset <select aria-label="Player preset" value={context?.personaId ?? ''} disabled={busy || !!unknown} onChange={event => void selectPersona(event.target.value)}><option value="">None (You)</option>{context?.personaId && !personas.some(item => item.id === context.personaId) && <option value={context.personaId}>Preset unavailable</option>}{personas.map(item => <option key={item.id} value={item.id}>{item.persona.name}</option>)}</select></label>}
       {aiBusy && pageConversation?.participants && <Status>Narrator is directing the conversation…</Status>}
-      <div className="transcript" ref={transcript} aria-live="polite">{selected ? <div className="message-column">{cursor && <Button className="load-more" disabled={busy} onClick={() => void read(() => loadOlder(selected, cursor))}>Load older messages</Button>}<div className="conversation-start"><span className="conversation-start-icon"><Icon name="hash" size={31} /></span><h2>{selectedConversation?.title ?? 'Conversation'}</h2><p>{pageConversation?.participants ? 'A shared conversation.' : linked ? `A conversation with ${linked.card.name}.` : 'This is the beginning of your conversation.'}</p>{!pageConversation?.participants && greetingAvailable && context?.greeting && <div className="greeting-navigation" aria-label="Greeting variants"><span>Greeting: {context.greeting.candidateId}</span><Button aria-label="Previous greeting" disabled={busy || greetings.findIndex(item => item.id === context.greeting?.candidateId) <= 0} onClick={() => { const index = greetings.findIndex(item => item.id === context.greeting?.candidateId); const candidate = greetings[index - 1]; if (candidate?.status === 'ready') void chooseGreeting(candidate.id); }}>‹</Button><Button aria-label="Next greeting" disabled={busy || greetings.findIndex(item => item.id === context.greeting?.candidateId) < 0 || greetings.findIndex(item => item.id === context.greeting?.candidateId) + 1 >= greetings.length} onClick={() => { const index = greetings.findIndex(item => item.id === context.greeting?.candidateId); const candidate = greetings[index + 1]; if (candidate?.status === 'ready') void chooseGreeting(candidate.id); }}>›</Button><select aria-label="Greeting variant" value={greetings.some(item => item.id === context.greeting?.candidateId) ? context.greeting.candidateId : ''} disabled={busy} onChange={event => { if (event.target.value) void chooseGreeting(event.target.value); }}><option value="">Current greeting</option>{greetings.map(item => <option key={item.id} value={item.id} disabled={item.status !== 'ready'}>{item.id}{item.status !== 'ready' ? ` · ${item.status}` : ''}</option>)}</select>{greetingNext && <Button disabled={busy} onClick={() => void read(async () => { const page = await characters.current!.request<{items:GreetingCandidate[];next:string|null}>('list-greetings', { itemId: context.greeting!.cardId, sourceDigest: context.greeting!.sourceDigest, after: greetingNext }); setGreetings(old => [...old, ...page.items]); setGreetingNext(page.next); })}>More greetings</Button>}</div>}</div>{entries.map((entry, index) => <article className="message" key={entry.entryId}><div className={`message-avatar ${entry.message.role}`}>{!entry.attribution && entry.message.role === 'assistant' && portrait ? <img src={portrait} alt="" /> : <Icon name="user" size={19} />}</div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? 'You' : linked?.card.name ?? 'Assistant')}</strong><p>{entry.message.text}</p>{!!messageViews.items.length && <div className="message-view-actions" aria-label="Message views">{messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item, { conversationId: selected!, entryId: entry.entryId, messageId: entry.messageId, expectedRevision: entry.message.revision, conversationRevision: selectedConversation!.revision })}>{item.label}</Button>)}</div>}{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)} />)}<details className="history-menu"><summary aria-label={`Actions for message ${index + 1}`}>•••</summary><div role="group" aria-label="History actions"><Button disabled={busy || !!unknown} onClick={() => chooseHistory('edit', entry)}>Edit</Button><Button disabled={busy || !!unknown} onClick={() => chooseHistory('fork', entry)}>Fork here</Button>{entry.message.role === 'assistant' && (entries[index - 1]?.message.role === 'user' || (index === 0 && !!cursor)) && <Button disabled={busy || !!unknown || !aiAvailable} onClick={() => chooseHistory('regenerate', entry)}>Regenerate</Button>}{entry.message.role === 'user' && entry.entryId === selectedConversation?.lastEntryId && aiAvailable && <Button disabled={busy || !!unknown} onClick={() => void generate(selected!, entry.messageId)}>Generate reply</Button>}<Button disabled={busy || !!unknown} onClick={() => chooseHistory('delete', entry)}>Delete</Button></div></details>{!!messageActions.items.length && <div className="message-actions" aria-label="Message actions">{messageActions.items.map(action=><Button key={action.key} disabled={messageActions.busy} onClick={()=>void messageActions.invoke(action,{conversationId:selected!,messageId:entry.messageId,expectedRevision:entry.message.revision})}>{action.label}</Button>)}</div>}</div></article>)}{preview && (preview.text || preview.phase === 'streaming') && <article className={`message reply-preview ${preview.phase}`} data-message-id={preview.messageId} aria-label="Assistant reply preview" aria-busy={preview.phase === 'streaming'}><div className="message-avatar assistant">{portrait ? <img src={portrait} alt="" /> : <Icon name="user" size={19} />}</div><div className="message-body"><strong>{linked?.card.name ?? 'Assistant'}</strong>{preview.text ? <p>{preview.text}{preview.phase === 'streaming' && <span className="reply-cursor" aria-hidden="true" />}</p> : preview.phase === 'streaming' ? <span className="reply-typing" role="status" aria-label="Generating reply"><i /><i /><i /></span> : null}</div></article>}</div> : <div className="chat-empty"><div className="chat-empty-icon"><Icon name="chat" size={34} /></div><h2>A place for your next story.</h2><p>Choose a conversation to continue.</p><Button className="primary" disabled={!ready || busy} onClick={() => toggleNavigation(true)}>Conversations</Button></div>}</div>
+      <div className="transcript" ref={transcript} aria-live="polite">{selected ? <div className="message-column">{cursor && <Button className="load-more" disabled={busy} onClick={() => void read(() => loadOlder(selected, cursor))}>Load older messages</Button>}<div className="conversation-start"><span className="conversation-start-icon"><Icon name="hash" size={31} /></span><h2>{selectedConversation?.title ?? 'Conversation'}</h2><p>{pageConversation?.participants ? 'A shared conversation.' : linked ? `A conversation with ${linked.card.name}.` : 'This is the beginning of your conversation.'}</p>{!pageConversation?.participants && greetingAvailable && context?.greeting && <div className="greeting-navigation" aria-label="Greeting variants"><span>Greeting: {context.greeting.candidateId}</span><Button aria-label="Previous greeting" disabled={busy || greetings.findIndex(item => item.id === context.greeting?.candidateId) <= 0} onClick={() => { const index = greetings.findIndex(item => item.id === context.greeting?.candidateId); const candidate = greetings[index - 1]; if (candidate?.status === 'ready') void chooseGreeting(candidate.id); }}>‹</Button><Button aria-label="Next greeting" disabled={busy || greetings.findIndex(item => item.id === context.greeting?.candidateId) < 0 || greetings.findIndex(item => item.id === context.greeting?.candidateId) + 1 >= greetings.length} onClick={() => { const index = greetings.findIndex(item => item.id === context.greeting?.candidateId); const candidate = greetings[index + 1]; if (candidate?.status === 'ready') void chooseGreeting(candidate.id); }}>›</Button><select aria-label="Greeting variant" value={greetings.some(item => item.id === context.greeting?.candidateId) ? context.greeting.candidateId : ''} disabled={busy} onChange={event => { if (event.target.value) void chooseGreeting(event.target.value); }}><option value="">Current greeting</option>{greetings.map(item => <option key={item.id} value={item.id} disabled={item.status !== 'ready'}>{item.id}{item.status !== 'ready' ? ` · ${item.status}` : ''}</option>)}</select>{greetingNext && <Button disabled={busy} onClick={() => void read(async () => { const page = await characters.current!.request<{items:GreetingCandidate[];next:string|null}>('list-greetings', { itemId: context.greeting!.cardId, sourceDigest: context.greeting!.sourceDigest, after: greetingNext }); setGreetings(old => [...old, ...page.items]); setGreetingNext(page.next); })}>More greetings</Button>}</div>}</div>{entries.map((entry, index) => <article className="message" key={entry.entryId}><div className={`message-avatar ${entry.message.role}`}>{!entry.attribution && entry.message.role === 'assistant' && portrait ? <img src={portrait} alt="" /> : <Icon name="user" size={19} />}</div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? 'You' : linked?.card.name ?? 'Assistant')}</strong><p>{entry.message.text}</p>{!!messageViews.items.length && <div className="message-view-actions" aria-label="Message views">{messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item, { conversationId: selected!, entryId: entry.entryId, messageId: entry.messageId, expectedRevision: entry.message.revision, conversationRevision: selectedConversation!.revision, sourceFormat: 'rintawa.chat.source@1', sourceHeadEntryId: selectedConversation!.lastEntryId! })}>{item.label}</Button>)}</div>}{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)} />)}<details className="history-menu"><summary aria-label={`Actions for message ${index + 1}`}>•••</summary><div role="group" aria-label="History actions"><Button disabled={busy || !!unknown} onClick={() => chooseHistory('edit', entry)}>Edit</Button><Button disabled={busy || !!unknown} onClick={() => chooseHistory('fork', entry)}>Fork here</Button>{entry.message.role === 'assistant' && (entries[index - 1]?.message.role === 'user' || (index === 0 && !!cursor)) && <Button disabled={busy || !!unknown || !aiAvailable} onClick={() => chooseHistory('regenerate', entry)}>Regenerate</Button>}{entry.message.role === 'user' && entry.entryId === selectedConversation?.lastEntryId && aiAvailable && <Button disabled={busy || !!unknown} onClick={() => void generate(selected!, entry.messageId)}>Generate reply</Button>}<Button disabled={busy || !!unknown} onClick={() => chooseHistory('delete', entry)}>Delete</Button></div></details>{!!messageActions.items.length && <div className="message-actions" aria-label="Message actions">{messageActions.items.map(action=><Button key={action.key} disabled={messageActions.busy} onClick={()=>void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@1',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}</div>}</div></article>)}{preview && (preview.text || preview.phase === 'streaming') && <article className={`message reply-preview ${preview.phase}`} data-message-id={preview.messageId} aria-label="Assistant reply preview" aria-busy={preview.phase === 'streaming'}><div className="message-avatar assistant">{portrait ? <img src={portrait} alt="" /> : <Icon name="user" size={19} />}</div><div className="message-body"><strong>{linked?.card.name ?? 'Assistant'}</strong>{preview.text ? <p>{preview.text}{preview.phase === 'streaming' && <span className="reply-cursor" aria-hidden="true" />}</p> : preview.phase === 'streaming' ? <span className="reply-typing" role="status" aria-label="Generating reply"><i /><i /><i /></span> : null}</div></article>}</div> : <div className="chat-empty"><div className="chat-empty-icon"><Icon name="chat" size={34} /></div><h2>A place for your next story.</h2><p>Choose a conversation to continue.</p><Button className="primary" disabled={!ready || busy} onClick={() => toggleNavigation(true)}>Conversations</Button></div>}</div>
       <div className="thread-notices">{messageViews.error && <Status error>{messageViews.error}</Status>}{messageViews.notice && <Status>{messageViews.notice}</Status>}{messageActions.error && <Status error>{messageActions.error}</Status>}{messageActions.notice && <Status>{messageActions.notice}</Status>}{Object.values(readErrors).some(Boolean) && <div><Status error>Saved data may be out of date. {Object.values(readErrors).filter(Boolean).join(' · ')}</Status><Button onClick={() => { void listWatch.current?.refresh().catch(() => {}); void cardsWatch.current?.refresh().catch(() => {}); void threadWatch.current?.refresh().catch(() => {}); }}>Retry reads</Button></div>}{!ready && !error && <Status>Connecting…</Status>}{error && !unknown && <div className="reply-error"><Status error>{error}</Status>{aiAvailable && !aiBusy && selected && entries.at(-1)?.message.role === 'user' && <Button disabled={busy} onClick={() => void generate(selected, entries.at(-1)!.messageId)}>Retry reply</Button>}</div>}{notice && <Status>{notice}</Status>}{unknown && <div className="unknown"><p>Known item IDs: {unknown.join(', ')}</p><Button disabled={busy} onClick={() => void read(async () => { await loadList(); if (selected) await loadLatest(selected); if (active.current) { void domain.current?.release(active.current).catch(() => {}); active.current = null; } setUnknown(null); setNotice('World data reread. An absent item does not prove rollback; retry only by an explicit decision.'); })}>Reread World</Button></div>}</div>
-      {selected && <div className="composer-area"><div className="composer" role="form" aria-label="Send a message"><textarea aria-label="Message" ref={composer} id="message" value={text} onChange={event => setText(event.target.value)} placeholder={busy ? '' : 'Message…'} disabled={busy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!busy && !unknown && text.trim()) void send(); } }} />{pageConversation?.participants && !aiBusy && <Button title="Let Narrator continue without sending your draft" disabled={busy || !ready || !!unknown} onClick={() => void generate(selected!)}>Continue</Button>}<ComposerActions client={bridge.current}/><button className="send-button" type="button" onClick={() => { if (aiBusy) void stopReply(); else if (!busy && !unknown && text.trim()) void send(); }} title={aiBusy ? (stopping ? 'Stopping…' : 'Stop') : 'Send'} aria-label={aiBusy ? (stopping ? 'Stopping…' : 'Stop') : 'Send'} disabled={aiBusy ? (!canStop || stopping) : (busy || !ready || !!unknown || !text.trim())}>{aiBusy ? <span aria-hidden="true">■</span> : <Icon name="send" size={18} />}<span className="sr-only">{aiBusy ? (stopping ? 'Stopping…' : 'Stop') : 'Send'}</span></button></div></div>}
+      {selected && <div className="composer-area"><div className="composer" role="form" aria-label="Send a message"><textarea aria-label="Message" ref={composer} id="message" value={text} onChange={event => setText(event.target.value)} placeholder={busy ? '' : 'Message…'} disabled={busy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!busy && !unknown && text.trim()) void send(); } }} />{pageConversation?.participants && !aiBusy && <Button title="Let Narrator continue without sending your draft" disabled={busy || !ready || !!unknown} onClick={() => void generate(selected!)}>Continue</Button>}<ComposerActions client={bridge.current}/><ContextComposerActions client={bridge.current} draft={draft.current} revision={pageConversation?.revision ?? '0'} textarea={composer} onApply={setText} disabled={busy || !!unknown}/><button className="send-button" type="button" onClick={() => { if (aiBusy) void stopReply(); else if (!busy && !unknown && text.trim()) void send(); }} title={aiBusy ? (stopping ? 'Stopping…' : 'Stop') : 'Send'} aria-label={aiBusy ? (stopping ? 'Stopping…' : 'Stop') : 'Send'} disabled={aiBusy ? (!canStop || stopping) : (busy || !ready || !!unknown || !text.trim())}>{aiBusy ? <span aria-hidden="true">■</span> : <Icon name="send" size={18} />}<span className="sr-only">{aiBusy ? (stopping ? 'Stopping…' : 'Stop') : 'Send'}</span></button></div></div>}
     </section>
     </SplitPane>
     {participantDraft && <ParticipantsDialog draft={participantDraft} cards={cards} more={!!cardCursor} busy={busy} unknown={!!unknown} error={error}

@@ -497,8 +497,10 @@ dependencies = [
  "base64",
  "rintawa-character-library",
  "rintawa-domain-operations",
+ "rintawa-execution-contracts",
  "serde",
  "serde_json",
+ "sha2",
  "uuid",
  "wit-bindgen",
 ]
@@ -524,6 +526,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "rintawa-domain-operations",
+ "rintawa-execution-contracts",
  "serde",
  "serde_json",
  "uuid",
@@ -535,6 +538,15 @@ name = "rintawa-domain-operations"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rintawa-execution-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -553,6 +565,7 @@ dependencies = [
  "base64",
  "rintawa-ai-provider",
  "rintawa-domain-operations",
+ "rintawa-execution-contracts",
  "rintawa-inference-contracts",
  "serde",
  "serde_json",
@@ -567,6 +580,32 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "rintawa-narrative-direction"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "rintawa-narrative-policy"
+version = "0.1.0"
+dependencies = [
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
  "serde",
  "serde_json",
  "uuid",
@@ -578,9 +617,8 @@ name = "rintawa-narrator"
 version = "0.1.0"
 dependencies = [
  "base64",
- "rintawa-character-library",
  "rintawa-domain-operations",
- "rintawa-inference-contracts",
+ "rintawa-execution-contracts",
  "serde",
  "serde_json",
  "uuid",
@@ -612,6 +650,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "rintawa-domain-operations",
+ "rintawa-execution-contracts",
  "serde",
  "serde_json",
  "sha2",
@@ -639,6 +678,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "rintawa-domain-operations",
+ "rintawa-execution-contracts",
  "serde",
  "serde_json",
  "uuid",

@@ -17,6 +17,7 @@ pub struct Owner {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
+    WorldCommand,
     Query,
     Queryable,
     Incoming,

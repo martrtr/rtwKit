@@ -1,0 +1,11 @@
+schema = 2
+[package]
+id = "rintawa.rtwkit.narrative-policy"
+name = "Narrative policy"
+version = "0.1.0"
+description = "Replaceable narrative policy over generic execution contracts"
+license = "GPL-3.0-only"
+authors = ["martrtr"]
+[build]
+artifact-root = "build/rtw"
+command = ["bash", "build.sh"]

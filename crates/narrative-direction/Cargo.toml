@@ -1,0 +1,17 @@
+[package]
+name="rintawa-narrative-direction"
+version="0.1.0"
+edition.workspace=true
+rust-version.workspace=true
+license.workspace=true
+publish=false
+[lib]
+crate-type=["cdylib","rlib"]
+[dependencies]
+serde.workspace=true
+serde_json.workspace=true
+uuid={version="1.26",features=["serde"]}
+base64.workspace=true
+wit-bindgen="=0.57.1"
+rintawa-execution-contracts={path="../execution-contracts"}
+rintawa-domain-operations={path="../domain-operations"}

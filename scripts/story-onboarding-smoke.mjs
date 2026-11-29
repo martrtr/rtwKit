@@ -224,7 +224,7 @@ try {
   const clone=(await worlds()).find(w=>w.title==='Imported Story');assert.ok(clone&&clone.worldId!==first.worldId);
   if (aiFixture) {
     await cdp.waitText('Local deterministic reply: Привет.', chat);
-    const imported = (await query(clone.worldId, 'Chat', 'rintawa/inference/v1', {method:'describe'})).value;
+    const imported = (await query(clone.worldId, 'Chat', 'rintawa/ai-provider/v1', {method:'describe'})).value;
     assert.deepEqual(imported,{ready:true,reason:null},'same-home import resolves the baseline primary');
     const importedProfile=await readFile(join(home,'worlds',clone.worldId,'composition.toml'),'utf8');assert.ok(!importedProfile.includes('rintawa.ai.binding.v1'));assert.ok(!importedProfile.includes('rintawa.ai.connections.v1'));
     const importedView=(await cdp.evaluate("window.__storyAdmin.rpc('ui.list')")).find(v=>v.worldId===clone.worldId&&v.title==='Ai Provider');
@@ -273,7 +273,7 @@ try {
     welcome=await panel('.story-welcome');await cdp.waitText('Continue your story',welcome);await cdp.click('Story Alice',welcome);
     chat=await panel('.chat');await cdp.waitText('Local deterministic reply: Привет.',chat);await cdp.waitText('Concurrent later user message',chat);
     await eventually(()=>cdp.evaluate('document.querySelector(".chat-heading img")?.naturalWidth > 0',chat),'clean-home import decodes the exported portrait');
-    const info=(await query(cleanId,'Chat','rintawa/inference/v1',{method:'describe'})).value;
+    const info=(await query(cleanId,'Chat','rintawa/ai-provider/v1',{method:'describe'})).value;
     assert.deepEqual(info,{ready:false,reason:'shared-connections-unavailable'});
     assert.equal((await query(cleanId,'Chat','rintawa/chat/v1',{method:'list'})).value.items[0].id,aiFixture.conversation);
     const profile=await readFile(join(activeHome,'worlds',cleanId,'composition.toml'),'utf8');assert.ok(!profile.includes('[[secret_read_grants]]'));assert.ok(!profile.includes('[[http_loopback_origins]]'));assert.ok(!profile.includes('rintawa.ai.binding.v1'));assert.ok(!profile.includes('rintawa.ai.connections.v1'));

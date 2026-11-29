@@ -6,6 +6,7 @@ import argparse, hashlib, json
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--artifacts', type=Path, required=True)
 p.add_argument('--output', type=Path, required=True)
+p.add_argument('--extension-only', action='store_true', help='Build the standalone inspector without a narrative template')
 a = p.parse_args(); a.output.mkdir(parents=True, exist_ok=True)
 def digest(data): return 'sha256:' + hashlib.sha256(data).hexdigest()
 def write(path, files):
@@ -26,12 +27,14 @@ const root=document.querySelector('main');
 try {
  await new Promise(resolve=>setTimeout(resolve,350));
  const client=await connectPanel(); const context=client.initialState;
- const keys=['conversationId','entryId','messageId','expectedRevision','conversationRevision'];
+ const keys=['conversationId','entryId','messageId','expectedRevision','conversationRevision','sourceFormat','sourceHeadEntryId'];
  if(Object.keys(context).sort().join(',')!==keys.slice().sort().join(',') || keys.some(k=>typeof context[k]!=='string')) throw Error('invalid initial state');
  window.__messageFixture={context,client};
  const {conversationId,entryId,messageId,expectedRevision}=context;
  const request=new TextEncoder().encode(JSON.stringify({method:'get-message',conversationId,entryId,messageId,expectedRevision}));
- const replies=await client.query('rintawa/chat/v1',request);
+ const owners=await client.request('runtime-context.selected-providers',{id:'rintawa.chat',version:1});
+ if(owners.length!==1)throw Error('ambiguous Chat owner');
+ const replies=await client.queryPeer('rintawa/chat/v1',request,owners[0]);
  if(replies.length!==1) throw Error('owner unavailable');
  const result=JSON.parse(new TextDecoder().decode(replies[0])); if(!result.ok) throw Error(result.error.code);
  window.__messageFixture.message=result.value;
@@ -41,6 +44,9 @@ try {
 '''.encode(),
 })
 fixture=a.output/'message-view-fixture.rtw'; write(fixture,files); data=fixture.read_bytes()
+if a.extension_only:
+    print(json.dumps({fixture.name:digest(data)},indent=2))
+    raise SystemExit(0)
 with ZipFile(a.artifacts/'TextRoleplay.rtw') as z: template_files={n:z.read(n) for n in z.namelist()}
 t=json.loads(template_files['template.json']); sha=digest(data)
 t['name']='Message view acceptance'; t['artifacts'].append({'digest':sha,'path':'extensions/message-view-fixture.rtw'})

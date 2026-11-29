@@ -1,3 +1,7 @@
+#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
+pub(crate) mod queries;
+#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
+mod replies;
 use crate::model::{
     self, COMMAND, Graph, Mutation, RECORD, Result, SUBSCRIPTION, SourceState, Subscription, Window,
 };
@@ -13,6 +17,10 @@ use rintawa::engine::{
     host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
     world_system_snapshot,
 };
+#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
+mod admission;
+#[path = "execution.rs"]
+mod execution;
 const POINT: &str = "rintawa/memory/v1";
 const CONTRACT: &str = "rintawa.memory";
 struct Memory;
@@ -42,11 +50,6 @@ enum Call {
         subscription_id: Uuid,
         expected_revision: String,
         target_messages: u32,
-    },
-    AfterResponse {
-        observer_id: Uuid,
-        conversation_id: Uuid,
-        entry_id: Uuid,
     },
     AutomaticStatus {
         subscription_id: Uuid,
@@ -151,7 +154,14 @@ enum Call {
         operation: String,
     },
 }
+enum AutoPhase {
+    Source,
+    Recent(Uuid),
+    Claim { head: Uuid, revision: String },
+}
 struct Work {
+    auto_phase: Option<AutoPhase>,
+    execution: Option<execution::Mode>,
     auto_key: Option<(Uuid, Uuid)>,
     auto_head: Option<Uuid>,
     cycle_state: Option<cycles::State>,
@@ -174,7 +184,7 @@ struct Work {
 impl Drop for Work {
     fn drop(&mut self) {
         if let Some(q) = self.query.take() {
-            let _ = transport::close_query(q);
+            queries::close(q);
         }
         if let Some(t) = self.ticket.take() {
             let _ = world_data::close(t);
@@ -186,12 +196,22 @@ struct AutoReport {
     entry: Uuid,
     result: Value,
 }
+struct Terminal {
+    result: Value,
+    expires: u64,
+}
 #[derive(Default)]
 struct State {
+    replies: replies::Replies,
+    execution_declaration: Option<u64>,
+    now: u64,
     auto_reports: std::collections::VecDeque<AutoReport>,
+    auto_scan_after: Option<Uuid>,
+    auto_scan: std::collections::VecDeque<Uuid>,
+    auto_scan_at: u64,
     task: Option<u64>,
     declaration: Option<u64>,
-    operations: Operations<Work, Value>,
+    operations: Operations<Work, Terminal>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 fn err(e: world_data::Error) -> &'static str {
@@ -414,6 +434,7 @@ fn response(r: Result<Value>) -> Vec<u8> {
 }
 impl exports::rintawa::engine::guest::Guest for Memory {
     fn register() {
+        admission::register("rintawa.memory");
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("Memory contract");
         registration::provide_contract(CONTRACT, 1, &[]).expect("Memory provider");
@@ -443,6 +464,7 @@ impl exports::rintawa::engine::guest::Guest for Memory {
                 key.strip_suffix("@1").unwrap(),
                 1,
                 kind,
+                world_registration::SchemaOwnership::Exclusive,
                 schema,
             )
             .expect("Memory schema");
@@ -528,6 +550,7 @@ impl exports::rintawa::engine::guest::Guest for Memory {
                 key.strip_suffix("@1").unwrap(),
                 1,
                 kind,
+                world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
             )
             .expect("Memory schema");
@@ -551,7 +574,10 @@ impl exports::rintawa::engine::world_system::Guest for Memory {
         command: String,
     ) -> std::result::Result<String, exports::rintawa::engine::world_system::Error> {
         let result = (|| {
-            let e = parse(command)?;
+            let e = rintawa_execution_contracts::decode::<Value>(command.as_bytes())?;
+            if let Some(tx) = admission::evaluate("rintawa.memory", &e)? {
+                return Ok(tx);
+            }
             if e["schema"] == extraction::COMMAND {
                 return extraction::changes(
                     &Snapshot,
@@ -612,6 +638,9 @@ impl exports::rintawa::engine::world_system::Guest for Memory {
 }
 impl exports::rintawa::engine::task_handler::Guest for Memory {
     fn on_task(h: u64) {
+        if !queries::flush() {
+            return;
+        }
         let Ok(ctx) = runtime_context::current() else {
             return;
         };
@@ -625,11 +654,18 @@ impl exports::rintawa::engine::task_handler::Guest for Memory {
         {
             return;
         }
+        let Ok(now) = host::monotonic_millis() else {
+            return;
+        };
         STATE.with_borrow_mut(|s| {
+            s.now = now;
+            s.operations.retain_terminal(|t| t.expires > now);
             if s.task != Some(h) {
                 return;
             }
             s.poll();
+            s.schedule_automatic(&ctx);
+            s.execution_tick();
             let d = match s.declaration {
                 Some(d) => d,
                 None => match transport::declare_polled(POINT) {
@@ -641,11 +677,16 @@ impl exports::rintawa::engine::task_handler::Guest for Memory {
                 },
             };
             for _ in 0..4 {
+                if !s.replies.flush() {
+                    break;
+                }
                 let Ok(Some(q)) = transport::next_query(d) else {
                     break;
                 };
                 let result = s.dispatch(&ctx, &q.caller, &q.payload);
-                let _ = transport::reply_query(q.handle, Some(&response(result)));
+                if !s.replies.send(q.handle, Some(&response(result))) {
+                    break;
+                }
             }
         });
     }
@@ -653,40 +694,26 @@ impl exports::rintawa::engine::task_handler::Guest for Memory {
 impl State {
     fn dispatch(
         &mut self,
-        ctx: &runtime_context::Context,
+        _ctx: &runtime_context::Context,
         p: &runtime_context::Principal,
         b: &[u8],
     ) -> Result<Value> {
-        let own = p.instance_id == ctx.principal.instance_id && p.component_id == "ui";
-        let narrator = runtime_context::selected_providers("rintawa.narrator", 1).is_ok_and(|ps| {
-            ps.len() == 1
-                && ps[0].instance_id == p.instance_id
-                && ps[0].component_id == p.component_id
-                && ps[0].activation == p.activation
-        });
-        if !own && !narrator {
-            return Err("access-denied");
-        }
         if b.len() > model::MAX_REPLY {
             return Err("message-too-large");
         }
         // Parse original bytes first to reject duplicate fields, then roundtrip for canonical UUIDs/nulls.
         let c: Call = serde_json::from_slice(b).map_err(|_| "invalid-request")?;
-        if !own
-            && !matches!(
-                c,
-                Call::AfterResponse { .. }
-                    | Call::NarrationContext { .. }
-                    | Call::Status { .. }
-                    | Call::Release { .. }
+        let v: Value = serde_json::from_slice(b).map_err(|_| "invalid-request")?;
+        if !matches!(c, Call::Status { .. } | Call::Release { .. })
+            && !admission::permits(
+                "rintawa.memory",
+                p,
+                v["method"].as_str().ok_or("invalid-request")?,
             )
         {
             return Err("access-denied");
         }
-        if matches!(c, Call::AfterResponse { .. }) && !narrator {
-            return Err("access-denied");
-        }
-        let v: Value = serde_json::from_slice(b).map_err(|_| "invalid-request")?;
+
         // Optional paging fields are the only omitted nullable values.
         let mut canonical = serde_json::to_value(&c).map_err(|_| "invalid-request")?;
         if v.get("after").is_none() {
@@ -728,20 +755,6 @@ impl State {
                     json!({"subscriptionId":subscription_id,"enabled":automatic::enabled(&Live,*subscription_id)?,"targetMessages":automatic::target(&Live,*subscription_id)?,"report":report}),
                 );
             }
-            Call::AfterResponse {
-                observer_id,
-                conversation_id,
-                ..
-            } => {
-                let key = (*observer_id, *conversation_id);
-                if self.operations.pending_ids().into_iter().any(|id| {
-                    self.operations
-                        .work_mut(&id)
-                        .is_some_and(|w| w.auto_key == Some(key))
-                }) {
-                    return Ok(json!({"status":"skipped","reason":"automatic-busy"}));
-                }
-            }
             Call::GetCycles { subscription_id } => {
                 return Ok(
                     json!({"subscriptionId":subscription_id,"state":cycles::state(&Live,*subscription_id)?}),
@@ -767,7 +780,7 @@ impl State {
                     .operations
                     .status(operation, &who)
                     .map_err(|_| "invalid-operation")?
-                    .cloned()
+                    .map(|t| t.result.clone())
                     .unwrap_or(json!({"status":"pending"})));
             }
             Call::Release { operation } => {
@@ -788,6 +801,9 @@ impl State {
             }
             _ => {}
         }
+        self.admit(c, who, None)
+    }
+    fn admit(&mut self, c: Call, who: Caller, execution: Option<execution::Mode>) -> Result<Value> {
         let ids = match &c {
             Call::BeginConfigureExtraction {
                 subscription_id, ..
@@ -831,23 +847,15 @@ impl State {
         let deadline = host::monotonic_millis()
             .map_err(|_| "unavailable")?
             .saturating_add(150_000);
-        let auto = if let Call::AfterResponse {
-            observer_id,
-            conversation_id,
-            entry_id,
-        } = &c
-        {
-            Some(((*observer_id, *conversation_id), *entry_id))
-        } else {
-            None
-        };
         self.operations
             .admit(
                 token.clone(),
                 who.clone(),
                 Work {
-                    auto_key: auto.map(|v| v.0),
-                    auto_head: auto.map(|v| v.1),
+                    execution,
+                    auto_phase: None,
+                    auto_key: None,
+                    auto_head: None,
                     cycle_state: None,
                     extraction: None,
                     window: None,
@@ -867,33 +875,84 @@ impl State {
                 },
             )
             .map_err(|_| "limit-exceeded")?;
-        if auto.is_some() {
-            self.operations
-                .release(&token, &who)
-                .map_err(|_| "invalid-operation")?;
-            return Ok(json!({"status":"scheduled"}));
-        }
         Ok(json!({"status":"pending","operation":token,"itemIds":ids}))
+    }
+    fn schedule_automatic(&mut self, ctx: &runtime_context::Context) {
+        if self.now < self.auto_scan_at {
+            return;
+        }
+        self.auto_scan_at = self.now.saturating_add(1000);
+        if self.operations.len() >= 16 {
+            return;
+        }
+        if self.auto_scan.is_empty() {
+            let Ok(rows) = Live.page(SUBSCRIPTION, self.auto_scan_after) else {
+                return;
+            };
+            self.auto_scan_after = if rows.len() < model::PAGE as usize {
+                None
+            } else {
+                rows.last().copied()
+            };
+            self.auto_scan.extend(rows);
+        }
+        let Some(id) = self.auto_scan.pop_front() else {
+            return;
+        };
+        let Ok(sub) = model::subscription(&Live, id) else {
+            return;
+        };
+        if !sub.enabled || !automatic::enabled(&Live, id).unwrap_or(false) {
+            return;
+        }
+        let key = (sub.observer_id, sub.conversation_id);
+        if self.operations.pending_ids().into_iter().any(|token| {
+            self.operations.work_mut(&token).is_some_and(|work| work.auto_key == Some(key)
+                || matches!(work.call, Call::BeginProcess { subscription_id, .. } if subscription_id == id))
+        }) { return; }
+        let who = Caller {
+            instance_id: ctx.principal.instance_id.clone(),
+            component_id: ctx.principal.component_id.clone(),
+            activation: ctx.principal.activation,
+        };
+        let Ok(admitted) = self.admit(
+            Call::BeginProcess {
+                subscription_id: id,
+                expected_revision: sub.revision,
+            },
+            who.clone(),
+            None,
+        ) else {
+            return;
+        };
+        let Some(token) = admitted["operation"].as_str() else {
+            return;
+        };
+        let work = self.operations.work_mut(token).unwrap();
+        work.auto_key = Some(key);
+        work.auto_phase = Some(AutoPhase::Source);
+        // Reuse the existing released-pending quota and native cleanup.
+        let _ = self.operations.release(token, &who);
     }
     fn poll(&mut self) {
         for token in self.operations.pending_ids() {
             let work = self.operations.work_mut(&token).unwrap();
-            let result = match work.advance() {
+            let result = match work.advance(self.now) {
                 Ok(Some(v)) => Some(v),
                 Err(e) => Some(json!({"status":"failed","reason":e})),
                 _ => None,
             };
             if let Some(result) = result {
+                if work.auto_key.is_some() && result["status"] == "failed" {
+                    host::log(
+                        host::LogLevel::Warn,
+                        &format!(
+                            "Automatic psychology processing failed: {}",
+                            result["reason"].as_str().unwrap_or("unknown")
+                        ),
+                    );
+                }
                 if let (Some(key), Some(entry)) = (work.auto_key, work.auto_head) {
-                    if result["status"] == "failed" {
-                        host::log(
-                            host::LogLevel::Warn,
-                            &format!(
-                                "Automatic psychology processing failed: {}",
-                                result["reason"].as_str().unwrap_or("unknown")
-                            ),
-                        );
-                    }
                     self.auto_reports.retain(|r| r.key != key);
                     if self.auto_reports.len() >= 16 {
                         self.auto_reports.pop_front();
@@ -904,12 +963,122 @@ impl State {
                         result: result.clone(),
                     });
                 }
-                let _ = self.operations.finish(&token, result);
+                let result = work
+                    .execution
+                    .as_ref()
+                    .map(|e| e.finish(result.clone()))
+                    .unwrap_or(result);
+                let _ = self.operations.finish(
+                    &token,
+                    Terminal {
+                        result,
+                        expires: self.now.saturating_add(120000),
+                    },
+                );
             }
         }
     }
 }
 impl Work {
+    fn advance_automatic(&mut self, now: u64) -> Result<Option<Value>> {
+        if now >= self.deadline {
+            return Err("automatic-timeout");
+        }
+        let Call::BeginProcess {
+            subscription_id,
+            expected_revision,
+        } = self.call.clone()
+        else {
+            return Err("invalid-operation");
+        };
+        let sub = model::subscription(&Live, subscription_id)?;
+        let flag = automatic::state(&Live, subscription_id)?.ok_or("automatic-disabled")?;
+        if !sub.enabled || !flag.enabled {
+            return Err("automatic-disabled");
+        }
+        match self.auto_phase.as_ref().unwrap() {
+            AutoPhase::Source => {
+                if sub.revision != *expected_revision {
+                    return Err("revision-conflict");
+                }
+                let Some(value) = self.query(
+                    "rintawa.chat",
+                    "rintawa/chat/v1",
+                    json!({"method":"source-state","conversationId":sub.conversation_id}),
+                )?
+                else {
+                    return Ok(None);
+                };
+                let captured: SourceState = model::decode(value, "invalid-source-response")?;
+                captured.validate(&sub)?;
+                if !automatic::pending(&flag, captured.head_entry_id)
+                    || captured.head_entry_id == sub.last_entry_id
+                {
+                    return Ok(Some(json!({"status":"skipped","reason":"no-new-response"})));
+                }
+                self.auto_phase = Some(AutoPhase::Recent(captured.head_entry_id.unwrap()));
+            }
+            AutoPhase::Recent(head) => {
+                let head = *head;
+                if sub.revision != *expected_revision {
+                    return Err("revision-conflict");
+                }
+                let Some(value) = self.query(
+                    "rintawa.chat",
+                    "rintawa/chat/v1",
+                    json!({"method":"recent","conversationId":sub.conversation_id}),
+                )?
+                else {
+                    return Ok(None);
+                };
+                if !automatic::assistant_head(&value, head)? {
+                    return Ok(Some(
+                        json!({"status":"skipped","reason":"not-assistant-response"}),
+                    ));
+                }
+                let revision = model::next(&sub.revision, &expected_revision)?;
+                self.ticket = Some(
+                    world_data::submit(
+                        automatic::COMMAND,
+                        &serde_json::to_string(&automatic::Configure {
+                            subscription_id,
+                            expected_revision: expected_revision.clone(),
+                            enabled: true,
+                            after_entry_id: Some(head),
+                        })
+                        .map_err(|_| "invalid-request")?,
+                    )
+                    .map_err(err)?,
+                );
+                self.auto_head = Some(head);
+                self.auto_phase = Some(AutoPhase::Claim { head, revision });
+            }
+            AutoPhase::Claim { head, revision } => {
+                let (head, revision) = (*head, revision.clone());
+                let ticket = self.ticket.ok_or("invalid-operation")?;
+                let committed = match world_data::poll(ticket) {
+                    Ok(world_data::TicketStatus::Pending) => return Ok(None),
+                    Ok(world_data::TicketStatus::Committed) => true,
+                    Ok(world_data::TicketStatus::Failed(_)) => false,
+                    // Read back exact marker and CAS revision; never assume a lost claim succeeded.
+                    Err(_) => flag.after_entry_id == Some(head) && sub.revision == revision,
+                };
+                let _ = world_data::close(ticket);
+                self.ticket = None;
+                if !committed {
+                    return Ok(Some(
+                        json!({"status":"unknown","reason":"automatic-claim-unconfirmed"}),
+                    ));
+                }
+                self.call = Call::BeginProcess {
+                    subscription_id,
+                    expected_revision: revision,
+                };
+                self.auto_phase = None;
+            }
+        }
+        Ok(None)
+    }
     fn advance_cycle(&mut self, subscription_id: Uuid) -> Result<Option<Value>> {
         if self.observer_name.is_none() {
             let observer = self.sub.as_ref().unwrap().observer_id;
@@ -954,7 +1123,7 @@ impl Work {
             self.inference = Some(if self.extraction.is_some() {
                 Inference::with_limit(prompt, 16 * 1024)?
             } else {
-                Inference::new(prompt)?
+                Inference::with_limit(prompt, 4096)?
             });
             return Ok(None);
         }
@@ -1063,7 +1232,7 @@ impl Work {
         let q = self.query.unwrap();
         let result = transport::poll_query(q).map_err(|_| "source-unavailable")?;
         let Some(rows) = result else { return Ok(None) };
-        let _ = transport::close_query(q);
+        queries::close(q);
         self.query = None;
         if rows.len() != 1 || rows[0].len() > model::MAX_REPLY {
             return Err("source-unavailable");
@@ -1090,7 +1259,10 @@ impl Work {
         );
         Ok(None)
     }
-    fn advance(&mut self) -> Result<Option<Value>> {
+    fn advance(&mut self, now: u64) -> Result<Option<Value>> {
+        if self.auto_phase.is_some() {
+            return self.advance_automatic(now);
+        }
         if let Some(t) = self.ticket {
             let result = match world_data::poll(t) {
                 Ok(world_data::TicketStatus::Pending) => return Ok(None),
@@ -1106,7 +1278,7 @@ impl Work {
             self.ticket = None;
             return Ok(Some(result));
         }
-        if host::monotonic_millis().map_err(|_| "unavailable")? >= self.deadline {
+        if now >= self.deadline {
             if let Some(ai) = self.inference.as_mut()
                 && ai.poll(true).is_none()
             {
@@ -1159,6 +1331,24 @@ impl Work {
                 expected_revision,
                 enabled,
             } => {
+                // Disabling the existing opt-in must not depend on a live Chat.
+                // Re-enabling always captures a fresh boundary before saving.
+                let after_entry_id = if enabled {
+                    let sub = model::subscription(&Live, subscription_id)?;
+                    let Some(source) = self.query(
+                        "rintawa.chat",
+                        "rintawa/chat/v1",
+                        json!({"method":"source-state","conversationId":sub.conversation_id}),
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let captured: SourceState = model::decode(source, "invalid-source-response")?;
+                    captured.validate(&sub)?;
+                    captured.head_entry_id
+                } else {
+                    automatic::state(&Live, subscription_id)?.and_then(|flag| flag.after_entry_id)
+                };
                 self.ticket = Some(
                     world_data::submit(
                         automatic::COMMAND,
@@ -1166,43 +1356,13 @@ impl Work {
                             subscription_id,
                             expected_revision,
                             enabled,
+                            after_entry_id,
                         })
                         .map_err(|_| "invalid-request")?,
                     )
                     .map_err(err)?,
                 );
                 Ok(None)
-            }
-            Call::AfterResponse {
-                observer_id,
-                conversation_id,
-                ..
-            } => {
-                let rows = Live.page(SUBSCRIPTION, self.search_after)?;
-                let end = rows.len() < model::PAGE as usize;
-                self.search_after = rows.last().copied();
-                for id in rows {
-                    let sub = model::subscription(&Live, id)?;
-                    if sub.observer_id == observer_id
-                        && sub.conversation_id == conversation_id
-                        && sub.enabled
-                        && automatic::enabled(&Live, id)?
-                    {
-                        self.ids = vec![id.to_string()];
-                        self.call = Call::BeginProcess {
-                            subscription_id: id,
-                            expected_revision: sub.revision,
-                        };
-                        return Ok(None);
-                    }
-                }
-                if end {
-                    Ok(Some(
-                        json!({"status":"skipped","reason":"automatic-disabled-or-no-subscription"}),
-                    ))
-                } else {
-                    Ok(None)
-                }
             }
             Call::BeginConfigureCycles {
                 subscription_id,

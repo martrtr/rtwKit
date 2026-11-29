@@ -517,7 +517,7 @@ fn require(resources: &Resources, kind: Kind, handle: Handle) -> Result<u64, Fai
             Kind::Upload => "invalid-resource",
             Kind::Reader => "invalid-asset",
             Kind::Package => "not-found",
-            Kind::SecretOperation | Kind::SecretPrompt => "invalid-handle",
+            Kind::SecretOperation | Kind::SecretPrompt | Kind::WorldCommand => "invalid-handle",
         }))
     }
 }
@@ -782,6 +782,7 @@ impl State {
                 Kind::Upload => host_result(user_resources::cancel_upload(handle)),
                 Kind::Reader => host_result(asset_store::close_asset(handle)),
                 Kind::Package => host_result(world_sessions::close_package_transfer(handle)),
+                Kind::WorldCommand => host_result(world_sessions::close_command(handle)),
             };
             if result.err().is_some_and(|error| {
                 matches!(error.code.as_str(), "unavailable" | "limit-exceeded")
@@ -808,15 +809,33 @@ impl State {
             .check(&request.channel, connection, time)
             .map_err(Failure::reject)?;
         let value=match &request.call {
+            Call::BeginWorldCommand{world_id,owner,schema,payload}=>{
+                let target=runtime_context::Principal {instance_id:owner.instance_id.clone(),component_id:owner.component_id.clone(),activation:owner.activation.0};
+                let h=host_result(world_sessions::begin_command(world_id,&target,schema,payload))?;
+                resources.insert(Kind::WorldCommand,h,None);json!(Handle(h))
+            }
+            Call::PollWorldCommand(handle)=>{
+                let h=require(resources,Kind::WorldCommand,*handle)?;
+                let status=match host_result(world_sessions::poll_command(h)){
+                    Ok(status)=>status,
+                    Err(error)=>{let _=world_sessions::close_command(h);resources.remove(Kind::WorldCommand,h);return Err(error)}
+                };
+                match status {
+                    world_sessions::TicketStatus::Pending=>json!({"status":"pending"}),
+                    world_sessions::TicketStatus::Committed=>{resources.remove(Kind::WorldCommand,h);json!({"status":"committed"})},
+                    world_sessions::TicketStatus::Failed(reason)=>{resources.remove(Kind::WorldCommand,h);json!({"status":"failed","reason":reason})},
+                }
+            }
+            Call::CloseWorldCommand(handle)=>{let h=require(resources,Kind::WorldCommand,*handle)?;host_result(world_sessions::close_command(h))?;resources.remove(Kind::WorldCommand,h);Value::Null}
             Call::Secret{method,args}=>self.secret_call(request,method,args,resources,connection)?,
             Call::BeginQuery {point,payload}=>{let h=host_result(transport::begin_query(point,payload))?;resources.insert(Kind::Query,h,None);json!(Handle(h))}
-            Call::BeginQueryTo {point,payload,expected}=>{
+            Call::BeginQueryTo {point,payload,expected} | Call::BeginQueryPeer {point,payload,expected}=>{
                 let target=runtime_context::Principal {
                     instance_id:expected.instance_id.clone(),
                     component_id:expected.component_id.clone(),
                     activation:expected.activation.0,
                 };
-                let h=host_result(transport::begin_query_to(point,payload,&target))?;
+                let h=host_result(if matches!(request.call, Call::BeginQueryPeer {..}) { transport::begin_query_peer(point,payload,&target) } else { transport::begin_query_to(point,payload,&target) })?;
                 resources.insert(Kind::Query,h,None);
                 json!(Handle(h))
             }
@@ -843,6 +862,7 @@ impl State {
                 json!({"scopeId":current.scope_id,"worldId":current.world_id,"principal":principal_json(&current.principal)})
             }
             Call::SelectedProviders{id,version}=>json!(host_result(runtime_context::selected_providers(id,*version))?.iter().map(principal_json).collect::<Vec<_>>()),
+            Call::ResolveProvider{id,version,instance_id,component_id}=>json!(host_result(runtime_context::resolve_provider(id,*version,instance_id,component_id))?.as_ref().map(principal_json)),
             Call::CloseQuery(h)=>{let h=require(resources,Kind::Query,*h)?;host_result(transport::close_query(h))?;resources.remove(Kind::Query,h);Value::Null}
             Call::DeclarePolled(point)=>{let h=host_result(transport::declare_polled(point))?;resources.insert(Kind::Queryable,h,None);json!(Handle(h))}
             Call::NextQuery(queryable)=> {

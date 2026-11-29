@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
+import { connectPanel, BridgeError, type Client, type Caller } from '@rintawa/bridge';
 import { DomainClient, DomainError, observeResource, type Observation } from '@rintawa/domain';
 import { Button, Dialog, Input, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
@@ -9,7 +9,7 @@ import { ConnectionState, useModels, type ProbeQueue } from './Models';
 export type Config = { baseUrl: string; model: string; requiresApiKey: boolean; maxOutputTokens: number; temperature: number; thinking?: boolean };
 type Kind = 'ollama' | 'openai-compatible';
 export type Connection = { id: string; label: string; template: Kind; config: Config };
-type Description = { worldId: string | null; instanceId: string; connections: Connection[] | null; catalogError: string | null; defaultConnectionId: string | null };
+type Description = { worldId: string | null; instanceId: string; connections: Connection[] | null; catalogError: string | null; defaultConnectionId: string | null; instanceDefault?: {revision:string|null;modelChoice:{connectionId:string|null;model:string|null}|null} };
 type Draft = { expected?: Connection; label: string; template: Kind; config: Config };
 const keyPath = (connection: Connection) => `ai.connection_${connection.id.replaceAll('-', '')}.api_key`;
 const originFor = (base: string) => { try { const url = new URL(base); return url.protocol === 'http:' ? url.origin : null; } catch { return null; } };
@@ -29,16 +29,21 @@ function App() {
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [uncertain, setUncertain] = useState(false); const [writeDenied, setWriteDenied] = useState(false);
   const queue = useRef(Promise.resolve()); const [revision, setRevision] = useState(0);
   const [adding, setAdding] = useState(false); const [draft, setDraft] = useState<Draft | null>(null); const [removing, setRemoving] = useState<Connection | null>(null);
+  const [instanceChoice,setInstanceChoice]=useState<{connectionId:string|null;model:string|null}|null>(null);
   const watch = useRef<Observation|null>(null); const [readError,setReadError]=useState('');
   const read = async () => { await watch.current?.refresh(); };
   useEffect(() => {
     alive.current = true;
     connectPanel().then(async value => {
       if (!alive.current) { value.dispose(); return; }
-      client.current = value; value.onPermissionsChanged(() => { if (alive.current) { setRevision(v => v + 1); setWriteDenied(false); setNotice('Access allowed.'); void read().catch(failure => setError(errorText(failure))); } }); domain.current = new DomainClient(value, 'rintawa/inference/v1');
+      const current = await value.request('runtime-context.current') as {principal: Caller};
+      const owner = await value.request('runtime-context.resolve-provider', {id:'rintawa.inference.text',version:1,instanceId:current.principal.instanceId,componentId:'backend'}) as Caller|null;
+      if (!owner) throw new BridgeError('provider-unavailable','not-started');
+      client.current = value; value.onPermissionsChanged(() => { if (alive.current) { setRevision(v => v + 1); setWriteDenied(false); setNotice('Access allowed.'); void read().catch(failure => setError(errorText(failure))); } });
+      domain.current = new DomainClient({query:(point,payload,signal)=>value.queryPeer(point,payload,owner,signal)}, 'rintawa/ai-provider/v1');
       watch.current=observeResource({client:value,points:['rintawa/ai/connections-changed/v1'],
         read:signal=>domain.current!.request<Description>('describe',{},signal),
-        apply:data=>{setInfo(data);setReadError('');},failed:failure=>{setReadError(errorText(failure));}});
+        apply:data=>{setInfo(data);setInstanceChoice(data.instanceDefault?.modelChoice??null);setReadError('');},failed:failure=>{setReadError(errorText(failure));}});
       await read();
     }).catch(failure => { if (alive.current) setError(errorText(failure)); }).finally(() => { if (alive.current) setBusy(false); });
     return () => { alive.current = false; watch.current?.close(); client.current?.dispose(); };
@@ -61,6 +66,23 @@ function App() {
     } finally { if (alive.current) setBusy(false); }
   };
   const refresh = async () => { setRevision(v => v + 1); setBusy(true); setError(''); try { await read(); if(uncertain){setDraft(null);setRemoving(null);} setUncertain(false); } catch (failure) { setError(errorText(failure)); } finally { if (alive.current) setBusy(false); } };
+  const saveInstanceDefault = async () => {
+    if(!domain.current||!info?.worldId||!info.instanceDefault)return;
+    setBusy(true);setError('');setNotice('');
+    try {
+      const operation=await domain.current.begin('begin-set-instance-default',{
+        expectedRevision:info.instanceDefault.revision,modelChoice:instanceChoice,
+      });
+      const result=await domain.current.wait(operation);
+      if(result.status==='committed'){setNotice('World model choice saved.');await read().catch(failure=>setReadError(errorText(failure)));}
+      else if(result.status==='failed')setError(result.reason);
+      else {setUncertain(true);setError('Save outcome unknown. Read the World choice before editing again.');}
+    } catch(failure) {
+      const rejected=(failure instanceof DomainError||failure instanceof BridgeError)&&failure.outcome==='not-started';
+      if(!rejected)setUncertain(true);
+      setError(errorText(failure));
+    } finally {setBusy(false);}
+  };
   const start = (kind: Kind) => { setAdding(false); setDraft({ label: kind === 'ollama' ? 'Ollama' : 'OpenAI-compatible', template: kind, config: { baseUrl: kind === 'ollama' ? 'http://127.0.0.1:11434/v1' : '', model: '', requiresApiKey: kind !== 'ollama', maxOutputTokens: 1024, temperature: 0.7, thinking: false } }); };
   const selected = info?.connections?.find(c => c.id === info.defaultConnectionId);
   const requestAccess = async (connection?: Connection, config = connection?.config ?? draft?.config ?? selected?.config) => {
@@ -75,13 +97,26 @@ function App() {
   const draftExpected = draft?.expected && draft.expected.config.baseUrl === draft.config.baseUrl && draft.expected.config.requiresApiKey === draft.config.requiresApiKey ? draft.expected : undefined;
   const draftProbe = useModels(domain.current, draft?.config, draftExpected, !!draft, revision, queue);
   const locked = busy || uncertain;
-  return <main className="ai-settings"><header className="ai-heading"><h2>Ai Provider</h2></header>
-    <p className="ai-help">Settings are shared across worlds.</p>{(readError||uncertain)&&<div><Status error>{readError||'Check saved connections before another change.'}</Status><Button disabled={busy} onClick={()=>void refresh()}>{uncertain?'Check saved connections':'Retry reads'}</Button></div>}
+  return <main className="ai-settings"><header className="ai-heading"><h2>Ai Provider {info?.instanceId ? `· ${info.instanceId.slice(-8)}` : ''}</h2></header>
+    <p className="ai-help">Connections are shared across worlds; each World can choose its own model for this AI instance.</p>{(readError||uncertain)&&<div><Status error>{readError||'Check saved connections before another change.'}</Status><Button disabled={busy} onClick={()=>void refresh()}>{uncertain?'Check saved connections':'Retry reads'}</Button></div>}
     {busy && !info && <Status>Loading connections…</Status>}
     {info?.catalogError && <Status error>{providerError(info.catalogError)}</Status>}
     {writeDenied && <Button disabled={locked} onClick={() => void client.current?.request('ui.request-permissions', {componentId:'backend',runtime:['published-preference-read','published-preference-write'],httpOrigins:[],secretRead:[]}).catch(failure=>setError(errorText(failure)))}>Allow shared settings…</Button>}
     {info?.catalogError === 'shared-connections-permission-required' && <Button disabled={locked} onClick={() => void client.current?.request('ui.request-permissions', { componentId: 'backend', runtime: ['published-preference-read'], httpOrigins: [], secretRead: [] }).catch(failure => setError(errorText(failure)))}>Allow shared providers…</Button>}
     {info && <div className="ai-toolbar"><Button className="primary" disabled={locked || !!info.catalogError || (info.connections?.length ?? 0) >= 16} onClick={() => setAdding(true)}>Add provider</Button></div>}
+    {info?.worldId && info.instanceDefault && <section className="ai-connection" aria-label="This AI instance">
+      <h3>This World’s AI choice</h3>
+      <p className="ai-help">Applies to this AI instance only. Requests can still choose a different connection or model.</p>
+      <label htmlFor="ai-world-connection">Connection</label>
+      <select id="ai-world-connection" disabled={locked} value={instanceChoice?.connectionId??''}
+        onChange={event=>setInstanceChoice(event.target.value?{connectionId:event.target.value,model:instanceChoice?.model??null}:(instanceChoice?.model?{connectionId:null,model:instanceChoice.model}:null))}>
+        <option value="">Use shared primary</option>{info.connections?.map(connection=><option key={connection.id} value={connection.id}>{connection.label}</option>)}
+      </select>
+      <label htmlFor="ai-world-model">Model ID override</label>
+      <Input id="ai-world-model" disabled={locked} value={instanceChoice?.model??''} placeholder="Use connection’s saved model"
+        onChange={event=>setInstanceChoice(event.target.value?{connectionId:instanceChoice?.connectionId??null,model:event.target.value}:(instanceChoice?.connectionId?{connectionId:instanceChoice.connectionId,model:null}:null))}/>
+      <Button disabled={locked||!!info.catalogError} onClick={()=>void saveInstanceDefault()}>Save World choice</Button>
+    </section>}
     <div className="ai-connections">{info?.connections?.map(connection => <article className="ai-connection" key={connection.id}>
       <div className="ai-connection-name"><h3>{connection.label}</h3><ConnectionHealth domain={domain.current} connection={connection} enabled={!draft} revision={revision} queue={queue} />{info.defaultConnectionId === connection.id && <span className="ai-selected">Primary</span>}</div>
       <p>{connection.config.model || 'No model'} <span>· {connection.template === 'ollama' ? 'Ollama' : 'OpenAI-compatible'}</span></p><code>{connection.config.baseUrl}</code>

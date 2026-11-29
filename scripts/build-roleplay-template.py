@@ -14,6 +14,7 @@ from pathlib import Path
 import tempfile
 import tomllib
 import zipfile
+from roleplay_seed import make_seed
 
 
 SOURCES = (
@@ -23,12 +24,16 @@ SOURCES = (
     ("narrator", "rintawa.rtwkit.narrator"),
     ("ai-provider", "rintawa.rtwkit.ai-provider"),
     ("settings-ui", "rintawa.rtwkit.settings-ui"),
+    ("narrative-policy", "rintawa.rtwkit.narrative-policy"),
+    ("narrative-direction", "rintawa.rtwkit.narrative-direction"),
 )
-DOMAIN = ("chat", "character", "narrator", "ai-provider")
-CONTRACTS = {"chat":"rintawa.chat", "character":"rintawa.character", "narrator":"rintawa.narrator", "ai-provider":"rintawa.inference.text"}
-POINTS = {"chat":"rintawa/chat/v1", "character":"rintawa/character/v1", "narrator":"rintawa/narrator/v1", "ai-provider":"rintawa/inference/v1"}
+DOMAIN = ("chat", "character", "narrator", "ai-provider", "narrative-policy", "narrative-direction")
+CONTRACTS = {"chat":"rintawa.chat", "character":"rintawa.character", "narrator":"rintawa.execution", "ai-provider":"rintawa.inference.text"}
+POINTS = {"chat":"rintawa/chat/v1", "character":"rintawa/character/v1", "narrator":"rintawa/execution/v1"}
 CONTRACTS["world-atlas"] = "rintawa.world-atlas"
 POINTS["world-atlas"] = "rintawa/world-atlas/v1"
+CONTRACTS.update({"narrative-policy":"rintawa.execution-policy","narrative-direction":"rintawa.direction","memory":"rintawa.memory","scenes":"rintawa.scenes"})
+POINTS.update({"memory":"rintawa/memory/v1","scenes":"rintawa/scenes/v2"})
 
 
 def archive_entry(name: str, data: bytes) -> tuple[zipfile.ZipInfo, bytes]:
@@ -63,10 +68,11 @@ def component(manifest: dict, component_id: str) -> dict:
     return matches[0]
 
 
-def descriptor(artifacts: Path, world_atlas: bool = False) -> tuple[dict, dict[str, bytes]]:
+def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None) -> tuple[dict, dict[str, bytes]]:
     packages = {}
-    sources = SOURCES + ((("world-atlas", "rintawa.rtwkit.world-atlas"),) if world_atlas else ())
-    domains = DOMAIN + (("world-atlas",) if world_atlas else ())
+    optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes)] if enabled)
+    sources = SOURCES + optional
+    domains = DOMAIN + tuple(slug for slug,_ in optional)
     for slug, expected_id in sources:
         packages[slug] = source(artifacts, slug, expected_id)
     web_runtime, web_manifest = packages["web-runtime"]
@@ -82,7 +88,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False) -> tuple[dict, dict[s
         data, manifest = packages[slug]
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         parts = [("settings", "rintawa.runtime.web-bundle@2"), ("appearance", "rintawa.runtime.web-bundle@2")] if slug == "settings-ui" else [("backend", "rintawa.runtime.wasm-component@1")]
-        if slug in ("chat", "character", "world-atlas"):
+        if slug in ("chat", "character", "world-atlas", "memory", "scenes"):
             parts.append(("ui", "rintawa.runtime.web-bundle@2"))
         if slug == "ai-provider":
             parts.append(("settings", "rintawa.runtime.web-bundle@2"))
@@ -109,7 +115,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False) -> tuple[dict, dict[s
     files[runtime_path] = web_runtime
     composition = {
         "preferredProviders": [
-            {"contractId": CONTRACTS[slug], "contractVersion": 1,
+            {"contractId": CONTRACTS[slug], "contractVersion": 2 if slug == "scenes" else 1,
              "provider": {"slot": slug, "componentId": "backend"}}
             for slug in domains
         ] + [{"contractId":"rintawa.roleplay.workflow","contractVersion":1,
@@ -119,10 +125,11 @@ def descriptor(artifacts: Path, world_atlas: bool = False) -> tuple[dict, dict[s
         "authoritativeProviders": [
             {"point": POINTS[slug],
              "provider": {"slot": slug, "componentId": "backend"}}
-            for slug in domains
+            for slug in domains if slug in POINTS
         ],
         "requestedGrants": grants,
     }
+    files["seed.sqlite"] = make_seed(core, packages)
     result = {
         "format": 1,
         "name": "Text Roleplay",
@@ -132,17 +139,17 @@ def descriptor(artifacts: Path, world_atlas: bool = False) -> tuple[dict, dict[s
         "entry": {"slot": "character", "componentId": "story"},
         "hostRequirements": [{"artifact": runtime_digest, "componentId": "runtime",
                               "target": "rintawa.runtime.web-bundle@2"}],
-        "seed": None,
+        "seed": "seed.sqlite",
         "assets": [],
         "artifacts": embedded,
     }
     return result, files
 
 
-def build(artifacts: Path, output: Path, world_atlas: bool = False) -> None:
+def build(artifacts: Path, output: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None) -> None:
     if output.exists():
         raise FileExistsError(f"refusing to replace {output}")
-    document, files = descriptor(artifacts, world_atlas)
+    document, files = descriptor(artifacts, world_atlas, memory, scenes, core)
     manifest = b'format = 1\ncontent = "rintawa.world-template@1"\nentry = "template.json"\n'
     body = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(body) > 1024 * 1024:
@@ -178,8 +185,11 @@ def main() -> None:
     parser.add_argument("--artifacts", type=Path, required=True, help="directory with exact local RTWs")
     parser.add_argument("--output", type=Path, required=True, help="new template RTW path; never overwritten")
     parser.add_argument("--world-atlas", action="store_true", help="include optional World Atlas and its exact contract/transport provider pins")
+    parser.add_argument("--memory", action="store_true", help="include private Memory and Psychology")
+    parser.add_argument("--scenes", action="store_true", help="include generic scene context and membership")
+    parser.add_argument("--core", default=os.environ.get("RINTAWA_BINARY"), help="Core executable used to author the current storage format in a temporary home")
     args = parser.parse_args()
-    build(args.artifacts, args.output, args.world_atlas)
+    build(args.artifacts, args.output, args.world_atlas, args.memory, args.scenes, args.core)
 
 
 if __name__ == "__main__":

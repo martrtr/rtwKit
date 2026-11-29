@@ -15,7 +15,7 @@ bash scripts/scan-secrets.sh
 
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-inference-provider -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -- -D warnings
+cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-narrative-policy -p rintawa-narrative-direction -p rintawa-inference-provider -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -- -D warnings
 cargo test --locked --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 cargo run --quiet --locked -p rtwkit-registry-tool -- validate-repository .
@@ -32,6 +32,8 @@ bash packages/chat/build.sh
 bash packages/character/build.sh
 
 bash packages/narrator/build.sh
+bash packages/narrative-policy/build.sh
+bash packages/narrative-direction/build.sh
 bash packages/ai-provider/build.sh
 
 bash packages/package-manager/build.sh

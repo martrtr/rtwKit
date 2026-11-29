@@ -6,6 +6,7 @@ import { Button, Input, Status } from '@rintawa/ui';
 import { discover, search, labels, type Catalog, type Item } from './catalogs';
 import '@rintawa/ui/style.css';
 import './style.css';
+import { SceneSelection } from './SceneSelection';
 type Scene = { revision: string; title: string; description: string };
 type Summary = { id: string; title: string; revision: string };
 type Member = { id: string; itemId: string };
@@ -16,6 +17,7 @@ function App() {
   const draftRevision = useRef<string | null>(null);
   const work = useRef<Operation | null>(null), controller = useRef<AbortController | null>(null), target = useRef<string | null>(null);
   const listWatch = useRef<Observation | null>(null), sceneWatch = useRef<Observation | null>(null);
+  const [tab, setTab] = useState<'editor' | 'selection'>('editor');
   const [ready, setReady] = useState(false), [rows, setRows] = useState<Summary[]>([]), [listNext, setListNext] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null), [scene, setScene] = useState<Scene | null>(null);
   const [title, setTitle] = useState(''), [description, setDescription] = useState(''), [changed, setChanged] = useState(false);
@@ -124,7 +126,9 @@ function App() {
     } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   };
   const locked = busy || unknown || !ready, memberIds = new Set(members.map(m => m.itemId));
-  return <main className="scenes"><aside><h1>Scenes</h1><p>Saved contexts for any World items.</p>
+  return <><nav aria-label="Scenes tools"><Button aria-pressed={tab === 'editor'} onClick={() => setTab('editor')}>Scene editor</Button><Button aria-pressed={tab === 'selection'} onClick={() => setTab('selection')}>Current scenes</Button></nav>
+    {tab === 'selection' && client.current && <SceneSelection connection={client.current}/>}
+    <main className="scenes" hidden={tab !== 'editor'}><aside><h1>Scenes</h1><p>Saved contexts for any World items.</p>
     <Button disabled={locked} onClick={() => select(null)}>New scene</Button><nav>{rows.map(r => <Button key={r.id} disabled={locked} aria-label={r.title} aria-current={selected === r.id ? 'page' : undefined} onClick={() => select(r.id)}>{r.title}</Button>)}</nav>
     {listNext && <Button disabled={locked} onClick={() => { listPages.current++; void listWatch.current?.refresh(); }}>More scenes</Button>}</aside>
     <section><h2>{selected ? scene?.title ?? 'Loading scene…' : 'New scene'}</h2>
@@ -143,6 +147,6 @@ function App() {
         <Status error>{catalogError}</Status><details><summary>Add an item by ID</summary><p>Advanced fallback for items without a catalog.</p><Input aria-label="World item ID" value={manual} onChange={e => setManual(e.target.value)} /><Button disabled={locked || changed || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(manual)} onClick={() => void membership(manual, true)}>Add item</Button></details>
       </>}
       <Status error>{error}</Status><Status>{notice}</Status>{unknown && <div role="alert"><p>The outcome is unknown. Nothing will be repeated automatically.</p><Button disabled={busy} onClick={() => void reconcile()}>Reload current state</Button></div>}
-    </section></main>;
+    </section></main></>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

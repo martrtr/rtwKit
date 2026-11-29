@@ -1,4 +1,8 @@
 //! Scoped Chat service: short polled requests, retained command outcomes and pure Systems.
+#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
+mod queries;
+#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
+mod replies;
 use std::cell::RefCell;
 
 use crate::model::{Context, ContextCreate, Family, Provenance, Select};
@@ -16,6 +20,8 @@ use rintawa::engine::{
     world_system_snapshot,
 };
 
+#[path = "execution_runtime.rs"]
+mod execution_service;
 const POINT: &str = "rintawa/chat/v1";
 const CONTRACT: &str = "rintawa.chat";
 const CONVERSATION: &str = "rintawa.chat.conversation@1";
@@ -40,9 +46,11 @@ struct Preparation {
 }
 #[derive(Default)]
 struct State {
+    replies: replies::Replies,
     task: Option<u64>,
     declaration: Option<u64>,
     operations: Operations<Pending>,
+    execution: execution_service::Service,
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 struct Chat;
@@ -73,6 +81,7 @@ enum Call {
         attribution: participants::Attribution,
     },
     Describe,
+    GetExecution,
     Allocate {
         count: u32,
     },
@@ -172,8 +181,7 @@ enum Call {
     },
     GetMessage {
         conversation_id: Uuid,
-        #[serde(default)]
-        entry_id: Option<Uuid>,
+        entry_id: Uuid,
         message_id: Uuid,
         #[serde(deserialize_with = "model::deserialize_revision")]
         expected_revision: String,
@@ -293,7 +301,7 @@ impl ContextWork {
             Ok(None) => return Ok(None),
             other => other,
         };
-        let _ = transport::close_query(handle);
+        queries::close(handle);
         self.query = None;
         let rows = result
             .map_err(|_| "character-unavailable")?
@@ -480,22 +488,6 @@ fn selected(context: &runtime_context::Context) -> bool {
             && providers[0].activation == context.principal.activation
     })
 }
-fn workflow(principal: &runtime_context::Principal) -> bool {
-    runtime_context::selected_providers("rintawa.roleplay.workflow", 1).is_ok_and(|providers| {
-        providers.len() == 1
-            && providers[0].instance_id == principal.instance_id
-            && providers[0].component_id == principal.component_id
-            && providers[0].activation == principal.activation
-    })
-}
-fn narrator(principal: &runtime_context::Principal) -> bool {
-    runtime_context::selected_providers("rintawa.narrator", 1).is_ok_and(|providers| {
-        providers.len() == 1
-            && providers[0].instance_id == principal.instance_id
-            && providers[0].component_id == principal.component_id
-            && providers[0].activation == principal.activation
-    })
-}
 fn world_error(error: world_data::Error) -> &'static str {
     match error {
         world_data::Error::AccessNotActive => "access-not-active",
@@ -523,6 +515,7 @@ fn response(result: Result<Value, &str>) -> Vec<u8> {
 }
 impl exports::rintawa::engine::guest::Guest for Chat {
     fn register() {
+        execution_service::register();
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("Chat contract");
         registration::provide_contract(CONTRACT, 1, &[]).expect("Chat provider");
@@ -534,6 +527,7 @@ impl exports::rintawa::engine::guest::Guest for Chat {
                 name,
                 1,
                 world_registration::SchemaKind::Property,
+                world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
             )
             .expect("Chat property");
@@ -547,6 +541,7 @@ impl exports::rintawa::engine::guest::Guest for Chat {
                 name,
                 1,
                 world_registration::SchemaKind::Command,
+                world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
             )
             .expect("Chat command");
@@ -568,6 +563,9 @@ impl exports::rintawa::engine::guest::Guest for Chat {
 }
 impl exports::rintawa::engine::task_handler::Guest for Chat {
     fn on_task(handle: u64) {
+        if !queries::flush() {
+            return;
+        }
         let Ok(context) = runtime_context::current() else {
             return;
         };
@@ -579,6 +577,9 @@ impl exports::rintawa::engine::task_handler::Guest for Chat {
                 return;
             }
             state.poll_operations();
+            state
+                .execution
+                .tick(host::monotonic_millis().ok(), state.operations.len());
             let declaration = match state.declaration {
                 Some(handle) => handle,
                 None => match transport::declare_polled(POINT) {
@@ -590,13 +591,18 @@ impl exports::rintawa::engine::task_handler::Guest for Chat {
                 },
             };
             for _ in 0..4 {
+                if !state.replies.flush() {
+                    break;
+                }
                 let query = match transport::next_query(declaration) {
                     Ok(Some(query)) => query,
                     _ => break,
                 };
                 let bytes = response(state.dispatch(&context, &query.caller, &query.payload));
                 // Reply loss never repeats the operation; its handle/result remain retained.
-                let _ = transport::reply_query(query.handle, Some(&bytes));
+                if !state.replies.send(query.handle, Some(&bytes)) {
+                    break;
+                }
             }
         });
     }
@@ -702,7 +708,7 @@ impl State {
         payload: Value,
         item_ids: Vec<String>,
     ) -> Result<Value, &'static str> {
-        if self.operations.len() >= 16 {
+        if self.operations.len() + self.execution.len() >= 16 {
             return Err("limit-exceeded");
         }
         let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
@@ -740,7 +746,7 @@ impl State {
         id: Uuid,
         work: ContextWork,
     ) -> Result<Value, &'static str> {
-        if self.operations.len() >= 16 {
+        if self.operations.len() + self.execution.len() >= 16 {
             return Err("limit-exceeded");
         }
         let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
@@ -853,8 +859,11 @@ impl State {
         // Parse the original bytes so duplicate fields remain errors.
         let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
         let who = caller(principal);
-        let own_ui = principal.instance_id == context.principal.instance_id
-            && principal.component_id == "ui";
+        let writer = execution_service::admission::permits(
+            "rintawa.chat",
+            principal,
+            value["method"].as_str().ok_or("invalid-request")?,
+        );
         match call {
             Call::BeginSetParticipants {
                 conversation_id,
@@ -862,7 +871,7 @@ impl State {
                 expected_last_entry_id,
                 items,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 }
                 let input = participants::SetParticipants {
@@ -892,9 +901,7 @@ impl State {
                 text,
                 attribution,
             } => {
-                if !own_ui
-                    && (!narrator(principal) || attribution.kind == participants::Kind::Player)
-                {
+                if !writer {
                     return Err("access-denied");
                 }
                 attribution.validate()?;
@@ -914,6 +921,19 @@ impl State {
                     json!(input),
                     vec![message_id.to_string(), entry_id.to_string()],
                 )
+            }
+            Call::GetExecution => {
+                let raw = world_data::load_property(
+                    "d855f299-69ac-44a6-85b3-60145af62bdd",
+                    crate::configuration::KEY,
+                )
+                .map_err(world_error)?
+                .ok_or("execution-not-configured")?;
+                let config: crate::configuration::Execution = rintawa_execution_contracts::decode(
+                    &rintawa_execution_contracts::encode(&property_data(raw)?)?,
+                )?;
+                config.validate()?;
+                Ok(serde_json::to_value(config).unwrap())
             }
             Call::Describe => {
                 Ok(json!({"instanceId":context.principal.instance_id,"componentId":"ui"}))
@@ -959,7 +979,7 @@ impl State {
                 Ok(Value::Null)
             }
             Call::Allocate { count } => {
-                if !own_ui && !workflow(principal) && !narrator(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 if !(1..=3).contains(&count) {
@@ -991,10 +1011,10 @@ impl State {
                     action,
                     replacement,
                 };
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 }
-                if self.operations.len() >= 16 {
+                if self.operations.len() + self.execution.len() >= 16 {
                     return Err("limit-exceeded");
                 }
                 let token =
@@ -1031,7 +1051,7 @@ impl State {
                 persona_id,
                 greeting,
             } => {
-                if !own_ui && !workflow(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 if greeting.is_some() && character_id.is_none() {
@@ -1070,7 +1090,7 @@ impl State {
                 expected_last_entry_id,
                 persona_id,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 }
                 self.begin_context(
@@ -1120,7 +1140,7 @@ impl State {
                 message_id,
                 entry_id,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 }
                 if read_participants(source_conversation_id)?.is_some() {
@@ -1184,7 +1204,7 @@ impl State {
                 character_id,
                 greeting,
             } => {
-                if !own_ui && !workflow(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 let input = Create {
@@ -1212,7 +1232,7 @@ impl State {
                 expected_user_revision,
                 text,
             } => {
-                if !narrator(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 if read_participants(conversation_id)?.is_some() {
@@ -1242,7 +1262,7 @@ impl State {
                 entry_id,
                 text,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 }
                 let input = Append {
@@ -1526,54 +1546,22 @@ fn get_message(
     conversation_id: Uuid,
     message_id: Uuid,
     expected_revision: &str,
-    entry_id: Option<Uuid>,
+    entry_id: Uuid,
 ) -> Result<Value, &'static str> {
-    // New readers can prove membership directly even when a body is shared by many chats.
-    let mut membership = None;
-    if let Some(entry_id) = entry_id {
-        if let Some(row) = world_data::load_item(&entry_id.to_string()).map_err(world_error)? {
-            let row: Value = serde_json::from_str(&row).map_err(|_| "invalid-stored-data")?;
-            if row["kind"] == "relation"
-                && row["subject"] == conversation_id.to_string()
-                && row["object"] == message_id.to_string()
-                && world_data::load_property(&entry_id.to_string(), ENTRY)
-                    .map_err(world_error)?
-                    .is_some()
-            {
-                membership = Some((conversation_id, message_id, true));
-            }
-        }
-    } else {
-        // Preserve existing callers; never silently omit memberships beyond the first page.
-        let mut after = None;
-        loop {
-            let rows = world_data::find_relations(
-                &[message_id.to_string()],
-                world_system_snapshot::Direction::Incoming,
-                Some(ENTRY),
-                after.as_deref(),
-                256,
-            )
-            .map_err(world_error)?;
-            for row in &rows {
-                let row: Value = serde_json::from_str(row).map_err(|_| "invalid-stored-data")?;
-                after = Some(row["id"].as_str().ok_or("invalid-stored-data")?.to_owned());
-                if row["kind"] == "relation"
-                    && row["subject"] == conversation_id.to_string()
-                    && row["object"] == message_id.to_string()
-                {
-                    membership = Some((conversation_id, message_id, true));
-                    break;
-                }
-            }
-            if membership.is_some() || rows.len() < 256 {
-                break;
-            }
-        }
-    }
-    if membership.is_none() {
+    let row = world_data::load_item(&entry_id.to_string())
+        .map_err(world_error)?
+        .ok_or("not-found")?;
+    let row: Value = serde_json::from_str(&row).map_err(|_| "invalid-stored-data")?;
+    if row["kind"] != "relation"
+        || row["subject"] != conversation_id.to_string()
+        || row["object"] != message_id.to_string()
+        || world_data::load_property(&entry_id.to_string(), ENTRY)
+            .map_err(world_error)?
+            .is_none()
+    {
         return Err("not-found");
     }
+    let membership = Some((conversation_id, message_id, true));
     let conversation = world_data::load_property(&conversation_id.to_string(), CONVERSATION)
         .map_err(world_error)?
         .ok_or("not-found")?;
@@ -1804,7 +1792,11 @@ impl exports::rintawa::engine::world_system::Guest for Chat {
     fn evaluate(command: String) -> Result<String, exports::rintawa::engine::world_system::Error> {
         use exports::rintawa::engine::world_system::Error;
         let result = (|| -> Result<Value, String> {
-            let envelope: Value = serde_json::from_str(&command).map_err(|_| "invalid-command")?;
+            let envelope: Value =
+                rintawa_execution_contracts::decode(command.as_bytes()).map_err(str::to_owned)?;
+            if let Some(tx) = execution_service::evaluate(&envelope).map_err(str::to_owned)? {
+                return Ok(tx);
+            }
             match envelope["schema"].as_str() {
                 Some("rintawa.chat.set-participants@1") => {
                     let input: participants::SetParticipants =

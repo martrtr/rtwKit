@@ -56,7 +56,7 @@ pub fn validate_messages(messages: &[InferenceMessage]) -> Result<(), &'static s
         || messages.len() > 64
         || messages.iter().any(|m| m.content.is_empty())
         || messages.iter().map(|m| m.content.len()).sum::<usize>() > 24 * 1024
-        || serde_json::to_vec(&json!({"method":"begin-generate","messages":messages}))
+        || serde_json::to_vec(&json!({"messages":messages}))
             .map_err(|_| "invalid-request")?
             .len()
             > 60 * 1024

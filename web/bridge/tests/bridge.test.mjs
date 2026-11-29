@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Rpc, Client, BridgeError, handle, encodeBytes, decodeBytes, resolveView, viewState, RootBridge } from '../src/index.ts';
 
+test('peer query uses exact attested target and refuses a foreign reply without replay', async () => {
+  const calls = [], target = { instanceId: 'peer', componentId: 'backend', activation: '4' };
+  const client = new Client(async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'transport.begin-query-peer') return '8';
+    if (method === 'transport.poll-query-sourced') return [{ provider: target, payload: encodeBytes(new TextEncoder().encode('ok')) }];
+  });
+  assert.equal(new TextDecoder().decode((await client.queryPeer('shared/point', new Uint8Array([1]), target))[0]), 'ok');
+  assert.deepEqual(calls[0][1].expected, target);
+  assert.deepEqual(calls.map(([method]) => method), ['transport.begin-query-peer', 'transport.poll-query-sourced']);
+  client.dispose();
+  const rejected = [];
+  const foreign = new Client(async (method) => {
+    rejected.push(method);
+    if (method === 'transport.begin-query-peer') return '9';
+    if (method === 'transport.poll-query-sourced') return [{ provider: { ...target, activation: '5' }, payload: '' }];
+  });
+  await assert.rejects(foreign.queryPeer('shared/point', new Uint8Array(), target), error => error.code === 'unavailable' && error.outcome === 'unknown');
+  assert.equal(rejected.filter(method => method === 'transport.begin-query-peer').length, 1);
+  assert.ok(rejected.includes('transport.close-query')); foreign.dispose();
+});
+
 test('u64 values remain strings and byte payloads survive the full bound', () => {
   assert.equal(handle('18446744073709551615'), '18446744073709551615');
   for (const value of [1, '01', '-1', '18446744073709551616']) assert.throws(() => handle(value), BridgeError);

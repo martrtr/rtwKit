@@ -1,3 +1,5 @@
+#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
+mod replies;
 use crate::lore;
 use crate::model::{self, AT, AUTHOR, Graph, LOCATION, Mutation, Result, SCENE};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -11,6 +13,12 @@ use rintawa::engine::{
     host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
     world_system_snapshot,
 };
+#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
+mod admission;
+#[path = "../../../crates/execution-contracts/src/guest_context.rs"]
+mod callable_context;
+#[path = "execution.rs"]
+mod execution;
 const POINT: &str = "rintawa/world-atlas/v1";
 const CONTRACT: &str = "rintawa.world-atlas";
 const MAX: usize = 65536;
@@ -22,10 +30,12 @@ struct Work {
 }
 #[derive(Default)]
 struct State {
+    replies: replies::Replies,
     task: Option<u64>,
     catalog_declaration: Option<u64>,
     declaration: Option<u64>,
     operations: Operations<Work>,
+    context: callable_context::Service,
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 #[derive(Deserialize)]
@@ -231,6 +241,7 @@ fn response(r: Result<Value>) -> Vec<u8> {
 }
 impl exports::rintawa::engine::guest::Guest for WorldAtlas {
     fn register() {
+        admission::register("rintawa.world-atlas");
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("World Atlas contract");
         registration::provide_contract(CONTRACT, 1, &[]).expect("World Atlas provider");
@@ -270,6 +281,7 @@ impl exports::rintawa::engine::guest::Guest for WorldAtlas {
                 key.strip_suffix("@1").unwrap(),
                 1,
                 kind,
+                world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
             )
             .expect("World Atlas schema");
@@ -294,7 +306,10 @@ impl exports::rintawa::engine::world_system::Guest for WorldAtlas {
     ) -> std::result::Result<String, exports::rintawa::engine::world_system::Error> {
         use exports::rintawa::engine::world_system::Error;
         let result = (|| -> Result<Value> {
-            let envelope = parse(command)?;
+            let envelope = rintawa_execution_contracts::decode::<Value>(command.as_bytes())?;
+            if let Some(tx) = admission::evaluate("rintawa.world-atlas", &envelope)? {
+                return Ok(tx);
+            }
             if envelope["schema"] == lore::AUTHOR {
                 let m = serde_json::from_value(envelope["payload"].clone())
                     .map_err(|_| "invalid-command")?;
@@ -332,17 +347,28 @@ impl exports::rintawa::engine::task_handler::Guest for WorldAtlas {
                 return;
             }
             s.poll();
+            s.context.tick(
+                "rintawa.world-atlas",
+                &["collect", "revalidate"],
+                json!({"maxIndexedLore":lore::MAX_ENTRIES,"maxSelectedLore":8}),
+                execution::invoke,
+            );
             if s.catalog_declaration.is_none() {
                 s.catalog_declaration =
                     transport::declare_polled("rintawa/scenes/catalogs/v1").ok();
             }
             if let Some(d) = s.catalog_declaration {
                 for _ in 0..2 {
+                    if !s.replies.flush() {
+                        break;
+                    }
                     let Ok(Some(q)) = transport::next_query(d) else {
                         break;
                     };
                     let r = scene_catalog(&ctx.principal, &q.payload).map(response);
-                    let _ = transport::reply_query(q.handle, r.as_deref());
+                    if !s.replies.send(q.handle, r.as_deref()) {
+                        break;
+                    }
                 }
             }
             let declaration = match s.declaration {
@@ -356,11 +382,16 @@ impl exports::rintawa::engine::task_handler::Guest for WorldAtlas {
                 },
             };
             for _ in 0..4 {
+                if !s.replies.flush() {
+                    break;
+                }
                 let Ok(Some(q)) = transport::next_query(declaration) else {
                     break;
                 };
                 let r = s.dispatch(&ctx, &q.caller, &q.payload);
-                let _ = transport::reply_query(q.handle, Some(&response(r)));
+                if !s.replies.send(q.handle, Some(&response(r))) {
+                    break;
+                }
             }
         });
     }
@@ -419,13 +450,16 @@ impl State {
             component_id: principal.component_id.clone(),
             activation: principal.activation,
         };
-        let own =
-            principal.instance_id == ctx.principal.instance_id && principal.component_id == "ui";
+        let writer = admission::permits(
+            "rintawa.world-atlas",
+            principal,
+            v["method"].as_str().ok_or("invalid-request")?,
+        );
         if v["method"]
             .as_str()
             .is_some_and(|m| m.starts_with("begin-"))
         {
-            if !own {
+            if !writer {
                 return Err("access-denied");
             }
             let (schema, payload, ids) = if matches!(
@@ -481,10 +515,10 @@ impl State {
         }
         match serde_json::from_slice::<Read>(bytes).map_err(|_| "invalid-request")? {
             Read::Describe => Ok(
-                json!({"contract":"rintawa.world-atlas@1","point":POINT,"worldId":ctx.world_id,"canAuthor":own}),
+                json!({"contract":"rintawa.world-atlas@1","point":POINT,"worldId":ctx.world_id,"canAuthor":admission::permits("rintawa.world-atlas", principal, "allocate")}),
             ),
             Read::Allocate { count } => {
-                if !own {
+                if !writer {
                     return Err("access-denied");
                 }
                 if !(1..=3).contains(&count) {
@@ -494,13 +528,13 @@ impl State {
             }
             Read::ListLocations { after } => list(LOCATION, after),
             Read::ListLore { after } => {
-                if !own {
+                if !writer {
                     return Err("access-denied");
                 }
                 list(lore::KEY, after)
             }
             Read::GetLore { item_id } => {
-                if !own {
+                if !writer {
                     return Err("access-denied");
                 }
                 lore::dto(&Live, item_id, false)
@@ -509,14 +543,7 @@ impl State {
                 conversation_id,
                 text,
             } => {
-                let narrator = runtime_context::selected_providers("rintawa.narrator", 1)
-                    .is_ok_and(|ps| {
-                        ps.len() == 1
-                            && ps[0].instance_id == principal.instance_id
-                            && ps[0].component_id == principal.component_id
-                            && ps[0].activation == principal.activation
-                    });
-                if !own && !narrator {
+                if !writer {
                     return Err("access-denied");
                 }
                 lore::select(&Live, conversation_id, &text)

@@ -1,4 +1,6 @@
 //! Activation-owned, staged Character import. Only one file buffer is live at a time.
+#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
+mod replies;
 use crate::model::{
     self, AlternateCursor, Asset, CARD, Card, GREETING, Greeting, IMPORT, Import, MAX_JSON, MAX_PNG,
 };
@@ -20,6 +22,10 @@ use rintawa::engine::{
     asset_store, host, registration, runtime_context, runtime_tasks, transport, user_resources,
     world_data, world_registration, world_system_snapshot,
 };
+#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
+mod admission;
+#[path = "execution.rs"]
+mod execution;
 const POINT: &str = "rintawa/character/v1";
 const CONTRACT: &str = "rintawa.character";
 const MAX_REPLY: usize = 64 * 1024;
@@ -183,6 +189,7 @@ struct Work {
 }
 #[derive(Default)]
 struct State {
+    replies: replies::Replies,
     task: Option<u64>,
     catalog_declaration: Option<u64>,
     declaration: Option<u64>,
@@ -190,6 +197,7 @@ struct State {
     queue: VecDeque<String>,
     active: Option<String>,
     reads: VecDeque<IndexRead>,
+    execution: execution::Service,
 }
 thread_local! { static STATE:RefCell<State> = RefCell::new(State::default()); }
 struct Character;
@@ -244,6 +252,7 @@ fn response(result: Result<Value, &str>) -> Vec<u8> {
 
 impl exports::rintawa::engine::guest::Guest for Character {
     fn register() {
+        admission::register("rintawa.character");
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("Character contract");
         registration::provide_contract(CONTRACT, 1, &[]).expect("Character provider");
@@ -275,14 +284,21 @@ impl exports::rintawa::engine::guest::Guest for Character {
                 model::extract_schema(),
             ),
         ] {
-            world_registration::register_world_schema(name, 1, kind, &schema.to_string())
-                .expect("Character extension schema");
+            world_registration::register_world_schema(
+                name,
+                1,
+                kind,
+                world_registration::SchemaOwnership::Exclusive,
+                &schema.to_string(),
+            )
+            .expect("Character extension schema");
         }
 
         world_registration::register_world_schema(
             "rintawa.character.greeting",
             1,
             world_registration::SchemaKind::Property,
+            world_registration::SchemaOwnership::Exclusive,
             &model::greeting_schema().to_string(),
         )
         .expect("Character greeting");
@@ -290,6 +306,7 @@ impl exports::rintawa::engine::guest::Guest for Character {
             "rintawa.character.card",
             1,
             world_registration::SchemaKind::Property,
+            world_registration::SchemaOwnership::Exclusive,
             &card.to_string(),
         )
         .expect("Character property");
@@ -297,6 +314,7 @@ impl exports::rintawa::engine::guest::Guest for Character {
             "rintawa.character.import",
             1,
             world_registration::SchemaKind::Command,
+            world_registration::SchemaOwnership::Exclusive,
             &command.to_string(),
         )
         .expect("Character command");
@@ -327,19 +345,30 @@ impl exports::rintawa::engine::task_handler::Guest for Character {
                 return;
             }
             state.poll_operations();
-            state.advance_import();
+            if !state.execution.busy() {
+                state.advance_import();
+            }
             state.advance_reads();
+            let now = host::monotonic_millis().ok();
+            state
+                .execution
+                .tick(now, state.active.is_none(), state.operations.len());
             if state.catalog_declaration.is_none() {
                 state.catalog_declaration =
                     transport::declare_polled("rintawa/scenes/catalogs/v1").ok();
             }
             if let Some(d) = state.catalog_declaration {
                 for _ in 0..2 {
+                    if !state.replies.flush() {
+                        break;
+                    }
                     let Ok(Some(q)) = transport::next_query(d) else {
                         break;
                     };
                     let r = scene_catalog(&context.principal, &q.payload).map(response);
-                    let _ = transport::reply_query(q.handle, r.as_deref());
+                    if !state.replies.send(q.handle, r.as_deref()) {
+                        break;
+                    }
                 }
             }
             let declaration = match state.declaration {
@@ -353,6 +382,9 @@ impl exports::rintawa::engine::task_handler::Guest for Character {
                 },
             };
             for _ in 0..4 {
+                if !state.replies.flush() {
+                    break;
+                }
                 let query = match transport::next_query(declaration) {
                     Ok(Some(query)) => query,
                     _ => break,
@@ -361,7 +393,9 @@ impl exports::rintawa::engine::task_handler::Guest for Character {
                     continue;
                 }
                 let bytes = response(state.dispatch(&context, &query.caller, &query.payload));
-                let _ = transport::reply_query(query.handle, Some(&bytes));
+                if !state.replies.send(query.handle, Some(&bytes)) {
+                    break;
+                }
             }
         });
     }
@@ -440,7 +474,7 @@ impl State {
         reference: Resource,
     ) -> Result<Value, &'static str> {
         let reference = reference.native()?;
-        if self.operations.len() >= 16 {
+        if self.operations.len() + self.execution.len() >= 16 {
             return Err("limit-exceeded");
         }
         let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
@@ -478,7 +512,7 @@ impl State {
     }
     fn dispatch(
         &mut self,
-        context: &runtime_context::Context,
+        _context: &runtime_context::Context,
         principal: &runtime_context::Principal,
         bytes: &[u8],
     ) -> Result<Value, &'static str> {
@@ -497,9 +531,11 @@ impl State {
         // Parse the original bytes so duplicate fields remain errors.
         let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
         let who = caller(principal);
-        let own_ui = principal.instance_id == context.principal.instance_id
-            && (principal.component_id == "ui"
-                || (principal.component_id == "story" && workflow(principal)));
+        let writer = admission::permits(
+            "rintawa.character",
+            principal,
+            value["method"].as_str().ok_or("invalid-request")?,
+        );
         match call {
             Call::Workflow => Ok(json!(workflow(principal))),
             Call::List { after } => {
@@ -519,7 +555,7 @@ impl State {
                 description,
                 portrait,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 };
                 self.author(
@@ -542,7 +578,7 @@ impl State {
                 description,
                 portrait,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 };
                 let revision = model::revision(&expected_revision)
@@ -568,7 +604,7 @@ impl State {
                 source_item_id,
                 expected_revision,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 };
                 self.author(
@@ -584,7 +620,7 @@ impl State {
                 item_id,
                 expected_revision,
             } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 };
                 self.author(
@@ -596,7 +632,7 @@ impl State {
                 )
             }
             Call::BeginExtractGreetings { item_id } => {
-                if !own_ui {
+                if !writer {
                     return Err("access-denied");
                 };
                 let card = load_card(item_id)?;
@@ -631,7 +667,7 @@ impl State {
                 Ok(Value::Null)
             }
             Call::Allocate { count } => {
-                if !own_ui && !workflow(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 if !(1..=3).contains(&count) {
@@ -640,13 +676,13 @@ impl State {
                 Ok(json!(world_data::new_item_ids(count).map_err(world_error)?))
             }
             Call::BeginImport { item_id, resource } => {
-                if !own_ui && !workflow(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 self.begin(who, item_id, resource)
             }
             Call::DiscardResource { resource } => {
-                if !own_ui && !workflow(principal) {
+                if !writer {
                     return Err("access-denied");
                 }
                 user_resources::release_resource(&resource.native()?).map_err(resource_error)?;
@@ -1035,7 +1071,13 @@ impl exports::rintawa::engine::world_system::Guest for Character {
     fn evaluate(command: String) -> Result<String, exports::rintawa::engine::world_system::Error> {
         use exports::rintawa::engine::world_system::Error;
         let result = (|| -> Result<Value, String> {
-            let envelope: Value = serde_json::from_str(&command).map_err(|_| "invalid-command")?;
+            let envelope: Value =
+                rintawa_execution_contracts::decode(command.as_bytes()).map_err(str::to_owned)?;
+            if let Some(tx) =
+                admission::evaluate("rintawa.character", &envelope).map_err(str::to_owned)?
+            {
+                return Ok(tx);
+            }
             if envelope["schema"] == AUTHOR_PERSONA {
                 let input: AuthorPersona = serde_json::from_value(envelope["payload"].clone())
                     .map_err(|_| "invalid-command")?;
@@ -1339,7 +1381,7 @@ impl State {
             let Some(index) = load_index(id, &card)? else {
                 let g = load_primary(id)?;
                 let value = mode.legacy(id, &card.source.digest, g)?;
-                let _ = transport::reply_query(q.handle, Some(&response(Ok(value))));
+                self.replies.send(q.handle, Some(&response(Ok(value))));
                 return Ok(None);
             };
             let reader =
@@ -1362,12 +1404,15 @@ impl State {
             Ok(Some(read)) => self.reads.push_back(read),
             Ok(None) => {}
             Err(e) => {
-                let _ = transport::reply_query(q.handle, Some(&response(Err(e))));
+                self.replies.send(q.handle, Some(&response(Err(e))));
             }
         }
         true
     }
     fn advance_reads(&mut self) {
+        if !self.replies.flush() {
+            return;
+        }
         let Some(mut r) = self.reads.pop_front() else {
             return;
         };
@@ -1376,7 +1421,7 @@ impl State {
             result => {
                 let _ = asset_store::close_asset(r.reader);
                 let bytes = response(result.and_then(|v| v.ok_or("unavailable")));
-                let _ = transport::reply_query(r.handle, Some(&bytes));
+                self.replies.send(r.handle, Some(&bytes));
             }
         }
     }

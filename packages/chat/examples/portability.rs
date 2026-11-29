@@ -2,7 +2,7 @@ use rintawa_chat::model;
 use serde_json::json;
 
 fn main() {
-    let properties = model::property_schemas()
+    let mut properties = model::property_schemas()
         .into_iter()
         .chain(rintawa_chat::participants::property_schemas())
         .map(|(key, schema)| {
@@ -15,5 +15,7 @@ fn main() {
             })
         })
         .collect::<Vec<_>>();
+    properties.push(json!({"key":"rintawa.chat.admission@1","componentId":"backend","schema":rintawa_execution_contracts::acl_schema(),"assetRefs":"native","portable":true,"instanceRefs":["/entries/*/subject/instanceId"]}));
+    properties.push(json!({"key":rintawa_chat::configuration::KEY,"componentId":"backend","schema":rintawa_chat::configuration::schema(),"assetRefs":"native","portable":true}));
     println!("{}", json!({"format": 1, "properties": properties}));
 }

@@ -18,7 +18,9 @@ released independently as an immutable `.rtw` artifact.
 | [world-atlas](packages/world-atlas) | Optional location and scene authoring |
 | [scenes](packages/scenes) | Named contexts over arbitrary World items |
 | [memory](packages/memory) | Explicit source-bound observations and authored recollections |
-| [narrator](packages/narrator) | World-scoped narrative coordination |
+| [narrator](packages/narrator) | Generic bounded execution runner |
+| [narrative-policy](packages/narrative-policy) | Replaceable narrative dataflow policy |
+| [narrative-direction](packages/narrative-direction) | Next subject, narration or end |
 | [ai-provider](packages/ai-provider) | Shared OpenAI-compatible provider settings and inference |
 
 See the individual package directories for implementation details and build commands.
@@ -29,7 +31,7 @@ contributed catalogs and replacement contracts.
 
 The old Portable UI/runtime and the former World/Package Manager packages are
 retired. The current browser foundation uses a sandboxed WASM web runtime, a
-React/Dockview shell and World-scoped Chat, Character, Narrator and AI packages.
+React/Dockview shell and World-scoped Chat, Character, execution runner/policy and AI packages.
 Chat data persists across Host restart; AI remains optional and requires explicit
 local capability and credential approval.
 

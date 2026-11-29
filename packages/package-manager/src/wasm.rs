@@ -44,15 +44,18 @@ enum Call {
     Select {
         scope_id: String,
         digest: String,
+        slot: Option<String>,
     },
     SetEnabled {
         scope_id: String,
         subject: String,
+        slot: Option<String>,
         enabled: bool,
     },
     Remove {
         scope_id: String,
         subject: String,
+        slot: Option<String>,
     },
     BeginUpload {
         size: String,
@@ -81,7 +84,7 @@ fn error<E: std::fmt::Debug>(error: E) -> String {
     format!("{error:?}")
 }
 fn selection(a: scoped_composition::Activation) -> Value {
-    json!({"subject":a.subject,"name":a.name,"version":a.version,"digest":a.digest,"instanceId":a.instance_id,"scopeId":a.scope_id,"enabled":a.enabled})
+    json!({"subject":a.subject,"slot":a.slot,"name":a.name,"version":a.version,"digest":a.digest,"instanceId":a.instance_id,"scopeId":a.scope_id,"enabled":a.enabled})
 }
 fn counter(value: &str) -> Result<u64, String> {
     value
@@ -250,24 +253,36 @@ impl State {
                     json!({"subject":info.subject,"name":info.name,"version":info.version,"components":info.components.into_iter().map(|c|json!({"componentId":c.component_id,"requested":c.requested})).collect::<Vec<_>>()}),
                 )
             }
-            Call::Select { scope_id, digest } => {
+            Call::Select {
+                scope_id,
+                digest,
+                slot,
+            } => {
                 check_scope(&scope_id, true)?;
                 Ok(selection(
-                    scoped_composition::select_artifact(&scope_id, &digest, None).map_err(error)?,
+                    scoped_composition::select_artifact(&scope_id, &digest, slot.as_deref(), None)
+                        .map_err(error)?,
                 ))
             }
             Call::SetEnabled {
                 scope_id,
                 subject,
+                slot,
                 enabled,
             } => {
                 check_scope(&scope_id, true)?;
-                scoped_composition::set_enabled(&scope_id, &subject, enabled).map_err(error)?;
+                scoped_composition::set_enabled(&scope_id, &subject, slot.as_deref(), enabled)
+                    .map_err(error)?;
                 Ok(Value::Null)
             }
-            Call::Remove { scope_id, subject } => {
+            Call::Remove {
+                scope_id,
+                subject,
+                slot,
+            } => {
                 check_scope(&scope_id, true)?;
-                scoped_composition::remove_activation(&scope_id, &subject).map_err(error)?;
+                scoped_composition::remove_activation(&scope_id, &subject, slot.as_deref())
+                    .map_err(error)?;
                 Ok(Value::Null)
             }
             Call::BeginUpload { size } => {

@@ -4,7 +4,7 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {eventually,pause} from './browser-driver.mjs';
 export async function sharedSettingsChecks({cdp,rpc,query,readQuery,panel,settings,create,upload,root,checks,a,card,origin,requests}) {
- const point='rintawa/inference/v1';
+ const point='rintawa/ai-provider/v1';
  const describe=async world=>(await readQuery(world,'Ai Provider',point,{method:'describe'})).value;
  const change=(world,call)=>query(world,'Ai Provider',point,call); // Mutations are never retried.
  const close=async()=>{await eventually(()=>cdp.evaluate('![...document.querySelectorAll("dialog:modal h2")].some(h=>h.textContent==="Allow access")'),'no pending access dialog');await cdp.click('Close dialog');await eventually(()=>cdp.evaluate('![...document.querySelectorAll("dialog:modal h2")].some(h=>h.textContent==="Settings")'),'settings closed');};

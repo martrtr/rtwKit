@@ -47,6 +47,14 @@ pub struct Principal {
 
 #[derive(Debug)]
 pub enum Call {
+    BeginWorldCommand {
+        world_id: String,
+        owner: Principal,
+        schema: String,
+        payload: String,
+    },
+    PollWorldCommand(Handle),
+    CloseWorldCommand(Handle),
     Secret {
         method: String,
         args: Value,
@@ -56,6 +64,11 @@ pub enum Call {
         payload: Vec<u8>,
     },
     BeginQueryTo {
+        point: String,
+        payload: Vec<u8>,
+        expected: Principal,
+    },
+    BeginQueryPeer {
         point: String,
         payload: Vec<u8>,
         expected: Principal,
@@ -125,6 +138,12 @@ pub enum Call {
         id: String,
         version: u32,
     },
+    ResolveProvider {
+        id: String,
+        version: u32,
+        instance_id: String,
+        component_id: String,
+    },
     GetViewState,
     SetViewState(std::collections::BTreeMap<String, String>),
     SetMetadata {
@@ -165,10 +184,14 @@ impl Call {
             Self::Secret { method, .. } if method.starts_with("secret-administration.") || method == "secret-prompt.dismiss"
         ) || matches!(
             self,
-            Self::CreateFromTemplate {
-                approve_runtime_permissions: true,
-                ..
-            } | Self::CreateFromTemplateWithPermissions(_)
+            Self::BeginWorldCommand { .. }
+                | Self::PollWorldCommand(_)
+                | Self::CloseWorldCommand(_)
+                | Self::CreateFromTemplate {
+                    approve_runtime_permissions: true,
+                    ..
+                }
+                | Self::CreateFromTemplateWithPermissions(_)
                 | Self::GrantHttpOrigin { .. }
                 | Self::LivePolicy { .. }
                 | Self::ApplyLivePolicy(_)
@@ -331,6 +354,37 @@ impl Request {
         }
         let value = request.args;
         let call = match request.method.as_str() {
+            "world-sessions.begin-command" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Command {
+                    world_id: String,
+                    owner: Principal,
+                    schema: String,
+                    payload: String,
+                }
+                let a: Command = args(value)?;
+                if a.owner.activation.0 == 0
+                    || [&a.owner.instance_id, &a.owner.component_id]
+                        .iter()
+                        .any(|v| v.is_empty() || v.len() > 256)
+                    || a.world_id.len() + a.schema.len() + a.payload.len() > 60 * 1024
+                {
+                    return Err("command too large");
+                }
+                Call::BeginWorldCommand {
+                    world_id: a.world_id,
+                    owner: a.owner,
+                    schema: a.schema,
+                    payload: a.payload,
+                }
+            }
+            "world-sessions.poll-command" => {
+                Call::PollWorldCommand(args::<ResourceHandle>(value)?.handle)
+            }
+            "world-sessions.close-command" => {
+                Call::CloseWorldCommand(args::<ResourceHandle>(value)?.handle)
+            }
             "secret-administration.begin"
             | "secret-administration.status"
             | "secret-administration.cancel"
@@ -380,6 +434,14 @@ impl Request {
                     expected: a.expected,
                 }
             }
+            "transport.begin-query-peer" => {
+                let a: DirectedPayload = args(value)?;
+                Call::BeginQueryPeer {
+                    point: a.point,
+                    payload: decode_bytes(&a.payload, MAX_MESSAGE_BYTES)?,
+                    expected: a.expected,
+                }
+            }
             "transport.declare-polled" | "transport.subscribe" => {
                 let a: Point = args(value)?;
                 if request.method == "transport.subscribe" {
@@ -421,6 +483,30 @@ impl Request {
                 Call::SelectedProviders {
                     id: a.id,
                     version: a.version,
+                }
+            }
+            "runtime-context.resolve-provider" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    version: u32,
+                    instance_id: String,
+                    component_id: String,
+                }
+                let a: Args = args(value)?;
+                if a.version == 0
+                    || [&a.id, &a.instance_id, &a.component_id]
+                        .iter()
+                        .any(|v| v.is_empty() || v.len() > 256)
+                {
+                    return Err("invalid provider reference");
+                }
+                Call::ResolveProvider {
+                    id: a.id,
+                    version: a.version,
+                    instance_id: a.instance_id,
+                    component_id: a.component_id,
                 }
             }
             "transport.close-query" => Call::CloseQuery(args::<ResourceHandle>(value)?.handle),
@@ -754,6 +840,10 @@ mod tests {
             ("transport.poll-query-sourced", json!({"handle":"1"})),
             ("runtime-context.current", json!({})),
             (
+                "runtime-context.resolve-provider",
+                json!({"id":"provider","version":1,"instanceId":"owner","componentId":"backend"}),
+            ),
+            (
                 "runtime-context.selected-providers",
                 json!({"id":"provider","version":1}),
             ),
@@ -987,5 +1077,107 @@ mod origin_tests {
         let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         value["args"]["grantAll"] = serde_json::json!(true);
         assert!(Request::decode(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod execution_boundary_tests {
+    use super::*;
+    fn request(method: &str, args: Value) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"v":1,"id":"request","channel":"channel","method":method,"args":args})).unwrap()
+    }
+    #[test]
+    fn owner_configuration_uses_shell_only_commands_not_a_json_caller() {
+        for (method, args) in [
+            (
+                "world-sessions.begin-command",
+                serde_json::json!({"worldId":"world","owner":{"instanceId":"owner","componentId":"backend","activation":"1"},"schema":"owner.configure@1","payload":"{}"}),
+            ),
+            (
+                "world-sessions.poll-command",
+                serde_json::json!({"handle":"1"}),
+            ),
+            (
+                "world-sessions.close-command",
+                serde_json::json!({"handle":"1"}),
+            ),
+        ] {
+            assert!(
+                Request::decode(&request(method, args.clone()))
+                    .unwrap()
+                    .call
+                    .shell_only()
+            );
+            let mut forged = args;
+            forged["principal"] = serde_json::json!({"instanceId":"admin"});
+            assert!(Request::decode(&request(method, forged)).is_err());
+        }
+    }
+    #[test]
+    fn exact_lookup_cannot_supply_another_scope_or_activation() {
+        let valid = serde_json::json!({"id":"rintawa.inference.text","version":1,"instanceId":"ai-secondary","componentId":"backend"});
+        assert!(matches!(
+            Request::decode(&request("runtime-context.resolve-provider", valid.clone()))
+                .unwrap()
+                .call,
+            Call::ResolveProvider { .. }
+        ));
+        for (field, value) in [
+            ("version", serde_json::json!(0)),
+            ("instanceId", serde_json::json!("")),
+            ("componentId", serde_json::json!("x".repeat(257))),
+            ("worldId", serde_json::json!("other-world")),
+            ("activation", serde_json::json!("7")),
+        ] {
+            let mut args = valid.clone();
+            args[field] = value;
+            assert!(Request::decode(&request("runtime-context.resolve-provider", args)).is_err());
+        }
+    }
+    #[test]
+    fn command_requires_exact_nonzero_owner_without_forged_scope() {
+        let valid = serde_json::json!({"worldId":"world","owner":{"instanceId":"ai","componentId":"backend","activation":"1"},"schema":"owner.configure@1","payload":"{}"});
+        assert!(
+            Request::decode(&request("world-sessions.begin-command", valid.clone()))
+                .unwrap()
+                .call
+                .shell_only()
+        );
+        let mut absent = valid.clone();
+        absent.as_object_mut().unwrap().remove("owner");
+        assert!(Request::decode(&request("world-sessions.begin-command", absent)).is_err());
+        for value in [
+            serde_json::json!("0"),
+            serde_json::json!(1),
+            serde_json::json!("01"),
+        ] {
+            let mut args = valid.clone();
+            args["owner"]["activation"] = value;
+            assert!(Request::decode(&request("world-sessions.begin-command", args)).is_err());
+        }
+        let mut extra = valid;
+        extra["owner"]["scopeId"] = serde_json::json!("forged");
+        assert!(Request::decode(&request("world-sessions.begin-command", extra)).is_err());
+    }
+
+    #[test]
+    fn peer_query_preserves_exact_principal_without_becoming_administrative() {
+        let args = serde_json::json!({"point":"example/calls/v1","payload":"e30=","expected":{"instanceId":"instance","componentId":"backend","activation":"7"}});
+        let call = Request::decode(&request("transport.begin-query-peer", args.clone()))
+            .unwrap()
+            .call;
+        assert!(!call.shell_only());
+        assert!(
+            matches!(call,Call::BeginQueryPeer{expected,..} if expected.activation.0==7&&expected.component_id=="backend")
+        );
+        for bad in [
+            serde_json::json!(7),
+            serde_json::json!("07"),
+            serde_json::json!("18446744073709551616"),
+        ] {
+            let mut value = args.clone();
+            value["expected"]["activation"] = bad;
+            assert!(Request::decode(&request("transport.begin-query-peer", value)).is_err());
+        }
     }
 }

@@ -1,4 +1,9 @@
+> Historical first-slice document. Public generation is now execution-call; settings use
+> `rintawa/ai-provider/v1`. See Core `shared-schema-instances.md` and composable execution §13.
+
 # Story MVP: Narrator, shared AI connections and settings
+
+> Generation/execution is superseded by companion Core `docs/specs/composable-execution-redesign.md` §13. The retired Narrator API is not a compatibility requirement. Shared connection/settings ownership remains with AI Provider.
 
 Implementation contract, 2026-11-23. The owner requested common connections and
 conditioned acceptance on a universal extension mechanism. Core supplies generic

@@ -141,7 +141,7 @@ try{
       let shared;
       for(let i=0;i<35;i++) { shared=await fork(page,0,'fork','Shared prefix '+i); if(shared.result.status!=='committed')throw Error(shared.result.reason); }
       const sharedMessage=shared.items[0];
-      const context=await call('get-message',{conversationId:shared.id,messageId:sharedMessage.messageId,expectedRevision:sharedMessage.message.revision});
+      const context=await call('get-message',{conversationId:shared.id,entryId:sharedMessage.entryId,messageId:sharedMessage.messageId,expectedRevision:sharedMessage.message.revision});
       const direct=await call('get-message',{conversationId:shared.id,entryId:sharedMessage.entryId,messageId:sharedMessage.messageId,expectedRevision:sharedMessage.message.revision});
       let forgedRejected=false;try { await call('get-message',{conversationId:shared.id,entryId:page.items[0].entryId,messageId:sharedMessage.messageId,expectedRevision:sharedMessage.message.revision}); } catch(e) { forgedRejected=e.message==='get-message: not-found'; }
       return {newer:newer.status,older:older.status,reason:older.reason??'',olderPresent:page.items.some(e=>e.messageId===old[0]),lastMatches:page.conversation.lastEntryId===fresh[1],

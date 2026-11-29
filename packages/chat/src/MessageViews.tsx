@@ -4,7 +4,8 @@ import { observeResource } from '@rintawa/domain';
 import { Button, Status } from '@rintawa/ui';
 import { viewContributions, type ViewContribution } from '../../../web/ui/src/contributions';
 
-export type MessageViewContext = { conversationId: string; entryId: string; messageId: string; expectedRevision: string; conversationRevision: string };
+import type { MessageContext } from '../../../web/ui/src/actions';
+export type MessageViewContext = MessageContext;
 type Expansion = { key: string; item: ViewContribution; context: MessageViewContext };
 const identity = (item: ViewContribution) => JSON.stringify([item.id, item.view.activation]);
 export function useMessageViews(client: Client | null, conversationId: string | null, revision: string | undefined) {

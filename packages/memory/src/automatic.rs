@@ -7,8 +7,10 @@ pub const STATE: &str = "rintawa.memory.automatic@1";
 pub const COMMAND: &str = "rintawa.memory.automatic-author@1";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Flag {
-    enabled: bool,
+#[serde(rename_all = "camelCase")]
+pub struct Flag {
+    pub enabled: bool,
+    pub after_entry_id: Option<Uuid>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,25 +18,53 @@ pub struct Configure {
     pub subscription_id: Uuid,
     pub expected_revision: String,
     pub enabled: bool,
+    pub after_entry_id: Option<Uuid>,
+}
+pub fn state(g: &impl Graph, id: Uuid) -> Result<Option<Flag>> {
+    g.property(id, STATE)?
+        .map(|v| model::decode(v, "invalid-stored-data"))
+        .transpose()
 }
 pub fn enabled(g: &impl Graph, id: Uuid) -> Result<bool> {
-    let Some(v) = g.property(id, STATE)? else {
-        return Ok(false);
-    };
-    let flag: Flag = model::decode(v, "invalid-stored-data")?;
-    Ok(flag.enabled)
+    Ok(state(g, id)?.is_some_and(|flag| flag.enabled))
 }
+/// Source heads are monotonically ordered Chat entry IDs. No inference or writes here.
+pub fn pending(flag: &Flag, head: Option<Uuid>) -> bool {
+    flag.enabled && head.is_some_and(|head| flag.after_entry_id.is_none_or(|after| head > after))
+}
+/// Validate the source owner's recent page against the separately captured head.
+pub fn assistant_head(recent: &Value, head: Uuid) -> Result<bool> {
+    if recent["conversation"]["lastEntryId"] != json!(head)
+        || !recent["conversation"]["participants"].is_null()
+        || recent["head"] != json!(head)
+    {
+        return Err("source-changed");
+    }
+    let row = recent["items"]
+        .as_array()
+        .and_then(|rows| rows.last())
+        .ok_or("invalid-source-response")?;
+    if row["entryId"] != json!(head) {
+        return Err("source-changed");
+    }
+    match row["message"]["role"].as_str() {
+        Some("assistant") => Ok(true),
+        Some("user" | "system") => Ok(false),
+        _ => Err("invalid-source-response"),
+    }
+}
+
 pub fn schema() -> Value {
-    json!({"type":"object","properties":{"enabled":{"type":"boolean"}},"required":["enabled"],"additionalProperties":false})
+    json!({"type":"object","properties":{"enabled":{"type":"boolean"},"afterEntryId":{"type":["string","null"],"format":"uuid"}},"required":["enabled","afterEntryId"],"additionalProperties":false})
 }
 pub fn command_schema() -> Value {
-    json!({"type":"object","properties":{"subscriptionId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},"enabled":{"type":"boolean"}},"required":["subscriptionId","expectedRevision","enabled"],"additionalProperties":false})
+    json!({"type":"object","properties":{"subscriptionId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},"enabled":{"type":"boolean"},"afterEntryId":{"type":["string","null"],"format":"uuid"}},"required":["subscriptionId","expectedRevision","enabled","afterEntryId"],"additionalProperties":false})
 }
 pub fn configure(g: &impl Graph, c: Configure) -> Result<Value> {
     let mut sub = model::subscription(g, c.subscription_id)?;
     sub.revision = model::next(&sub.revision, &c.expected_revision)?;
     Ok(
-        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":1},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic","version":1},"data":{"enabled":c.enabled}}]}),
+        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":1},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic","version":1},"data":{"enabled":c.enabled,"afterEntryId":c.after_entry_id}}]}),
     )
 }
 
@@ -71,6 +101,10 @@ pub fn policy_command_schema() -> Value {
         .as_object_mut()
         .unwrap()
         .remove("enabled");
+    schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("afterEntryId");
     schema["properties"]["targetMessages"] = json!({"type":"integer","minimum":1,"maximum":8});
     schema["required"] = json!(["subscriptionId", "expectedRevision", "targetMessages"]);
     schema
@@ -121,6 +155,7 @@ mod tests {
                 subscription_id: id,
                 expected_revision: "1".into(),
                 enabled: true,
+                after_entry_id: None,
             },
         )
         .unwrap();
@@ -139,7 +174,8 @@ mod tests {
                 Configure {
                     subscription_id: id,
                     expected_revision: "1".into(),
-                    enabled: false
+                    enabled: false,
+                    after_entry_id: None
                 }
             ),
             Err("revision-conflict")
@@ -150,6 +186,7 @@ mod tests {
                 subscription_id: id,
                 expected_revision: "2".into(),
                 enabled: false,
+                after_entry_id: None,
             },
         )
         .unwrap();
@@ -236,5 +273,67 @@ mod tests {
             let g = Store(BTreeMap::from([((id, POLICY.into()), value)]));
             assert_eq!(target(&g, id), Err("invalid-stored-data"));
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    #[test]
+    fn boundary_is_required_and_not_silently_migrated() {
+        assert!(model::decode::<Flag>(json!({"enabled":true}), "invalid-stored-data").is_err());
+        assert!(
+            model::decode::<Flag>(
+                json!({"enabled":true,"afterEntryId":"00000000000000000000000000000001"}),
+                "invalid-stored-data"
+            )
+            .is_err()
+        );
+        assert!(
+            model::decode::<Flag>(
+                json!({"enabled":true,"afterEntryId":null}),
+                "invalid-stored-data"
+            )
+            .is_ok()
+        );
+    }
+    #[test]
+    fn enabled_boundary_survives_restart_and_claim_never_replays_head() {
+        let old = Uuid::from_u128(1);
+        let new = Uuid::from_u128(2);
+        let initial = Flag {
+            enabled: true,
+            after_entry_id: Some(old),
+        };
+        assert!(!pending(&initial, Some(old)));
+        assert!(!pending(&initial, None));
+        assert!(pending(&initial, Some(new)));
+        // These are precisely the persisted bytes read after restarting/importing.
+        let claimed: Flag = model::decode(
+            json!({"enabled":true,"afterEntryId":new}),
+            "invalid-stored-data",
+        )
+        .unwrap();
+        assert!(!pending(&claimed, Some(new)));
+        assert!(!pending(
+            &Flag {
+                enabled: false,
+                after_entry_id: Some(old)
+            },
+            Some(new)
+        ));
+    }
+    #[test]
+    fn user_messages_group_sources_and_racing_pages_do_not_trigger() {
+        let head = Uuid::from_u128(2);
+        let mut recent = json!({"conversation":{"lastEntryId":head,"participants":null},"head":head,"items":[{"entryId":head,"message":{"role":"user"}}]});
+        assert_eq!(assistant_head(&recent, head), Ok(false));
+        recent["items"][0]["message"]["role"] = json!("assistant");
+        assert_eq!(assistant_head(&recent, head), Ok(true));
+        recent["conversation"]["participants"] = json!({"characterIds":[]});
+        assert_eq!(assistant_head(&recent, head), Err("source-changed"));
+        recent["conversation"]["participants"] = Value::Null;
+        recent["head"] = json!(Uuid::from_u128(3));
+        assert_eq!(assistant_head(&recent, head), Err("source-changed"));
     }
 }

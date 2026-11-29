@@ -5,7 +5,7 @@ fn main() {
     let (card, _) = model::schemas();
     println!(
         "{}",
-        json!({"format": 1, "properties": [{
+        json!({"format": 1, "properties": [{"key":"rintawa.character.admission@1","componentId":"backend","schema":rintawa_execution_contracts::acl_schema(),"assetRefs":"native","portable":true,"instanceRefs":["/entries/*/subject/instanceId"]},{
             "key": model::CARD,
             "componentId": "backend",
             "schema": card,

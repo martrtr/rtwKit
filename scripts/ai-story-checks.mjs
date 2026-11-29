@@ -16,6 +16,11 @@ export function characterPng(card) {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',ihdr),chunk('tEXt',metadata),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
 }
 export async function runAiChecks({ cdp, cli, query, worlds, panel, first, second, home, root, checks, retiredViews }) {
+  const executionBegin = async (worldId, title, conversationId, messageId) => {
+    const configured = (await query(worldId, 'Chat', 'rintawa/chat/v1', {method:'get-execution'})).value;
+    return query(worldId,title,'rintawa/execution/v1',{method:'begin',profileId:configured.profileId,inputSchema:configured.inputSchema,input:{config:{...configured.config,maxOutputs:1,allowUnattributed:false},request:{conversationId,trigger:{kind:'message',messageId}}}});
+  };
+
   let mode = 'streaming'; const requests = []; const pending = new Set(); const live = new Set();
   const text = 'Local deterministic reply: Привет.';
   const emit = (response, content = text) => {
@@ -61,7 +66,7 @@ export async function runAiChecks({ cdp, cli, query, worlds, panel, first, secon
     const saved = async frame => eventually(()=>cdp.evaluate('!document.querySelector("dialog:modal #ai-label")',frame),'provider saved');
     const policy = (world,instance) => cdp.evaluate(`window.__storyAdmin.rpc('runtime-policy.live-component',{scopeId:${JSON.stringify(world ? `world:${world.worldId}` : 'host')},instanceId:${JSON.stringify(instance)},componentId:'backend'})`);
     const instanceOf = async world => { const profile=await readFile(join(home,'worlds',world.worldId,'composition.toml'),'utf8');return /instance-id = "([^"]+)"/.exec(profile.split('[[activations]]').find(v=>v.includes('subject = "rintawa.rtwkit.ai-provider"')))[1]; };
-    const describe = async (world, component = 'Ai Provider') => (await query(world?.worldId ?? null,component,'rintawa/inference/v1',{method:'describe'})).value;
+    const describe = async (world, component = 'Ai Provider') => (await query(world?.worldId ?? null,component,'rintawa/ai-provider/v1',{method:'describe'})).value;
     const clickConnection = (frame, label, action) => eventually(() => cdp.evaluate(`(() => {
       const card = [...document.querySelectorAll('.ai-connection')].find(card => card.querySelector('h3')?.textContent === ${JSON.stringify(label)});
       const button = [...(card?.querySelectorAll('button') ?? [])].find(button => !button.disabled && button.textContent.trim() === ${JSON.stringify(action)});
@@ -146,10 +151,10 @@ export async function runAiChecks({ cdp, cli, query, worlds, panel, first, secon
     assert.equal(requests[0].body.messages.at(-1).content, 'AI local request');
     assert.deepEqual(await describe(second,'Chat'),{ready:true,reason:null},'Chat sees readiness with no catalog or configuration fields');
     assert.ok(requests[0].body.messages.some(m=>m.role==='assistant'&&m.content==='Hello You, I am Story Alice.'));assert.ok(requests[0].body.messages[0].content.includes('Play Story Alice opposite You.'));assert.ok(requests[0].body.messages[0].content.includes('Keep the garden scene.'));
-    assert.equal((await query(first.worldId, 'Chat', 'rintawa/inference/v1', { method: 'begin-generate', messages: [{ role: 'user', content: 'forged direct request' }] })).error.code, 'access-denied');
-    assert.equal((await query(first.worldId, 'Story', 'rintawa/narrator/v1', { method: 'begin-generate', conversationId: conversation, userMessageId: page.items.at(-2).messageId, messageId: '00000000-0000-7000-8000-000000000006', entryId: '00000000-0000-7000-8000-000000000007' })).error.code, 'access-denied');
+    assert.equal((await query(first.worldId, 'Chat', 'rintawa/ai-provider/v1', { method: 'begin-generate', messages: [{ role: 'user', content: 'retired generation request' }] })).error.code, 'invalid-request');
+    assert.equal((await executionBegin(first.worldId, 'Story', conversation, page.items.at(-2).messageId)).error.code, 'access-denied');
     assert.equal(requests.length, 1, 'forbidden callers never reach network');
-    assert.equal((await query(first.worldId,'Chat','rintawa/inference/v1',{method:'set-default',expected:localConnection,expectedDefault:localConnection.id})).error.code,'access-denied');
+    assert.equal((await query(first.worldId,'Chat','rintawa/ai-provider/v1',{method:'set-default',expected:localConnection,expectedDefault:localConnection.id})).error.code,'access-denied');
     checks.push('first provider becomes primary automatically; Narrator prompt and loopback SSE commit one assistant reply under exact principals');
     checks.push('World permission recovery and consent preserve activation, frame and draft; A origin approval leaves B permissions unchanged');
     settings=await openSettings(second);
@@ -205,32 +210,18 @@ export async function runAiChecks({ cdp, cli, query, worlds, panel, first, secon
     assistantCount=page.items.filter(row=>row.message.role==='assistant').length;
     checks.push('failed empty/oversized replies create no assistant; interrupted and timed-out valid prefixes commit ordinary messages without exposing upstream errors');
     mode = 'delayed'; await send('Concurrent context test'); await eventually(() => pending.size === 1, 'upstream generation held');
-    const lastUser = (await recent()).items.at(-1).messageId;
-    const spare = (await query(first.worldId, 'Chat', 'rintawa/chat/v1', { method: 'allocate', count: 2 })).value;
-    assert.equal((await query(first.worldId, 'Chat', 'rintawa/narrator/v1', { method: 'begin-generate', conversationId: conversation, userMessageId: lastUser, messageId: spare[0], entryId: spare[1] })).error.code, 'generation-busy');
     const writeIds = (await query(first.worldId, 'Chat', 'rintawa/chat/v1', { method: 'allocate', count: 2 })).value;
     const later = (await query(first.worldId, 'Chat', 'rintawa/chat/v1', { method: 'begin-send', conversationId: conversation, messageId: writeIds[0], entryId: writeIds[1], text: 'Concurrent later user message' })).value;
     await eventually(async () => (await query(first.worldId, 'Chat', 'rintawa/chat/v1', { method: 'status', operation: later.operation })).value.status === 'committed', 'concurrent message COMMIT');
     await query(first.worldId, 'Chat', 'rintawa/chat/v1', { method: 'release', operation: later.operation });
     for (const response of pending) emit(response); await waitIdle(); await cdp.waitText('The conversation changed.', chat);
     page = await recent(); assert.equal(page.items.at(-1).message.text, 'Concurrent later user message'); assert.equal(page.items.filter(row => row.message.role === 'assistant').length, assistantCount);
-    checks.push('one generation per conversation; a concurrent COMMIT rejects stale AI context without partial reply');
+    checks.push('a concurrent COMMIT rejects stale AI context without an additional assistant reply');
     await cdp.waitText('Concurrent later user message', chat);
     mode = 'delayed';
-    const releasedIds = (await query(first.worldId, 'Chat', 'rintawa/chat/v1', { method: 'allocate', count: 2 })).value;
-    const released = (await query(first.worldId, 'Chat', 'rintawa/narrator/v1', { method: 'begin-generate', conversationId: conversation, userMessageId: page.items.at(-1).messageId, messageId: releasedIds[0], entryId: releasedIds[1] })).value;
-    assert.equal(released.status, 'pending');
-    await eventually(async () => {
-      try {
-        const result = await query(first.worldId, 'Chat', 'rintawa/narrator/v1', { method: 'release', operation: released.operation });
-        if (result.error?.code === 'unavailable' || result.error?.code === 'limit-exceeded') return false;
-        assert.ok(!result.error || result.error.code === 'invalid-operation');
-        return true;
-      } catch (error) { if (/^(Error: )?(unavailable|limit-exceeded)(?:\n|$)/.test(error.message)) return false; throw error; }
-    }, 'idempotent result cleanup after a transient lookup failure');
-    assert.equal((await query(first.worldId, 'Chat', 'rintawa/narrator/v1', { method: 'status', operation: released.operation })).error.code, 'invalid-operation');
-    assert.equal((await query(first.worldId, 'Chat', 'rintawa/narrator/v1', { method: 'begin-generate', conversationId: conversation, userMessageId: page.items.at(-1).messageId, messageId: spare[0], entryId: spare[1] })).error.code, 'generation-busy');
-    await eventually(() => pending.size === 1, 'released pending generation still performs accepted work');
+    const heldRun = (await executionBegin(first.worldId, 'Chat', conversation, page.items.at(-1).messageId)).value;
+    assert.equal(heldRun.status, 'pending');
+    await eventually(() => pending.size === 1, 'accepted generation held before World stop');
     const heldModel=requests.at(-1).body.model;
     settings=await openSettings(second);await clickConnection(settings,'Ollama','Edit');await cdp.setInput('#ai-model','updated-fixture',settings);await cdp.click('Save provider',settings);await saved(settings);await cdp.waitText('updated-fixture',settings);await cdp.waitText('Online',settings);
     const updatedCatalog=await describe(null);
@@ -284,8 +275,8 @@ export async function runAiChecks({ cdp, cli, query, worlds, panel, first, secon
     await cdp.click('Start World'); await cdp.waitText('Stop World'); chat = await panel('.chat'); await cdp.waitText('Concurrent later user message', chat); await cdp.waitText(text, chat);
     await pause(500); assert.equal(requests.length, countBeforeRestart, 'restart never resumes or repeats generation');
     page = await recent(); assert.equal(page.items.filter(row => row.message.role === 'assistant').length, assistantCount);
-    assert.equal((await query(first.worldId, 'Chat', 'rintawa/inference/v1', { method: 'describe' })).value.ready, true);
-    checks.push('released pending work remains busy; stopping A closes its HTTP while B stays active; restart preserves the reply and resolves the shared primary without replay');
+    assert.equal((await query(first.worldId, 'Chat', 'rintawa/ai-provider/v1', { method: 'describe' })).value.ready, true);
+    checks.push('stopping A closes its admitted HTTP while B stays active; restart preserves the reply and resolves the shared primary without replay');
     await writeFile(join(root, 'ai-requests.json'), JSON.stringify(requests, null, 2));
     return { cleanup, origin, requests, instance, conversation, keyPath };
   } catch (failure) { await writeFile(join(root,'ai-requests.json'),JSON.stringify(requests,null,2)); await cleanup(); throw failure; }

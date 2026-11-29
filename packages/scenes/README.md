@@ -85,8 +85,17 @@ interface. Existing Worlds require explicit retention/adoption of saved state;
 installing another package cannot invent it. Keep contract selection and existing
 authoritative point selection aligned when using targeted calls.
 
-Narrator can use the stored membership as its candidate context without asking an
-LLM to reconstruct the roster each turn. This package does not yet bind a Chat to
-scenes or make Narrator consume them automatically. Current Chat already retains
-its group roster separately. Membership does not prove perception or available
-actions; those belong to the relevant mechanics and observation owners.
+The Scenes view has **Scene editor** and **Current scenes** tools. Selection belongs
+to Scenes as `rintawa.scenes.selection@1 {revision,sceneIds}` on any ordinary World
+context object; get-selection and begin-set-selection use an itemId, not a Chat DTO.
+The conversation chooser is an optional UI shortcut. Authoring is revision guarded
+and admitted through exact owner ACLs. Unknown outcomes are reread, never replayed.
+
+The generic collect/page/revalidate adapter supplies independently complete candidate
+eligibility and paged references/facts. The default policy combines these with source
+subjects; it does not import scene storage types. Candidate checks use direct member
+relation reads, so many unrelated members cannot hide an eligible subject. Explicitly
+selected unavailable scenes fail; an empty selection leaves the cast unrestricted.
+Third-party replacements are explicitly rebound by contract/instance/component and
+must adopt or retain any desired saved state. Membership does not prove perception,
+actor-private knowledge or available actions; relevant mechanics own those guarantees.
