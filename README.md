@@ -4,17 +4,20 @@ rtwKit contains the standard extension packages for
 [Rintawa](https://github.com/martrtr/rintawa). Each package can be built and
 released independently as an immutable `.rtw` artifact.
 
+[Architecture](docs/architecture.md) ·
+[Data flows](docs/architecture/data-flows.md)
+
 ## Packages
 
 | Directory | Package |
 | --- | --- |
-| [web-runtime](packages/web-runtime) | Sandboxed runtime for packaged web components |
-| [web-ui](packages/web-ui) | React/Dockview application shell |
+| <img src="packages/web-runtime/logo.png" width="32" height="32" align="middle" alt=""> [web-runtime](packages/web-runtime) | Sandboxed runtime for packaged web components |
+| <img src="packages/web-ui/logo.png" width="32" height="32" align="middle" alt=""> [web-ui](packages/web-ui) | React/Dockview application shell |
 | [settings-ui](packages/settings-ui) | Scoped settings and appearance panels |
 | [package-manager](packages/package-manager) | Local RTW library and scoped configuration |
 | [dice](packages/dice) | Independent Chat composer action/panel |
 | [character](packages/character) | Tavern V2/V3 character import and story onboarding |
-| [chat](packages/chat) | Persistent World conversations |
+| <img src="packages/chat/logo.png" width="32" height="32" align="middle" alt=""> [chat](packages/chat) | Persistent World conversations |
 | [world-atlas](packages/world-atlas) | Optional location and scene authoring |
 | [scenes](packages/scenes) | Named contexts over arbitrary World items |
 | [memory](packages/memory) | Explicit source-bound observations and authored recollections |
@@ -23,14 +26,16 @@ released independently as an immutable `.rtw` artifact.
 | [narrative-direction](packages/narrative-direction) | Next subject, narration or end |
 | [ai-provider](packages/ai-provider) | Shared OpenAI-compatible provider settings and inference |
 
+rtwKit package icons use pixel art. This is the visual convention of this repository;
+other Rintawa packages may use any supported icon style.
+
 See the individual package directories for implementation details and build commands.
 See [Scenes](packages/scenes/README.md) for contextual item membership,
 contributed catalogs and replacement contracts.
 
 ## Current status
 
-The old Portable UI/runtime and the former World/Package Manager packages are
-retired. The current browser foundation uses a sandboxed WASM web runtime, a
+The browser foundation uses a sandboxed WASM web runtime, a
 React/Dockview shell and World-scoped Chat, Character, execution runner/policy and AI packages.
 Chat data persists across Host restart; AI remains optional and requires explicit
 local capability and credential approval.

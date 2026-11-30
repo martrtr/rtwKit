@@ -1,4 +1,10 @@
 //! Pure Chat command validation and World transaction construction.
+//!
+//! Chat owns conversation objects, immutable message bodies and entry relations.
+//! A message ID identifies content; the entry ID identifies its occurrence in a
+//! conversation/fork. Consumers must not substitute one identity for the other.
+//! The WASM owner admits requests and submits these proposed changes through the
+//! World writer; the React panel reads the owner's service, never SQLite.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;

@@ -6,6 +6,7 @@ version = "0.1.0"
 description = "Loopback browser adapter for the scoped Rintawa transport"
 license = "GPL-3.0-only"
 authors = ["martrtr"]
+logo = "logo.png"
 [build]
 artifact-root = "build/rtw"
 command = ["bash", "build.sh"]

@@ -391,6 +391,16 @@ interface artifact-store {
     /// strictly after the optional opaque key. Not a pinned snapshot or integrity check.
     list-rtw: func(after: option<string>, limit: u32) -> result<list<stored-artifact>, error>;
 
+    /// Failure reading one exact local archive member.
+    enum file-error {
+        access-not-active, permission-denied, invalid-request, not-found,
+        message-too-large, invalid-artifact, unavailable,
+    }
+
+    /// Host-only composition-read access. Path is canonical and archive-root-relative.
+    /// Returns complete bytes within both caller and Host limits; never truncates.
+    read-rtw-file: func(digest: string, path: string, maximum-bytes: u32) -> result<list<u8>, file-error>;
+
     /// Validates and imports RTW bytes without selecting them for activation.
     import-rtw: func(bytes: list<u8>) -> result<imported-artifact, error>;
 }

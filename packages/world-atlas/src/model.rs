@@ -1,3 +1,11 @@
+//! Atlas-owned location records and location-associated scene authoring.
+//!
+//! These properties describe ordinary World objects, not Core entity classes.
+//! `rintawa.world-atlas.scene@1` is the Atlas editor's location-associated object;
+//! it is NOT an alias for Scenes' `rintawa.scenes.context@1` membership context.
+//! Both currently have live UI/service consumers. Do not merge or remove their
+//! data merely because both interfaces display the word "scene".
+//! Owner commands validate revisions and construct atomic World changes.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;

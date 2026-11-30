@@ -1,4 +1,10 @@
 //! Context metadata and generic, tagged World membership relations.
+//!
+//! A scene selects existing World object references; it does not copy their state
+//! or define their type, physical presence, permissions or observation history.
+//! Membership belongs to relation items tagged by this owner. Other extensions
+//! interpret members through their own contracts. This schema is distinct from
+//! World Atlas's location-associated `rintawa.world-atlas.scene@1`.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

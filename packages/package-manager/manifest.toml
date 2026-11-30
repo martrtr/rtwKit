@@ -8,11 +8,11 @@ kind = "runtime"
 target = "rintawa.runtime.wasm-component@1"
 entry = "backend.wasm"
 [components.permissions]
-runtime = ["background-task", "composition-read", "composition-write", "runtime-policy-read", "world-session-read", "world-session-write"]
+runtime = ["background-task", "composition-read", "composition-write", "runtime-policy-read", "world-session-read", "world-session-write", "asset-import"]
 [[components]]
 id = "ui"
 kind = "ui"
 target = "rintawa.runtime.web-bundle@2"
 entry = "web-bundle.toml"
 [components.permissions]
-runtime = ["background-task"]
+runtime = ["background-task", "asset-read"]

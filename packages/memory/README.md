@@ -13,11 +13,11 @@ model, `affect-v1`, tracks valence, activation and stress per exact subscription
 There is no separately required Psychology extension. Optional inferred affect and
 recollection extraction run only after explicit opt-in.
 
-Service `rintawa/memory/v1`, contract `rintawa.memory@1`. Every operation requires
-this extension's exact World UI principal, except `narration-context` and its
-owner-bound status/release, which also admit the selected Narrator backend.
-The after-response notification admits only that selected Narrator backend.
-No actor-parameter public retrieval.
+Service `rintawa/memory/v1`, contract `rintawa.memory@1`. New operations require
+an explicit owner admission rule for the Host-attested caller and method. Status/release remain bound to the original caller activation.
+The generic execution adapter exposes admitted context collection/revalidation;
+there is no Narrator-specific after-response notification. Private context is not
+an unrestricted actor-parameter public retrieval API.
 
 Methods (camelCase fields):
 
@@ -41,7 +41,8 @@ through directed Chat queries; unavailable source fails explicitly. Lists return
 
 Memory owns subscription and record properties only. UUID references are private
 JSON fields, no public actor-memory graph. Checkpoint and observations commit in
-one World command; no inference, background scheduler or durable job queue.
+one World command; optional inference and bounded automatic source reconciliation
+are described below. There is no durable job queue.
 Subscriptions do not follow edited/forked chats automatically. Suppressing a
 record keeps progress and evidence and cannot trigger reprocessing of that range.
 
@@ -52,9 +53,9 @@ subscription revision. Missing `narration@1` means off. Subscription DTOs expose
 the configured AI provider. Disable affects future captured requests.
 
 `narration-context {observerId,conversationId}` returns a transient read operation.
-Only own UI and the exact selected Narrator backend may request it. Status/release
-remain bound to the caller. Only active records of an enabled, opted-in matching
-subscription are disclosed, after checking the Chat source. Result includes IDs,
+An explicit owner admission rule is required to request it. Status/release
+remain bound to the original caller activation. Only active records of an enabled,
+opted-in matching subscription are disclosed, after checking the Chat source. Result includes IDs,
 revisions, checkpoint and `records`, `truncated`, `omitted`. Selection is bounded
 to eight records, 8 KiB serialized result and 64 scanned records. Oversized bodies
 are omitted with explicit status, never silently truncated. These are subjective
@@ -69,8 +70,8 @@ recollections/authored beliefs, not objective rules or verified witness events.
 - begin-appraise `{subscriptionId,recordId,expectedStateRevision,expectedRecordRevision,elapsedSeconds,deltas}`.
 - begin-advance-affect `{subscriptionId,expectedStateRevision,elapsedSeconds}`.
 
-These methods are own-UI only. Mutations use the existing pending/status/release
-protocol. Reconcile unknown outcomes by reading the known subscription's affect
+These methods require explicit owner admission. Mutations use the existing
+pending/status/release protocol. Reconcile unknown outcomes by reading the known subscription's affect
 revision and record's marker; never replay automatically. New enable/disable also
 increments subscription revision, while appraisal/time advance change affect only.
 

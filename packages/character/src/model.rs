@@ -1,4 +1,10 @@
 //! Small persistent Character references; original Tavern bytes live in CAS.
+//!
+//! The Character owner attaches card/persona properties to ordinary World objects.
+//! Portrait and source references identify CAS assets, not embedded UI state.
+//! Import/authoring is validated here and committed through the owner's WASM
+//! command path; Character and Chat panels obtain permitted images via the bridge.
+//! Rendering a portrait does not imply a 3D avatar or access to private Memory.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;

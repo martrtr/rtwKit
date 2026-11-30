@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap};
 wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin"});
 use rintawa::engine::{
-    artifact_store, host, registration, runtime_context, runtime_policy, runtime_tasks,
-    scoped_composition, transport, world_sessions,
+    artifact_store, asset_store, host, registration, runtime_context, runtime_policy,
+    runtime_tasks, scoped_composition, transport, world_sessions,
 };
 const POINT: &str = "rintawa/packages/v1";
 struct Upload {
@@ -31,6 +31,9 @@ struct Manager;
 )]
 enum Call {
     Describe,
+    Presentation {
+        digest: String,
+    },
     Inventory {
         after: Option<String>,
     },
@@ -219,6 +222,24 @@ impl State {
         }
         let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
         match call {
+            Call::Presentation { digest } => {
+                let presentation = (|| {
+                    let bytes = artifact_store::read_rtw_file(
+                        &digest,
+                        "package-presentation.json",
+                        16 * 1024,
+                    )
+                    .ok()?;
+                    let (path, rendering) = crate::presentation::icon_descriptor(&bytes)?;
+                    let bytes = artifact_store::read_rtw_file(&digest, &path, 256 * 1024).ok()?;
+                    let media = crate::presentation::image_type(&bytes)?;
+                    let asset = asset_store::import_asset(&bytes, media).ok()?;
+                    Some(
+                        json!({"reference":{"digest":asset.digest,"size":asset.size.to_string(),"mediaType":asset.media_type},"rendering":rendering}),
+                    )
+                })();
+                Ok(presentation.unwrap_or(Value::Null))
+            }
             Call::Describe => Ok(json!({"worlds":world_rows()?})),
             Call::Inventory { after } => {
                 let rows = artifact_store::list_rtw(after.as_deref(), 16).map_err(error)?;

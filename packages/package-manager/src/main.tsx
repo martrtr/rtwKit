@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError } from '@rintawa/domain';
 import { Button, Dialog, Icon, Status } from '@rintawa/ui';
+import { PackageIcon } from './PackageIcon';
 import { uploadPackage } from '@rintawa/ui/packages';
 import '@rintawa/ui/style.css';
 import './style.css';
@@ -14,7 +15,7 @@ type Page = {items:Artifact[];next:string|null};
 type Row = {key:string;artifact:Artifact;versions:Artifact[];selection?:Selection};
 type Tab = 'installed'|'library';
 type Review = {artifact:Artifact;scope:string;scopeTitle:string;components:{componentId:string;requested:string[]}[]};
-const permissions=['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write'];
+const permissions=['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'];
 const isExtension=(item:Artifact)=>item.content==='rintawa.extension@1';
 const kind=(item:Artifact)=>isExtension(item)?'Extension':item.content==='rintawa.world-template@1'?'World template':item.error?'Unreadable':'Other';
 const fingerprint=(digest:string)=>digest.startsWith('sha256:')?digest.slice(7,19):'Unavailable';
@@ -131,7 +132,7 @@ function Packages(){
   }catch(failure){if(mounted.current){setError(message(failure));setNotice(confirmed?`Imported ${confirmed}. Refresh to check the remaining files.`:'Import was not confirmed. Refresh before retrying.');}}
   finally{if(uploadAbort.current===controller)uploadAbort.current=null;if(mounted.current)setBusy(false);}
  };
- const allow=async()=>{try{await bridge.current!.request('ui.request-permissions',{componentId:'backend',runtime:permissions,httpOrigins:[],secretRead:[]});}catch(failure){setError(message(failure));}};
+ const allow=async()=>{try{await bridge.current!.request('ui.request-permissions',{componentId:'backend',runtime:permissions,httpOrigins:[],secretRead:[]});await bridge.current!.request('ui.request-permissions',{componentId:'ui',runtime:['asset-read'],httpOrigins:[],secretRead:[]});}catch(failure){setError(message(failure));}};
  const createWorld=async(artifact:Artifact)=>{try{await bridge.current!.request('ui.create-world',{template:artifact.digest});}catch(failure){setError(message(failure));}};
  const browse=()=>{changeTab('library');setFilter('Extension');};
  const status=unknown?'Refresh required':busy?'Working…':notice||`${selections.length} installed · ${artifacts.length} local archives${next?' loaded':''}`;
@@ -147,12 +148,12 @@ function Packages(){
     {locked&&<div className="scope-lock"><Icon name="power" size={14}/>Stop this World before changing its extensions.</div>}
     <div className="package-table-scroll"><table className="package-table" role="grid" aria-label={tab==='installed'?'Installed extensions':'Local package library'}><thead><tr>{tab==='installed'&&<th className="enable-column"><span className="sr-only">Enabled</span></th>}<th>Name</th><th>Version</th><th>{tab==='installed'?'Status':'Type'}</th></tr></thead><tbody>{rows.map((row,index)=><tr key={row.key} ref={element=>{if(element)rowElements.current.set(row.key,element);else rowElements.current.delete(row.key);}} data-package-key={row.key} data-archive-digests={row.versions.map(item=>item.digest).join(' ')} aria-selected={selected?.key===row.key} tabIndex={selected?.key===row.key?0:-1} className={selected?.key===row.key?'selected':''} onClick={()=>{if(!busy)selectRow(row.key);}} onKeyDown={event=>moveSelection(event,index)} onDoubleClick={()=>{if(!changesBlocked&&row.selection?.slot==null&&isExtension(row.artifact))void inspect(row.artifact);}}>
      {tab==='installed'&&<td className="enable-column"><input type="checkbox" aria-label={`Enable ${row.artifact.name}`} checked={row.selection!.enabled} disabled={changesBlocked} onClick={event=>event.stopPropagation()} onChange={event=>{selectRow(row.key);void mutate('set-enabled',{scopeId:scope,subject:row.selection!.subject,slot:row.selection!.slot,enabled:event.target.checked},`${row.artifact.name} ${event.target.checked?'enabled':'disabled'}.`);}}/></td>}
-     <td><span className="package-name"><Icon name={kind(row.artifact)==='World template'?'world':'grid'} size={17}/><span>{row.artifact.name}{row.selection?.slot&&<small> · {row.selection.slot}</small>}</span>{row.artifact.error&&<span className="row-error" title={row.artifact.error}>!</span>}</span></td><td className="package-version">{row.artifact.version??'—'}{row.versions.length>1&&<small> {row.versions.length} builds</small>}</td><td><span className={'package-state'+(row.selection?.enabled?' enabled':'')}>{tab==='installed'?(row.selection?.enabled?'Enabled':'Disabled'):kind(row.artifact)}</span></td></tr>)}</tbody></table>
+     <td><span className="package-name"><PackageIcon key={row.artifact.digest} digest={row.artifact.digest} template={kind(row.artifact)==='World template'} size={24} client={bridge.current} domain={domain.current}/><span>{row.artifact.name}{row.selection?.slot&&<small> · {row.selection.slot}</small>}</span>{row.artifact.error&&<span className="row-error" title={row.artifact.error}>!</span>}</span></td><td className="package-version">{row.artifact.version??'—'}{row.versions.length>1&&<small> {row.versions.length} builds</small>}</td><td><span className={'package-state'+(row.selection?.enabled?' enabled':'')}>{tab==='installed'?(row.selection?.enabled?'Enabled':'Disabled'):kind(row.artifact)}</span></td></tr>)}</tbody></table>
      {!rows.length&&<div className="packages-empty"><Icon name={tab==='installed'?'grid':'search'} size={32}/><h3>{search||filter!=='all'?'No matching packages':tab==='installed'?'No extensions installed':'The library is empty'}</h3><p>{search||filter!=='all'?'Try a different name, version or type.':tab==='installed'?`Add an extension to ${scopeTitle}.`:'Import an RTW file or drop it here.'}</p>{!search&&filter==='all'&&tab==='installed'&&<Button disabled={busy||!ready} onClick={browse}>Browse local library</Button>}</div>}
     </div>
     {next&&tab==='library'&&<div className="library-more"><Button disabled={busy} onClick={()=>void read(async()=>{const page=await domain.current!.request<Page>('inventory',{after:next});if(mounted.current){setArtifacts(old=>[...new Map([...old,...page.items].map(item=>[item.digest,item])).values()]);setNext(page.next);}})}>Load more packages</Button></div>}
    </section>
-   <aside className="package-details" aria-label="Selected package">{candidate?<><div className="details-icon"><Icon name={kind(candidate)==='World template'?'world':'grid'} size={30}/></div><h2>{candidate.name}</h2><span className="details-kind">{kind(candidate)}</span>
+   <aside className="package-details" aria-label="Selected package">{candidate?<><div className="details-icon"><PackageIcon key={candidate.digest} digest={candidate.digest} template={kind(candidate)==='World template'} size={40} client={bridge.current} domain={domain.current}/></div><h2>{candidate.name}</h2><span className="details-kind">{kind(candidate)}</span>
     {selected!.versions.length>1?<label className="version-picker">Version<select aria-label="Package version" value={candidate.digest} disabled={busy} onChange={event=>setChosenVersion(event.target.value)}>{selected!.versions.map(item=><option key={item.digest} value={item.digest}>{versionLabel(item)}</option>)}</select></label>:<p className="single-version">{candidate.version??'Unversioned archive'}</p>}
     {candidate.error&&<Status error>{candidate.error}</Status>}
     {selected?.selection?.slot&&<p>This is a named copy. Actions address this copy only. Shared artifact upgrades use the native atomic group configuration API.</p>}

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const slug = process.argv[2];
@@ -31,3 +32,5 @@ for (const name of names) {
   notices += `${name} ${pkg.version}\n${license}\n\n`;
 }
 await writeFile(resolve(target, 'THIRD-PARTY-NOTICES.txt'), notices);
+
+execFileSync('cargo', ['run', '--quiet', '--locked', '-p', 'rtwkit-registry-tool', '--', 'prepare-presentation', root, slug], { cwd: root, stdio: 'inherit' });

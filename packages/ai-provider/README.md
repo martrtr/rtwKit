@@ -15,9 +15,9 @@ exact backend.
 The diagnostic may read an explicitly approved credential; no generation occurs. Mutations after unknown acknowledgements
 are reconciled through Refresh, never automatically retried.
 
-The current execution and multi-instance contracts are in the companion Core
-`docs/specs/composable-execution-redesign.md` and `docs/specs/shared-schema-instances.md`.
-The [first inference slice](../../docs/specs/p10-narrator-ai.md) is historical. The same exact package must run in both scopes.
+See the [execution protocol](../../crates/execution-contracts/src/protocol.rs) and
+[Core API guide](https://github.com/martrtr/rintawa/blob/main/docs/engineering/public-api-guide.md).
+The same exact package runs in both scopes.
 
 Psychology processing invokes `generate` over `rintawa/execution-call/v1` on the
 selected exact AI backend. Status/cancel/release remain bound to the initiating principal.
