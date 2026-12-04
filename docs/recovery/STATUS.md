@@ -1716,3 +1716,27 @@ than Mart in both group turn-2 cases, adds speculative key/danger prose in
 continuity, and retains wrong pronouns in single. No production change.
 The direct addressee failure is not solved by repeating the selected
 identity or addressee in the system text.
+
+## User-requested installation checkpoint (goal paused)
+
+The rejected Core native-wake experiment was removed, retaining exactly the
+cooperative transport-ready pump and SQLite reader-close ordering fix.
+`cargo test --locked -p rintawa-extension-engine -p rintawa-host` exit0:
+414 tests passed, 3 ignored (raw /tmp/rintawa-final-install-core-tests.log).
+The actual local launcher rejected the new stock template shape in its
+catalog recognizer because World Discovery was absent from the allowed
+stock slots; corrected recognition and the archive regression test (6 pass).
+`~/.local/bin/rintawa run --once` exit0, all 17 packages and current
+Text Roleplay installed in the actual local Home. Independently matched
+artifact SHA-256 for all 18 files, all 15 enabled components and embedded
+Web Runtime; exactly one current stock template remains in the catalog.
+Previous stock bytes archived, existing World composition artifact
+selections refreshed, no user World data migration.
+Installed-artifact browser smoke `final-installed-smoke/journey-sOnITg`
+exit0 (three exact visible streamed replies without duplicate previews).
+Exact requested Mushoku PNG import-only
+`final-installed-mushoku/journey-j6FvSW` exit0, including metadata review,
+Start story, cover in World rail and narrator portrait, zero inference
+requests and no private transcript/screenshots captured. These final
+short smoke runs are not fresh performance benchmarks. Goal remains
+paused and outstanding latency/cost/quality gates remain open.

@@ -121,7 +121,9 @@ entry-id = "synthetic-credential-reference"
                 destination.write_bytes(path.read_bytes())
                 return destination
 
-            current = template(stock, b'current')
+            current_stock = dict(stock, components=stock['components'] + [
+                {'slot': 'world-discovery', 'packageId': 'rintawa.rtwkit.world-discovery', 'enabled': True}])
+            current = template(current_stock, b'current')
             superseded = template(stock, b'older')
             character_first = dict(stock,
                 description='A character-first story with independent Characters, Chat, Narrator and configurable AI.',

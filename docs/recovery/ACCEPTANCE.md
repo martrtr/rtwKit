@@ -29,7 +29,7 @@ No user World was modified by these tests.
    direct foreign storage access.
 2. [Transport-ready task pump](../specs/transport-ready-task-pump.md):
    user approval granted; implementation and matched benchmark passed, retained.
-   Further latency optimization needed to reach 500ms; new native wake experiment rejected (rollback permission pending), latest accepted full regression passed.
+   Further latency optimization needed to reach 500ms; native wake experiment rejected and rolled back before the local installation; latest accepted full regression passed.
 3. Public prompt variants that removed default narrator context or compacted
    the structured transcript were rejected after real same-request replays:
    wrong source attribution, handoff, or actor agency despite fewer tokens.

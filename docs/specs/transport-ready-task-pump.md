@@ -92,4 +92,4 @@ only for meaningful latency/resource improvement.
 controls: median937→842.5ms, p951059→1063ms, CPU52→55s and RSS276024→286076KiB.
 Both budget gates pass, but reject extra native wake mechanism: no p95
 improvement and more resource/state cost. Retain the earlier cooperative
-transport-ready pump. Recorded evidence `iteration-54-wake-{before,after}`.
+transport-ready pump. The native experiment was removed before the requested local installation; Engine and Host tests passed on the resulting source. Recorded evidence `iteration-54-wake-{before,after}`.
