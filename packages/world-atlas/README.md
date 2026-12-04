@@ -1,62 +1,13 @@
 # World Atlas
 
-## Lorebook
+World Atlas owns native lore and locations. Its location catalog is available to the generic Scenes extension, which owns contextual membership and can reference locations alongside other World items.
 
-The same package owns non-confidential authored lore as well as places/scenes.
-Open **Lorebook** to create/edit notes, enable narration, choose always-relevant
-or literal keywords/exclusions, priority and an optional conversation scope.
-Notes start disabled. Preview uses saved notes and never calls AI. Disabled notes
-remain editable; this first version supports 64 entries including disabled ones.
+## Native lore
 
-Own UI methods on `rintawa/world-atlas/v1`: `list-lore {after?}`,
-`get-lore {itemId}`, `begin-create-lore {itemId,record}` and
-`begin-update-lore {itemId,expectedRevision,record}`. Create uses revision `"1"`;
-update submits the captured revision and the owner increments it. Existing
-pending/status/release semantics apply. The new property is
-`rintawa.world-atlas.lore@1`; new command `rintawa.world-atlas.lore-author@1`
-leaves existing immutable location/scene schemas unchanged. Entries are portable.
+Each note is an ordinary World object with `rintawa.world-atlas.lore@2`: revision, name, text/plain content AssetRef, primary/secondary keys, enabled, constant, selective, caseSensitive, priority, order, position, scanDepth and tokenBudget. The old inline-body lore schema and its single conversation scope are retired. Native lore is portable; Core does not understand its rules.
 
-`select-lore {conversationId,text}` admits only own UI or the exact selected
-Narrator. It filters enabled/scope, then exclusions (including always-relevant
-notes), then any keyword or always-relevant. Matching uses Unicode lowercase
-literal substrings, without normalization. Sort is priority descending, ID
-ascending; return <=8 whole entries and <=8 KiB JSON with explicit omissions.
-There is no mutation, clock, embedding or inference in selection. Empty keyword
-lists do not match unless always-relevant. Input text is <=16 KiB UTF-8.
+The owner provides `begin-create-lore`, `begin-update-lore` and `begin-ensure-native-lore` at `rintawa/world-atlas/v1`. The ensure method accepts `{itemId,lore}` with revision `"1"` and is idempotent only when the same item already has the exact same native record. A different record at that ID fails. World setup may use it for imported lore; the editor uses create/update. A note may be disabled with null content, but enabled notes require a valid text asset. The limit is 1024 notes, including disabled ones. Content is bounded to 64 KiB per entry; larger imported entries require explicit editing or rejection during setup.
 
-Enabled notes are author-approved generation context, not proof of every actor's
-knowledge. Private NPC knowledge and mechanical rule execution are outside this
-slice. Imported Character books are not automatically copied here. Updated
-Narrator and Atlas must be installed together when Atlas is selected; no fallback
-to the retired API or silent omission on a failed selected provider is added.
+Selection considers the recent `scanDepth` messages for each note. `constant` matches independently of keys. Otherwise a primary key must match, and `selective` also requires a secondary key. Matching uses literal substrings with the note's case setting. Matches sort by priority descending, insertion order ascending and item ID. The declared `tokenBudget` is enforced using UTF-8 bytes as a conservative token bound; omitted entries are counted and reported. No arbitrary first-N lore limit applies. If the selected native content exceeds the execution contribution budget, the owner fails explicitly before inference. The execution contribution `rintawa.context.lore@1` exposes `beforeCharacter`, `afterCharacter` and source IDs to the policy; revalidation checks the selected source records again before publication.
 
-Directed reads require an authoritative point pin as well as the preferred
-contract provider. Build a complete optional template with
-`python3 scripts/build-roleplay-template.py --artifacts <directory> --output <new.rtw> --world-atlas`.
-It embeds exact Atlas bytes, requested grants and both pins. The default template
-without that flag is unchanged. Existing Worlds need an explicit composition
-update; installing a package alone does not grant it a transport point.
-
-An optional World-scoped authoring app. Create locations, then scenes at one active
-location; edit names, descriptions and archive flags; move scenes independently.
-The app is not required by Chat. Install alongside Web Runtime.
-
-The backend serves `rintawa/world-atlas/v1`. An admitted World component may call
-`describe`, `list-locations`, `list-scenes`, `get-location`, and `get-scene`.
-Only the app UI can allocate and mutate. Requests use the existing domain envelope.
-
-Example: allocate three IDs over the UI in two calls, create the location, and
-create a scene using a fresh relation ID. Wait on each operation and release it
-before proceeding.
-
-```json
-{"method":"begin-create-location","itemId":"01900000-0000-7000-8000-000000000001","record":{"revision":"1","name":"Harbor","description":"A foggy dock.","archived":false}}
-{"method":"begin-create-scene","itemId":"01900000-0000-7000-8000-000000000002","relationId":"01900000-0000-7000-8000-000000000003","locationId":"01900000-0000-7000-8000-000000000001","record":{"revision":"1","name":"Arrival","description":"Meet at the pier.","archived":false}}
-{"method":"get-scene","itemId":"01900000-0000-7000-8000-000000000002"}
-```
-
-These are two objects with separate `rintawa.world-atlas.location@1` and
-`rintawa.world-atlas.scene@1` properties, plus one directed Scene→Location relation
-with the empty `rintawa.world-atlas.at@1` property. The scene DTO derives
-`locationId` from that relation. Portability metadata declares all three
-schemas. Use allocated IDs rather than the illustrative values above.
+The Lorebook editor creates and edits this native model. It previews saved selection without an AI call. Lore is author-approved context, not proof of a character's private knowledge. Regex, recursive scans and source-specific decorators are not interpreted here; external adapters must report those semantics during setup.

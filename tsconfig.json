@@ -40,6 +40,12 @@
     "packages/memory/**/*.ts",
     "packages/memory/**/*.tsx",
     "packages/scenes/**/*.ts",
-    "packages/scenes/**/*.tsx"
+    "packages/scenes/**/*.tsx",
+    "packages/narrator/**/*.ts",
+    "packages/narrator/**/*.tsx",
+    "packages/execution/**/*.ts",
+    "packages/execution/**/*.tsx",
+    "packages/world-discovery/**/*.tsx",
+    "packages/world-discovery/**/*.ts"
   ]
 }

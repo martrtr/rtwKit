@@ -2,15 +2,16 @@
 pub mod codec;
 pub mod configuration;
 pub mod context;
+pub mod inference;
 pub mod protocol;
 pub use codec::{decode, encode, required_option};
 pub use configuration::*;
 pub use protocol::*;
 
-pub const EXECUTION: &str = "rintawa/execution/v1";
+pub const EXECUTION: &str = "rintawa/execution/v3";
 pub const POLICY: &str = "rintawa/execution-policy/v1";
 pub const CALL: &str = "rintawa/execution-call/v1";
-pub const PROFILE: &str = "rintawa.execution.profile@1";
+pub const PROFILE: &str = "rintawa.execution.profile@2";
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
 pub fn decimal(s: &str) -> Option<u64> {

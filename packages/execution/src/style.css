@@ -1,0 +1,5 @@
+.execution-settings { padding: 24px; max-width: 720px; color: var(--rtw-text); }
+.execution-settings section { display: grid; gap: 10px; padding: 18px 0; border-bottom: 1px solid var(--rtw-border); }
+.execution-settings p { line-height: 1.5; }
+.execution-settings section button { justify-self: start; }
+.execution-help, .execution-settings small { color: var(--rtw-muted); font-size: 12px; }

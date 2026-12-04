@@ -1,3 +1,5 @@
+#[path = "../../../crates/domain-operations/src/guest_read_query.rs"]
+mod owner_reads;
 #[path = "../../../crates/domain-operations/src/guest_queries.rs"]
 pub(crate) mod queries;
 #[path = "../../../crates/domain-operations/src/guest_reply.rs"]
@@ -5,20 +7,24 @@ mod replies;
 use crate::model::{
     self, COMMAND, Graph, Mutation, RECORD, Result, SUBSCRIPTION, SourceState, Subscription, Window,
 };
-use crate::{affect, automatic, cycle_inference::Inference, cycles, extraction};
+use crate::{
+    affect, automatic, cognition, cycle_inference::Inference, cycles, enrollment, extraction,
+};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rintawa_domain_operations::{Caller, Operations};
+use rintawa_domain_operations::{Caller, Operations, ReadFailure, ReadQuery};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
 wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
 use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
+    asset_store, host, registration, runtime_context, runtime_tasks, transport, world_data,
+    world_registration, world_system_snapshot,
 };
 #[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
 mod admission;
+#[path = "enrollment_runtime.rs"]
+mod enrollment_runtime;
 #[path = "execution.rs"]
 mod execution;
 const POINT: &str = "rintawa/memory/v1";
@@ -32,6 +38,20 @@ struct Memory;
     deny_unknown_fields
 )]
 enum Call {
+    GetEnrollmentPolicy {},
+    BeginSetEnrollmentPolicy {
+        expected_revision: Option<String>,
+        enabled: bool,
+    },
+    GetCognition {
+        subscription_id: Uuid,
+    },
+    BeginConfigureCognition {
+        subscription_id: Uuid,
+        expected_subscription_revision: String,
+        expected_state_revision: Option<String>,
+        enabled: bool,
+    },
     GetExtraction {
         subscription_id: Uuid,
     },
@@ -118,6 +138,8 @@ enum Call {
         subscription_id: Uuid,
         #[serde(default)]
         after: Option<Uuid>,
+        #[serde(default)]
+        view: extraction::RecordView,
     },
     GetRecord {
         record_id: Uuid,
@@ -157,6 +179,7 @@ enum Call {
 enum AutoPhase {
     Source,
     Recent(Uuid),
+    Window(Uuid),
     Claim { head: Uuid, revision: String },
 }
 struct Work {
@@ -164,15 +187,19 @@ struct Work {
     execution: Option<execution::Mode>,
     auto_key: Option<(Uuid, Uuid)>,
     auto_head: Option<Uuid>,
+    auto_observation: Option<automatic::Observation>,
     cycle_state: Option<cycles::State>,
     extraction: Option<extraction::State>,
     window: Option<Window>,
-    observer_name: Option<String>,
+    cognitive: Option<cognition::State>,
+    observer_profile: Option<Value>,
+    observer_evidence: Option<Value>,
+    analysis_text: Option<String>,
     inference: Option<Inference>,
     abandoned: bool,
     call: Call,
     ids: Vec<String>,
-    query: Option<u64>,
+    query: ReadQuery,
     ticket: Option<u64>,
     stage: u8,
     sub: Option<Subscription>,
@@ -183,9 +210,7 @@ struct Work {
 }
 impl Drop for Work {
     fn drop(&mut self) {
-        if let Some(q) = self.query.take() {
-            queries::close(q);
-        }
+        self.query.close(queries::close);
         if let Some(t) = self.ticket.take() {
             let _ = world_data::close(t);
         }
@@ -195,6 +220,7 @@ struct AutoReport {
     key: (Uuid, Uuid),
     entry: Uuid,
     result: Value,
+    observation: Option<automatic::Observation>,
 }
 struct Terminal {
     result: Value,
@@ -206,6 +232,7 @@ struct State {
     execution_declaration: Option<u64>,
     now: u64,
     auto_reports: std::collections::VecDeque<AutoReport>,
+    enrollment: enrollment_runtime::Worker,
     auto_scan_after: Option<Uuid>,
     auto_scan: std::collections::VecDeque<Uuid>,
     auto_scan_at: u64,
@@ -229,6 +256,106 @@ fn parse(s: String) -> Result<Value> {
 }
 fn prop(s: String) -> Result<Value> {
     parse(s)?.get("data").cloned().ok_or("invalid-stored-data")
+}
+fn read_profile_text(asset: &Value) -> Result<String> {
+    if asset.is_null() {
+        return Ok(String::new());
+    }
+    let digest = asset["digest"].as_str().ok_or("invalid-observer")?;
+    let size: u64 = asset["size"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid-observer")?;
+    if asset["mediaType"] != "text/plain" || size == 0 || size > 16 * 1024 {
+        return Err("observer-profile-too-large");
+    }
+    let handle = asset_store::open_asset(&asset_store::AssetRef {
+        digest: digest.into(),
+        size,
+        media_type: "text/plain".into(),
+    })
+    .map_err(|_| "observer-profile-unavailable")?;
+    let result = (|| {
+        let mut bytes = Vec::with_capacity(size as usize);
+        while bytes.len() < size as usize {
+            let chunk = asset_store::read_asset(handle, 8192)
+                .map_err(|_| "observer-profile-unavailable")?;
+            if chunk.is_empty() || bytes.len() + chunk.len() > size as usize {
+                return Err("invalid-observer");
+            }
+            bytes.extend(chunk);
+        }
+        String::from_utf8(bytes).map_err(|_| "invalid-observer")
+    })();
+    asset_store::close_asset(handle).map_err(|_| "observer-profile-unavailable")?;
+    result
+}
+fn owner_query(
+    query: &mut ReadQuery,
+    contract: &str,
+    version: u32,
+    point: &str,
+    call: Value,
+) -> Result<Option<Value>> {
+    // Only these domain reads may be replayed after an absent reply.
+    if !matches!(
+        (contract, version, point, call["method"].as_str()),
+        (
+            "rintawa.chat",
+            1,
+            "rintawa/chat/v1",
+            Some("list" | "source-state" | "recent" | "source-window")
+        ) | (
+            "rintawa.character",
+            2,
+            "rintawa/character/v2",
+            Some("get" | "get-actors")
+        ) | (
+            "rintawa.roleplay.workflow",
+            2,
+            "rintawa/roleplay/v2",
+            Some("get-roles")
+        ) | (
+            "rintawa.scenes",
+            2,
+            "rintawa/scenes/v2",
+            Some("get-context-members")
+        )
+    ) {
+        return Err("invalid-request");
+    }
+    let Some(bytes) = owner_reads::advance(
+        query,
+        contract,
+        version,
+        point,
+        &serde_json::to_vec(&call).map_err(|_| "invalid-request")?,
+    )
+    .map_err(|e| match e {
+        ReadFailure::Unavailable | ReadFailure::Rejected => "source-unavailable",
+        ReadFailure::InvalidResponse => "invalid-source-response",
+    })?
+    else {
+        return Ok(None);
+    };
+    if bytes.len() > model::MAX_REPLY {
+        return Err("invalid-source-response");
+    }
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid-source-response")?;
+    if v["ok"] != true {
+        let code = v["error"]["code"]
+            .as_str()
+            .filter(|code| rintawa_execution_contracts::identifier(code))
+            .ok_or("invalid-source-response")?;
+        host::log(
+            host::LogLevel::Warn,
+            &format!("Memory owner {contract} rejected read: {code}"),
+        );
+        return Err("source-unavailable");
+    }
+    Ok(Some(
+        v.get("value").cloned().ok_or("invalid-source-response")?,
+    ))
 }
 struct Live;
 struct Snapshot;
@@ -258,6 +385,38 @@ impl Graph for Live {
             world_data::find_properties(key, after.map(|i| i.to_string()).as_deref(), model::PAGE)
                 .map_err(err)?,
         )
+    }
+    fn page_values(
+        &self,
+        key: &str,
+        after: Option<Uuid>,
+        limit: u32,
+    ) -> Result<(Vec<(Uuid, Value)>, bool)> {
+        let cursor = after.map(|id| id.to_string());
+        let mut limit = limit.clamp(1, 32);
+        loop {
+            match world_data::find_properties(key, cursor.as_deref(), limit) {
+                Ok(rows) => {
+                    let complete = rows.len() < limit as usize;
+                    let rows = rows
+                        .into_iter()
+                        .map(|row| {
+                            let mut value = parse(row)?;
+                            let id = serde_json::from_value(value["item"].take())
+                                .map_err(|_| "invalid-stored-data")?;
+                            let data = value
+                                .as_object_mut()
+                                .and_then(|v| v.remove("data"))
+                                .ok_or("invalid-stored-data")?;
+                            Ok((id, data))
+                        })
+                        .collect::<Result<_>>()?;
+                    return Ok((rows, complete));
+                }
+                Err(world_data::Error::MessageTooLarge) if limit > 1 => limit /= 2,
+                Err(error) => return Err(err(error)),
+            }
+        }
     }
 }
 impl Graph for Snapshot {
@@ -297,129 +456,6 @@ fn subscription_dto(id: Uuid) -> Result<Value> {
     v["narrationEnabled"] = json!(model::narration_enabled(&Live, id)?);
     v["automaticEnabled"] = json!(automatic::enabled(&Live, id)?);
     Ok(v)
-}
-fn context_value(
-    observer: Uuid,
-    conversation: Uuid,
-    id: Option<Uuid>,
-    sub: Option<&Subscription>,
-    records: &[Value],
-    truncated: bool,
-    omitted: usize,
-) -> Value {
-    json!({"observerId":observer,"conversationId":conversation,"subscriptionId":id,"subscriptionRevision":sub.map(|s|&s.revision),"checkpoint":sub.and_then(|s|s.last_entry_id),"records":records,"truncated":truncated,"omitted":omitted})
-}
-fn context_records(
-    observer: Uuid,
-    conversation: Uuid,
-    id: Uuid,
-    sub: &Subscription,
-) -> Result<Value> {
-    let cycle = cycles::state(&Live, id)?.filter(|s| s.enabled);
-    let psychology = if let Some(s) = cycle {
-        Some(json!(s))
-    } else {
-        affect::state(&Live, id)?
-            .filter(|v| v.enabled)
-            .map(|s| json!(s))
-    };
-    let context = |records: &[Value], truncated, omitted| {
-        let mut value = context_value(
-            observer,
-            conversation,
-            Some(id),
-            Some(sub),
-            records,
-            truncated,
-            omitted,
-        );
-        let mut psy = json!(psychology);
-        if let Some(o) = psy.as_object_mut() {
-            o.remove("lastRecordId");
-        }
-        value["psychology"] = psy;
-        value
-    };
-    let mut after = None;
-    let mut records = Vec::new();
-    let mut scanned = 0;
-    let mut omitted = 0;
-    for rid in extraction::state(&Live, id)?.recent_ids.into_iter().rev() {
-        let r = extraction::record(&Live, rid)?;
-        if r.subscription_id != id {
-            return Err("invalid-stored-data");
-        }
-        if r.status != model::Status::Active
-            || !sub
-                .last_entry_id
-                .is_some_and(|last| r.provenance.evidence.iter().all(|e| e.entry_id <= last))
-        {
-            continue;
-        }
-        records.push(extraction::dto(rid, r, false));
-        if serde_json::to_vec(&context(&records, true, omitted))
-            .map_err(|_| "unavailable")?
-            .len()
-            > 8192
-        {
-            records.pop();
-            omitted += 1;
-        }
-    }
-
-    loop {
-        let batch = Live.page(RECORD, after)?;
-        let end = batch.len() < model::PAGE as usize;
-        for rid in batch {
-            after = Some(rid);
-            scanned += 1;
-            let r = model::record(&Live, rid)?;
-            if r.eligible_for_narration(id, sub) {
-                let row = model::dto(rid, r, false);
-                records.push(row);
-                if records.len() > 8
-                    || serde_json::to_vec(&context(&records, true, omitted))
-                        .map_err(|_| "unavailable")?
-                        .len()
-                        > 8192
-                {
-                    records.pop();
-                    omitted += 1;
-                }
-            }
-        }
-        if end || scanned >= 64 {
-            return Ok(context(&records, !end || omitted > 0, omitted));
-        }
-    }
-}
-fn page_records(sub: Uuid, after: Option<Uuid>) -> Result<Value> {
-    let mut cursor = after;
-    let mut items = Vec::new();
-    let mut scanned = 0;
-    loop {
-        let old = Live.page(RECORD, cursor)?;
-        let derived = Live.page(extraction::RECORD, cursor)?;
-        let mut batch: Vec<_> = old.into_iter().chain(derived).collect();
-        batch.sort_unstable();
-        batch.dedup();
-        let end = batch.len() < model::PAGE as usize;
-        batch.truncate(model::PAGE as usize);
-        for id in batch {
-            cursor = Some(id);
-            scanned += 1;
-            let r = extraction::any_record(&Live, id, true)?;
-            if r["subscriptionId"] == json!(sub) {
-                items.push(r)
-            }
-        }
-        if end {
-            return Ok(json!({"items":items,"next":null}));
-        }
-        if items.len() >= model::PAGE as usize || scanned >= 64 {
-            return Ok(json!({"items":items,"next":cursor}));
-        }
-    }
 }
 
 fn response(r: Result<Value>) -> Vec<u8> {
@@ -461,8 +497,8 @@ impl exports::rintawa::engine::guest::Guest for Memory {
             ),
         ] {
             world_registration::register_world_schema(
-                key.strip_suffix("@1").unwrap(),
-                1,
+                key.rsplit_once('@').unwrap().0,
+                key.rsplit_once('@').unwrap().1.parse().unwrap(),
                 kind,
                 world_registration::SchemaOwnership::Exclusive,
                 schema,
@@ -470,6 +506,31 @@ impl exports::rintawa::engine::guest::Guest for Memory {
             .expect("Memory schema");
         }
         for (key, kind, schema) in [
+            (
+                enrollment::POLICY,
+                world_registration::SchemaKind::Property,
+                enrollment::policy_schema(),
+            ),
+            (
+                enrollment::CONFIGURE,
+                world_registration::SchemaKind::Command,
+                enrollment::configure_schema(),
+            ),
+            (
+                enrollment::ENROLL,
+                world_registration::SchemaKind::Command,
+                enrollment::enroll_schema(),
+            ),
+            (
+                cognition::STATE,
+                world_registration::SchemaKind::Property,
+                cognition::state_schema(),
+            ),
+            (
+                cognition::COMMAND,
+                world_registration::SchemaKind::Command,
+                cognition::command_schema(),
+            ),
             (
                 automatic::POLICY,
                 world_registration::SchemaKind::Property,
@@ -547,8 +608,8 @@ impl exports::rintawa::engine::guest::Guest for Memory {
             ),
         ] {
             world_registration::register_world_schema(
-                key.strip_suffix("@1").unwrap(),
-                1,
+                key.rsplit_once('@').unwrap().0,
+                key.rsplit_once('@').unwrap().1.parse().unwrap(),
                 kind,
                 world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
@@ -577,6 +638,24 @@ impl exports::rintawa::engine::world_system::Guest for Memory {
             let e = rintawa_execution_contracts::decode::<Value>(command.as_bytes())?;
             if let Some(tx) = admission::evaluate("rintawa.memory", &e)? {
                 return Ok(tx);
+            }
+            if e["schema"] == enrollment::CONFIGURE {
+                return enrollment::configure(
+                    &Snapshot,
+                    model::decode(e["payload"].clone(), "invalid-command")?,
+                );
+            }
+            if e["schema"] == enrollment::ENROLL {
+                return enrollment::enroll(
+                    &Snapshot,
+                    model::decode(e["payload"].clone(), "invalid-command")?,
+                );
+            }
+            if e["schema"] == cognition::COMMAND {
+                return cognition::configure(
+                    &Snapshot,
+                    model::decode(e["payload"].clone(), "invalid-command")?,
+                );
             }
             if e["schema"] == extraction::COMMAND {
                 return extraction::changes(
@@ -665,6 +744,7 @@ impl exports::rintawa::engine::task_handler::Guest for Memory {
             }
             s.poll();
             s.schedule_automatic(&ctx);
+            s.enrollment.tick(now);
             s.execution_tick();
             let d = match s.declaration {
                 Some(d) => d,
@@ -728,6 +808,12 @@ impl State {
             activation: p.activation,
         };
         match &c {
+            Call::GetEnrollmentPolicy {} => return enrollment::inspect(&Live),
+            Call::GetCognition { subscription_id } => {
+                return Ok(
+                    json!({"subscriptionId":subscription_id,"state":cognition::state(&Live,*subscription_id)?}),
+                );
+            }
             Call::GetExtraction { subscription_id } => {
                 return Ok(
                     json!({"subscriptionId":subscription_id,"state":extraction::state(&Live,*subscription_id)?}),
@@ -805,6 +891,10 @@ impl State {
     }
     fn admit(&mut self, c: Call, who: Caller, execution: Option<execution::Mode>) -> Result<Value> {
         let ids = match &c {
+            Call::BeginSetEnrollmentPolicy { .. } => vec![enrollment::ROOT.to_string()],
+            Call::BeginConfigureCognition {
+                subscription_id, ..
+            } => vec![subscription_id.to_string()],
             Call::BeginConfigureExtraction {
                 subscription_id, ..
             } => vec![subscription_id.to_string()],
@@ -846,7 +936,12 @@ impl State {
         let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
         let deadline = host::monotonic_millis()
             .map_err(|_| "unavailable")?
-            .saturating_add(150_000);
+            .saturating_add(if matches!(c, Call::BeginProcess { .. }) {
+                u64::from(rintawa_execution_contracts::inference::MAX_REQUEST_TIMEOUT_MILLIS)
+                    + 40_000
+            } else {
+                150_000
+            });
         self.operations
             .admit(
                 token.clone(),
@@ -856,15 +951,19 @@ impl State {
                     auto_phase: None,
                     auto_key: None,
                     auto_head: None,
+                    auto_observation: None,
                     cycle_state: None,
                     extraction: None,
                     window: None,
-                    observer_name: None,
+                    cognitive: None,
+                    observer_profile: None,
+                    observer_evidence: None,
+                    analysis_text: None,
                     inference: None,
                     abandoned: false,
                     call: c,
                     ids: ids.clone(),
-                    query: None,
+                    query: ReadQuery::default(),
                     ticket: None,
                     stage: 0,
                     sub: None,
@@ -878,11 +977,14 @@ impl State {
         Ok(json!({"status":"pending","operation":token,"itemIds":ids}))
     }
     fn schedule_automatic(&mut self, ctx: &runtime_context::Context) {
-        if self.now < self.auto_scan_at {
-            return;
-        }
-        self.auto_scan_at = self.now.saturating_add(1000);
-        if self.operations.len() >= 16 {
+        let automatic_pending = self.operations.pending_ids().into_iter().any(|token| {
+            self.operations
+                .work_mut(&token)
+                .is_some_and(|work| work.auto_key.is_some())
+        });
+        if self.operations.len() >= 16
+            || !automatic::scan_due(self.now, &mut self.auto_scan_at, automatic_pending)
+        {
             return;
         }
         if self.auto_scan.is_empty() {
@@ -907,8 +1009,7 @@ impl State {
         }
         let key = (sub.observer_id, sub.conversation_id);
         if self.operations.pending_ids().into_iter().any(|token| {
-            self.operations.work_mut(&token).is_some_and(|work| work.auto_key == Some(key)
-                || matches!(work.call, Call::BeginProcess { subscription_id, .. } if subscription_id == id))
+            self.operations.work_mut(&token).is_some_and(|work| matches!(work.call, Call::BeginProcess { subscription_id, .. } if subscription_id == id))
         }) { return; }
         let who = Caller {
             instance_id: ctx.principal.instance_id.clone(),
@@ -930,6 +1031,11 @@ impl State {
         };
         let work = self.operations.work_mut(token).unwrap();
         work.auto_key = Some(key);
+        work.auto_observation = self
+            .auto_reports
+            .iter()
+            .find(|report| report.key == key)
+            .and_then(|report| report.observation.clone());
         work.auto_phase = Some(AutoPhase::Source);
         // Reuse the existing released-pending quota and native cleanup.
         let _ = self.operations.release(token, &who);
@@ -961,6 +1067,7 @@ impl State {
                         key,
                         entry,
                         result: result.clone(),
+                        observation: work.auto_observation.take(),
                     });
                 }
                 let result = work
@@ -1003,6 +1110,7 @@ impl Work {
                 }
                 let Some(value) = self.query(
                     "rintawa.chat",
+                    1,
                     "rintawa/chat/v1",
                     json!({"method":"source-state","conversationId":sub.conversation_id}),
                 )?
@@ -1016,7 +1124,21 @@ impl Work {
                 {
                     return Ok(Some(json!({"status":"skipped","reason":"no-new-response"})));
                 }
-                self.auto_phase = Some(AutoPhase::Recent(captured.head_entry_id.unwrap()));
+                let head = captured.head_entry_id.unwrap();
+                if self
+                    .auto_observation
+                    .as_ref()
+                    .is_some_and(|observation| observation.matches(head, &expected_revision, now))
+                {
+                    // Preserve the original report and expiration; do not read the
+                    // same short window repeatedly until its head or settings change.
+                    return Ok(Some(
+                        json!({"status":"skipped","reason":"unchanged-short-window"}),
+                    ));
+                }
+                self.auto_observation = None;
+                self.captured = Some(captured);
+                self.auto_phase = Some(AutoPhase::Recent(head));
             }
             AutoPhase::Recent(head) => {
                 let head = *head;
@@ -1025,6 +1147,7 @@ impl Work {
                 }
                 let Some(value) = self.query(
                     "rintawa.chat",
+                    1,
                     "rintawa/chat/v1",
                     json!({"method":"recent","conversationId":sub.conversation_id}),
                 )?
@@ -1036,17 +1159,33 @@ impl Work {
                         json!({"status":"skipped","reason":"not-assistant-response"}),
                     ));
                 }
+                self.auto_phase = Some(AutoPhase::Window(head));
+            }
+            AutoPhase::Window(head) => {
+                let head = *head;
+                if sub.revision != expected_revision {
+                    return Err("revision-conflict");
+                }
+                let cap = self.captured.clone().unwrap();
+                let Some(v)=self.query("rintawa.chat",1,"rintawa/chat/v1",json!({"method":"source-window","conversationId":sub.conversation_id,"format":sub.source_format,"headEntryId":cap.head_entry_id,"afterEntryId":sub.last_entry_id}))?else{return Ok(None)};
+                let w: Window = model::decode(v, "invalid-source-response")?;
+                w.validate(&cap, &sub)?;
+                let target = automatic::target(&Live, subscription_id)?;
+                let Some(claim) = automatic::claim(subscription_id, &sub, head, &w, target) else {
+                    self.auto_head = Some(head);
+                    self.auto_observation =
+                        Some(automatic::Observation::new(head, expected_revision, now));
+                    return Ok(Some(
+                        json!({"status":"waiting","available":w.items.len(),"target":target}),
+                    ));
+                };
                 let revision = model::next(&sub.revision, &expected_revision)?;
+                self.sub = Some(sub);
+                self.window = Some(w);
                 self.ticket = Some(
                     world_data::submit(
                         automatic::COMMAND,
-                        &serde_json::to_string(&automatic::Configure {
-                            subscription_id,
-                            expected_revision: expected_revision.clone(),
-                            enabled: true,
-                            after_entry_id: Some(head),
-                        })
-                        .map_err(|_| "invalid-request")?,
+                        &serde_json::to_string(&claim).map_err(|_| "invalid-request")?,
                     )
                     .map_err(err)?,
                 );
@@ -1070,74 +1209,199 @@ impl Work {
                         json!({"status":"unknown","reason":"automatic-claim-unconfirmed"}),
                     ));
                 }
+                let mut expected = self.sub.take().unwrap();
+                expected.revision = revision.clone();
+                if sub != expected || flag.after_entry_id != Some(head) {
+                    return Err("automatic-settings-changed");
+                }
                 self.call = Call::BeginProcess {
                     subscription_id,
                     expected_revision: revision,
                 };
                 self.auto_phase = None;
+                self.sub = Some(sub);
+                let window = self.window.take().unwrap();
+                return self.process_window(subscription_id, window);
             }
         }
         Ok(None)
     }
+    fn process_window(&mut self, subscription_id: Uuid, w: Window) -> Result<Option<Value>> {
+        let s = self.sub.clone().unwrap();
+        let cap = self.captured.clone().unwrap();
+        let cycle = cycles::state(&Live, subscription_id)?.filter(|s| s.enabled);
+        let extract = extraction::state(&Live, subscription_id)?;
+        let cognitive = cognition::state(&Live, subscription_id)?;
+        let joint = extract.settings.enabled || cognitive.as_ref().is_some_and(|s| s.enabled);
+        if cycle.is_some() || joint {
+            let batch = cycle.as_ref().map_or(8, |s| s.settings.batch_size).min(
+                if extract.settings.enabled {
+                    extract.settings.batch_size
+                } else {
+                    8
+                },
+            );
+            let mut w = w;
+            w.items.truncate(batch);
+            w.next_entry_id = w.items.last().map(|e| e.entry_id);
+            w.complete = w.next_entry_id == cap.head_entry_id;
+            w.validate(&cap, &s)?;
+            self.cycle_state = cycle;
+            self.cognitive = cognitive;
+            self.extraction = joint.then_some(extract);
+            self.window = Some(w);
+            return Ok(None);
+        }
+        let record_ids = world_data::new_item_ids(w.items.len() as u32)
+            .map_err(err)?
+            .into_iter()
+            .map(|id| Uuid::parse_str(&id).map_err(|_| "unavailable"))
+            .collect::<Result<Vec<_>>>()?;
+        self.submit(Mutation::Process {
+            subscription_id,
+            expected: s,
+            captured: cap,
+            window: Box::new(w),
+            record_ids,
+        })
+    }
     fn advance_cycle(&mut self, subscription_id: Uuid) -> Result<Option<Value>> {
-        if self.observer_name.is_none() {
+        if self.observer_profile.is_none() {
             let observer = self.sub.as_ref().unwrap().observer_id;
-            let Some(card) = self.query(
+            let Some(actor) = self.query(
                 "rintawa.character",
-                "rintawa/character/v1",
+                2,
+                "rintawa/character/v2",
                 json!({"method":"get","itemId":observer}),
             )?
             else {
                 return Ok(None);
             };
-            let name = card["card"]["name"]
+            if actor["id"] != json!(observer) {
+                return Err("invalid-observer");
+            }
+            let name = actor["profile"]["name"]
                 .as_str()
                 .filter(|s| s.len() <= 512)
                 .ok_or("invalid-observer")?;
-            self.observer_name = Some(name.into());
+            let profile = &actor["profile"];
+            self.observer_profile = Some(if self.extraction.is_some() {
+                json!({"name":name,"description":read_profile_text(&profile["description"])?,
+                    "personality":read_profile_text(&profile["personality"])?})
+            } else {
+                json!({"name":name})
+            });
+            self.observer_evidence = Some(actor);
             return Ok(None);
         }
-        if self.inference.is_none() {
+        if self.inference.is_none() && self.analysis_text.is_none() {
             if self.auto_key.is_some()
                 && (!automatic::enabled(&Live, subscription_id)?
                     || model::subscription(&Live, subscription_id)? != *self.sub.as_ref().unwrap())
             {
                 return Err("automatic-settings-changed");
             }
-            let prompt = if let Some(s) = &self.extraction {
-                extraction::prompt(
-                    &s.settings,
-                    self.cycle_state.as_ref(),
-                    self.sub.as_ref().unwrap().observer_id,
-                    self.observer_name.as_ref().unwrap(),
-                    self.window.as_ref().unwrap(),
-                )?
+            let observer = self.sub.as_ref().unwrap().observer_id;
+            let profile = self.observer_profile.as_ref().unwrap();
+            let window = self.window.as_ref().unwrap();
+            let (prompt, schema, limit) = if let Some(s) = &self.extraction {
+                (
+                    extraction::prompt(
+                        &s.settings,
+                        self.cycle_state.as_ref(),
+                        self.cognitive.as_ref(),
+                        observer,
+                        profile,
+                        window,
+                    )?,
+                    extraction::response_schema(
+                        &s.settings,
+                        self.cycle_state.as_ref(),
+                        self.cognitive.as_ref(),
+                        observer,
+                        window,
+                    ),
+                    16 * 1024,
+                )
             } else {
-                cycles::prompt(
-                    self.cycle_state.as_ref().unwrap(),
-                    self.sub.as_ref().unwrap().observer_id,
-                    self.observer_name.as_ref().unwrap(),
-                    self.window.as_ref().unwrap(),
-                )?
+                (
+                    cycles::prompt(
+                        self.cycle_state.as_ref().unwrap(),
+                        observer,
+                        profile["name"].as_str().unwrap(),
+                        window,
+                    )?,
+                    cycles::response_schema(),
+                    4096,
+                )
             };
-            self.inference = Some(if self.extraction.is_some() {
-                Inference::with_limit(prompt, 16 * 1024)?
-            } else {
-                Inference::with_limit(prompt, 4096)?
+            self.inference = Some(Inference::with_limit(prompt, limit, None, Some(schema))?);
+            return Ok(None);
+        }
+        if self.analysis_text.is_none() {
+            let Some(result) = self.inference.as_mut().unwrap().poll(false) else {
+                return Ok(None);
+            };
+            self.inference = None;
+            self.analysis_text = Some(match result {
+                Ok(text) => text,
+                Err(failure) => {
+                    host::log(
+                        host::LogLevel::Warn,
+                        &format!(
+                            "Memory inference failed: {} ({:?})",
+                            failure.code, failure.outcome
+                        ),
+                    );
+                    if self.auto_key.is_some()
+                        && failure.outcome == rintawa_execution_contracts::Outcome::Unknown
+                    {
+                        return Ok(Some(json!({"status":"unknown","reason":failure.code})));
+                    }
+                    return Err("inference-failed");
+                }
             });
             return Ok(None);
         }
-        let Some(result) = self.inference.as_mut().unwrap().poll(false) else {
+        // The analysis used a pinned prefix, not an arbitrary later history;
+        // verify exact immutable attribution and message revisions again.
+        let sub = self.sub.clone().unwrap();
+        let cap = self.captured.clone().unwrap();
+        if self.stage == 0 {
+            let Some(v)=self.query("rintawa.chat",1,"rintawa/chat/v1",
+                json!({"method":"source-window","conversationId":sub.conversation_id,
+                       "format":sub.source_format,"headEntryId":cap.head_entry_id,"afterEntryId":sub.last_entry_id}))?
+                else{return Ok(None)};
+            let current: Window = model::decode(v, "invalid-source-response")?;
+            current.validate(&cap, &sub)?;
+            let analyzed = self.window.as_ref().unwrap();
+            if !current.items.starts_with(&analyzed.items) {
+                return Err("source-changed");
+            }
+            self.stage = 1;
+            return Ok(None);
+        }
+        let Some(actor) = self.query(
+            "rintawa.character",
+            2,
+            "rintawa/character/v2",
+            json!({"method":"get","itemId":sub.observer_id}),
+        )?
+        else {
             return Ok(None);
         };
-        self.inference = None;
-        let text = result?;
+        if self.observer_evidence.as_ref() != Some(&actor) {
+            return Err("observer-changed");
+        }
+        let text = self.analysis_text.take().unwrap();
         if let Some(expected_extraction) = self.extraction.take() {
             let output = extraction::parse(
                 &text,
                 &expected_extraction.settings,
                 self.window.as_ref().unwrap(),
                 self.cycle_state.as_ref(),
+                self.cognitive.as_ref(),
+                sub.observer_id,
             )?;
             let window = self.window.take().unwrap();
             let ids =
@@ -1156,6 +1420,7 @@ impl Work {
                 recollection_ids: recollection_ids.to_vec(),
                 expected_extraction,
                 expected_cycle_revision: self.cycle_state.as_ref().map(|s| s.revision.clone()),
+                expected_cognition: self.cognitive.clone(),
                 output,
             };
             self.ticket = Some(
@@ -1212,38 +1477,14 @@ impl Work {
         );
         Ok(None)
     }
-    fn query(&mut self, contract: &str, point: &str, call: Value) -> Result<Option<Value>> {
-        if self.query.is_none() {
-            let ps = runtime_context::selected_providers(contract, 1)
-                .map_err(|_| "source-unavailable")?;
-            if ps.len() != 1 {
-                return Err("source-unavailable");
-            }
-            self.query = Some(
-                transport::begin_query_to(
-                    point,
-                    &serde_json::to_vec(&call).map_err(|_| "invalid-request")?,
-                    &ps[0],
-                )
-                .map_err(|_| "source-unavailable")?,
-            );
-            return Ok(None);
-        }
-        let q = self.query.unwrap();
-        let result = transport::poll_query(q).map_err(|_| "source-unavailable")?;
-        let Some(rows) = result else { return Ok(None) };
-        queries::close(q);
-        self.query = None;
-        if rows.len() != 1 || rows[0].len() > model::MAX_REPLY {
-            return Err("source-unavailable");
-        }
-        let v: Value = serde_json::from_slice(&rows[0]).map_err(|_| "invalid-source-response")?;
-        if v["ok"] != true {
-            return Err("source-unavailable");
-        }
-        Ok(Some(
-            v.get("value").cloned().ok_or("invalid-source-response")?,
-        ))
+    fn query(
+        &mut self,
+        contract: &str,
+        version: u32,
+        point: &str,
+        call: Value,
+    ) -> Result<Option<Value>> {
+        owner_query(&mut self.query, contract, version, point, call)
     }
     fn submit(&mut self, m: Mutation) -> Result<Option<Value>> {
         self.ticket = Some(
@@ -1287,6 +1528,44 @@ impl Work {
             return Err("processing-timeout");
         }
         match self.call.clone() {
+            Call::BeginSetEnrollmentPolicy {
+                expected_revision,
+                enabled,
+            } => {
+                let c = enrollment::Configure {
+                    expected_revision,
+                    enabled,
+                };
+                self.ticket = Some(
+                    world_data::submit(
+                        enrollment::CONFIGURE,
+                        &serde_json::to_string(&c).map_err(|_| "invalid-request")?,
+                    )
+                    .map_err(err)?,
+                );
+                Ok(None)
+            }
+            Call::BeginConfigureCognition {
+                subscription_id,
+                expected_subscription_revision,
+                expected_state_revision,
+                enabled,
+            } => {
+                let c = cognition::Configure {
+                    subscription_id,
+                    expected_subscription_revision,
+                    expected_state_revision,
+                    enabled,
+                };
+                self.ticket = Some(
+                    world_data::submit(
+                        cognition::COMMAND,
+                        &serde_json::to_string(&c).map_err(|_| "invalid-request")?,
+                    )
+                    .map_err(err)?,
+                );
+                Ok(None)
+            }
             Call::BeginConfigureExtraction {
                 subscription_id,
                 expected_revision,
@@ -1337,6 +1616,7 @@ impl Work {
                     let sub = model::subscription(&Live, subscription_id)?;
                     let Some(source) = self.query(
                         "rintawa.chat",
+                        1,
                         "rintawa/chat/v1",
                         json!({"method":"source-state","conversationId":sub.conversation_id}),
                     )?
@@ -1455,17 +1735,18 @@ impl Work {
                 }
                 let Some(id) = self.found else {
                     return Ok(Some(
-                        json!({"status":"ready","value":context_value(observer_id,conversation_id,None,None,&[],false,0)}),
+                        json!({"status":"ready","value":crate::context::context_value(observer_id,conversation_id,None,None,&[],false,0)}),
                     ));
                 };
                 let s = model::subscription(&Live, id)?;
                 if !s.enabled || !model::narration_enabled(&Live, id)? {
                     return Ok(Some(
-                        json!({"status":"ready","value":context_value(observer_id,conversation_id,None,None,&[],false,0)}),
+                        json!({"status":"ready","value":crate::context::context_value(observer_id,conversation_id,None,None,&[],false,0)}),
                     ));
                 }
                 let Some(v) = self.query(
                     "rintawa.chat",
+                    1,
                     "rintawa/chat/v1",
                     json!({"method":"source-state","conversationId":conversation_id}),
                 )?
@@ -1474,8 +1755,14 @@ impl Work {
                 };
                 let cap: SourceState = model::decode(v, "invalid-source-response")?;
                 cap.validate(&s)?;
+                let recall_query = self
+                    .execution
+                    .as_ref()
+                    .map(execution::Mode::recall_query)
+                    .transpose()?
+                    .unwrap_or_default();
                 Ok(Some(
-                    json!({"status":"ready","value":context_records(observer_id,conversation_id,id,&s)?}),
+                    json!({"status":"ready","value":crate::context::context_records(&Live,observer_id,conversation_id,id,&s,&recall_query)?}),
                 ))
             }
             Call::BeginCreateSubscription {
@@ -1486,13 +1773,14 @@ impl Work {
                 if self.stage == 0 {
                     let Some(v) = self.query(
                         "rintawa.character",
-                        "rintawa/character/v1",
+                        2,
+                        "rintawa/character/v2",
                         json!({"method":"get","itemId":observer_id}),
                     )?
                     else {
                         return Ok(None);
                     };
-                    if v["id"] != json!(observer_id) || !v["card"].is_object() {
+                    if v["id"] != json!(observer_id) || !v["profile"].is_object() {
                         return Err("invalid-observer");
                     }
                     self.stage = 1;
@@ -1500,6 +1788,7 @@ impl Work {
                 }
                 let Some(v) = self.query(
                     "rintawa.chat",
+                    1,
                     "rintawa/chat/v1",
                     json!({"method":"source-state","conversationId":conversation_id}),
                 )?
@@ -1566,93 +1855,42 @@ impl Work {
                     if !s.enabled {
                         return Err("subscription-disabled");
                     }
-                    if let Some(head) = self.auto_head {
-                        if !automatic::enabled(&Live, subscription_id)? {
-                            return Err("automatic-disabled");
-                        }
-                        if s.last_entry_id.is_some_and(|last| last >= head) {
-                            return Ok(Some(json!({"status":"committed","itemIds":self.ids})));
-                        }
-                    }
                     self.sub = Some(s);
                 }
                 let s = self.sub.clone().unwrap();
                 if self.captured.is_none() {
                     let Some(v) = self.query(
                         "rintawa.chat",
+                        1,
                         "rintawa/chat/v1",
                         json!({"method":"source-state","conversationId":s.conversation_id}),
                     )?
                     else {
                         return Ok(None);
                     };
-                    let mut cap: SourceState = model::decode(v, "invalid-source-response")?;
-                    cap.validate(&s)?;
-                    if let Some(head) = self.auto_head {
-                        if cap.head_entry_id.is_none_or(|current| current < head) {
-                            return Err("source-unavailable");
-                        }
-                        cap.head_entry_id = Some(head);
-                    }
+                    let cap: SourceState = model::decode(v, "invalid-source-response")?;
                     cap.validate(&s)?;
                     self.captured = Some(cap);
                     return Ok(None);
                 }
                 let cap = self.captured.clone().unwrap();
-                let Some(v)=self.query("rintawa.chat","rintawa/chat/v1",json!({"method":"source-window","conversationId":s.conversation_id,"format":s.source_format,"headEntryId":cap.head_entry_id,"afterEntryId":s.last_entry_id}))?else{return Ok(None)};
+                let Some(v)=self.query("rintawa.chat",1,"rintawa/chat/v1",json!({"method":"source-window","conversationId":s.conversation_id,"format":s.source_format,"headEntryId":cap.head_entry_id,"afterEntryId":s.last_entry_id}))?else{return Ok(None)};
                 let w: Window = model::decode(v, "invalid-source-response")?;
                 w.validate(&cap, &s)?;
                 if w.items.is_empty() {
                     return Ok(Some(json!({"status":"committed","itemIds":self.ids})));
                 }
-                if self.auto_key.is_some() {
-                    let target = automatic::target(&Live, subscription_id)?;
-                    if !automatic::ready(w.items.len(), w.complete, target) {
-                        return Ok(Some(
-                            json!({"status":"waiting","available":w.items.len(),"target":target}),
-                        ));
-                    }
-                }
-                let cycle = cycles::state(&Live, subscription_id)?.filter(|s| s.enabled);
-                let extract = extraction::state(&Live, subscription_id)?;
-                if cycle.is_some() || extract.settings.enabled {
-                    let batch = cycle.as_ref().map_or(8, |s| s.settings.batch_size).min(
-                        if extract.settings.enabled {
-                            extract.settings.batch_size
-                        } else {
-                            8
-                        },
-                    );
-                    let mut w = w;
-                    w.items.truncate(batch);
-                    w.next_entry_id = w.items.last().map(|e| e.entry_id);
-                    w.complete = w.next_entry_id == cap.head_entry_id;
-                    w.validate(&cap, &s)?;
-                    self.cycle_state = cycle;
-                    self.extraction = extract.settings.enabled.then_some(extract);
-                    self.window = Some(w);
-                    return Ok(None);
-                }
-                let record_ids = world_data::new_item_ids(w.items.len() as u32)
-                    .map_err(err)?
-                    .into_iter()
-                    .map(|id| Uuid::parse_str(&id).map_err(|_| "unavailable"))
-                    .collect::<Result<Vec<_>>>()?;
-                self.submit(Mutation::Process {
-                    subscription_id,
-                    expected: s,
-                    captured: cap,
-                    window: Box::new(w),
-                    record_ids,
-                })
+                self.process_window(subscription_id, w)
             }
             Call::ListRecords {
                 subscription_id,
                 after,
+                view,
             } => {
                 let s = model::subscription(&Live, subscription_id)?;
                 let Some(v) = self.query(
                     "rintawa.chat",
+                    1,
                     "rintawa/chat/v1",
                     json!({"method":"source-state","conversationId":s.conversation_id}),
                 )?
@@ -1662,7 +1900,7 @@ impl Work {
                 let cap: SourceState = model::decode(v, "invalid-source-response")?;
                 cap.validate(&s)?;
                 Ok(Some(
-                    json!({"status":"ready","value":page_records(subscription_id,after)?}),
+                    json!({"status":"ready","value":extraction::page_records(&Live,subscription_id,after,view)?}),
                 ))
             }
             Call::GetRecord { record_id } => {
@@ -1672,6 +1910,7 @@ impl Work {
                 let s = model::subscription(&Live, subscription_id)?;
                 let Some(v) = self.query(
                     "rintawa.chat",
+                    1,
                     "rintawa/chat/v1",
                     json!({"method":"source-state","conversationId":s.conversation_id}),
                 )?

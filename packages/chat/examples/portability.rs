@@ -4,10 +4,10 @@ use serde_json::json;
 fn main() {
     let mut properties = model::property_schemas()
         .into_iter()
-        .chain(rintawa_chat::participants::property_schemas())
-        .map(|(key, schema)| {
+        .chain(rintawa_chat::attribution::property_schemas())
+        .map(|(key, version, schema)| {
             json!({
-                "key": format!("{key}@1"),
+                "key": format!("{key}@{version}"),
                 "componentId": "backend",
                 "schema": schema,
                 "assetRefs": "native",

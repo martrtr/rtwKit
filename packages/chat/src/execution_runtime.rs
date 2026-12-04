@@ -5,7 +5,7 @@ use super::{
     host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
 };
 use crate::execution as e;
-use crate::{model::Message, participants};
+use crate::model::Message;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa_domain_operations::{Caller, Operations};
 use rintawa_execution_contracts::{self as x, context::*};
@@ -90,12 +90,12 @@ fn checked(
     guard: &e::Guard,
     run: Uuid,
     history: bool,
-) -> Result<(e::Recent, Option<participants::Participants>), &'static str> {
+    preloaded: Option<e::Recent>,
+) -> Result<e::Recent, &'static str> {
     guard.require_scope(world()?, run)?;
-    let (conversation, context) = super::read_chat(guard.conversation_id)?;
-    let roster = super::read_participants(guard.conversation_id)?;
+    let conversation = super::read_chat(guard.conversation_id)?;
     let last = user(guard, false)?;
-    guard.check(&conversation, roster.is_some(), last.as_ref())?;
+    guard.check(&conversation, last.as_ref())?;
     if let Some((source, message, tag)) = boundary(guard, false)?
         && (source != guard.conversation_id
             || !tag
@@ -103,18 +103,26 @@ fn checked(
     {
         return Err("stale-context");
     }
-    let recent = if history {
-        e::recent_page(super::page(guard.conversation_id, None, true)?)?
+    let recent = if let Some(recent) = preloaded {
+        // The initial capture already read the entire bounded page. Reuse
+        // only after the same live guard/boundary checks and exact metadata
+        // comparison; conversation revision cannot be rolled back.
+        recent.validate_boundary()?;
+        guard.check(&recent.conversation, last.as_ref())?;
+        recent
+    } else if history {
+        let recent = e::recent_page(super::page(guard.conversation_id, None, true)?)?;
+        guard.check(&recent.conversation, last.as_ref())?;
+        recent
     } else {
         e::Recent {
             conversation,
             items: vec![],
-            context: context.map(|c| serde_json::to_value(c).unwrap()),
         }
     };
-    let (again, _) = super::read_chat(guard.conversation_id)?;
-    guard.check(&again, roster.is_some(), last.as_ref())?;
-    Ok((recent, roster))
+    let again = super::read_chat(guard.conversation_id)?;
+    guard.check(&again, last.as_ref())?;
+    Ok(recent)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,14 +136,10 @@ struct Page {
     collection: String,
     after: String,
 }
-fn capture_reply(
-    guard: e::Guard,
-    recent: &e::Recent,
-    roster: Option<&participants::Participants>,
-) -> Result<Value, &'static str> {
-    let subject = e::collection("subjects", recent, roster, guard.conversation_id)?;
-    let refs = e::collection("contextRefs", recent, roster, guard.conversation_id)?;
-    let history = e::collection("history", recent, roster, guard.conversation_id)?;
+fn capture_reply(guard: e::Guard, recent: &e::Recent) -> Result<Value, &'static str> {
+    let subject = e::collection("subjects", recent, guard.conversation_id)?;
+    let refs = e::collection("contextRefs", recent, guard.conversation_id)?;
+    let history = e::collection("history", recent, guard.conversation_id)?;
     Ok(
         json!({"capture":guard,"subjects":e::page(&subject,None)?,"contextRefs":e::page(&refs,None)?,"history":e::page(&history,None)?}),
     )
@@ -164,7 +168,7 @@ pub(super) fn register() {
     .expect("Chat execution configuration command");
     world_registration::register_world_schema(
         "rintawa.chat.finalize-execution",
-        1,
+        2,
         world_registration::SchemaKind::Command,
         world_registration::SchemaOwnership::Exclusive,
         &e::command_schema().to_string(),
@@ -205,8 +209,6 @@ pub(super) fn evaluate(envelope: &Value) -> Result<Option<Value>, &'static str> 
     let guard = &input.publish.capture;
     let conversation =
         super::snapshot_conversation(guard.conversation_id).map_err(|_| "snapshot-unavailable")?;
-    let roster =
-        super::snapshot_participants(guard.conversation_id).map_err(|_| "snapshot-unavailable")?;
     if let Some(subject) = input.publish.subject
         && super::system_item(subject)
             .map_err(|_| "snapshot-unavailable")?
@@ -218,7 +220,6 @@ pub(super) fn evaluate(envelope: &Value) -> Result<Option<Value>, &'static str> 
     let tx = e::publication_changes(
         &input,
         &conversation,
-        roster.as_ref(),
         user.as_ref(),
         boundary(guard, true)?,
         super::system_item(input.message_id)
@@ -349,8 +350,8 @@ impl Service {
                     }
                     match operation.as_str() {
                         "capture" if input_schema == SOURCE_INPUT => {
-                            let guard = if let Ok(c) = parse::<Captured>(&input) {
-                                c.capture
+                            let (guard, preloaded) = if let Ok(c) = parse::<Captured>(&input) {
+                                (c.capture, None)
                             } else {
                                 let start: e::Start = parse(&input)?;
                                 let recent: e::Recent = e::recent_page(super::page(
@@ -358,28 +359,23 @@ impl Service {
                                     None,
                                     true,
                                 )?)?;
-                                let roster = super::read_participants(start.conversation_id)?;
-                                e::capture(&start, world()?, run_id, &recent, roster.as_ref())?
+                                (e::capture(&start, world()?, run_id, &recent)?, Some(recent))
                             };
-                            if !guard.group && guard.user_message_id.is_none() {
-                                return Err("new-user-message-required");
-                            }
-                            let (recent, roster) = checked(&guard, run_id, true)?;
+                            let recent = checked(&guard, run_id, true, preloaded)?;
                             Ok(serde_json::to_value(x::ProviderReply::completed(
                                 SOURCE,
-                                capture_reply(guard, &recent, roster.as_ref())?,
+                                capture_reply(guard, &recent)?,
                                 Value::Null,
                             ))
                             .unwrap())
                         }
                         "page" if input_schema == SOURCE_INPUT => {
                             let page: Page = parse(&input)?;
-                            let (recent, roster) =
-                                checked(&page.capture, run_id, page.collection == "history")?;
+                            let recent =
+                                checked(&page.capture, run_id, page.collection == "history", None)?;
                             let items = e::collection(
                                 &page.collection,
                                 &recent,
-                                roster.as_ref(),
                                 page.capture.conversation_id,
                             )?;
                             Ok(serde_json::to_value(x::ProviderReply::completed(
@@ -391,7 +387,7 @@ impl Service {
                         }
                         "revalidate" if input_schema == SOURCE_INPUT => {
                             let c: Captured = parse(&input)?;
-                            checked(&c.capture, run_id, false)?;
+                            checked(&c.capture, run_id, false, None)?;
                             Ok(serde_json::to_value(x::ProviderReply::completed(
                                 SOURCE,
                                 json!({"valid":true}),
@@ -405,7 +401,7 @@ impl Service {
                                 return Err("limit-exceeded");
                             }
                             let publish: e::Publish = parse(&input)?;
-                            checked(&publish.capture, run_id, false)?;
+                            checked(&publish.capture, run_id, false, None)?;
                             // This checks input shape before admission; atomic guards are
                             // checked again by the owner System against its snapshot.
                             publish.capture.next(Uuid::nil())?;

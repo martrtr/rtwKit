@@ -122,6 +122,7 @@ pub fn build_chat_request(
         messages,
         max_output_tokens,
         temperature,
+        response_schema,
     } = request
     else {
         return Err(ProviderError::InvalidRequest);
@@ -153,6 +154,9 @@ pub fn build_chat_request(
     }
     if let Some(value) = temperature {
         body["temperature"] = json!(value);
+    }
+    if let Some(schema) = response_schema {
+        body["response_format"] = json!({"type":"json_schema","json_schema":{"name":"rtwkit_response","strict":true,"schema":schema}});
     }
     serde_json::to_vec(&body).map_err(|_| ProviderError::InvalidRequest)
 }
@@ -234,6 +238,11 @@ impl OpenAiStreamDecoder {
                 self.usage = Some(InferenceUsage {
                     input_tokens,
                     output_tokens,
+                    cached_input_tokens: usage
+                        .get("prompt_tokens_details")
+                        .and_then(|v| v.get("cached_tokens"))
+                        .and_then(Value::as_u64)
+                        .filter(|n| *n <= input_tokens),
                 });
             }
         }
@@ -277,6 +286,11 @@ impl OpenAiStreamDecoder {
         Ok(emitted)
     }
 
+    /// Last valid provider-reported accounting, independently of stream completion.
+    pub const fn reported_usage(&self) -> Option<InferenceUsage> {
+        self.usage
+    }
+
     /// Return terminal metadata only after an explicit `[DONE]` and finish reason.
     pub fn finish(self, fallback_model: &str) -> Result<InferenceCompleted, ProviderError> {
         if !self.finished
@@ -310,7 +324,7 @@ mod tests {
 
     #[test]
     fn should_build_bounded_chat_completion_request() {
-        let request = InferenceRequest::Generate {
+        let mut request = InferenceRequest::Generate {
             model: None,
             messages: vec![InferenceMessage {
                 role: InferenceRole::User,
@@ -318,6 +332,7 @@ mod tests {
             }],
             max_output_tokens: Some(128),
             temperature: Some(0.5),
+            response_schema: None,
         };
         let body: Value = serde_json::from_slice(
             &build_chat_request(&request, &OpenAiConnection::default()).unwrap(),
@@ -328,6 +343,32 @@ mod tests {
         assert_eq!(body["max_completion_tokens"], 128);
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert_eq!(body["messages"][0]["role"], "user");
+        assert!(body.get("response_format").is_none());
+        let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false});
+        if let InferenceRequest::Generate {
+            response_schema, ..
+        } = &mut request
+        {
+            *response_schema = Some(schema.clone());
+        }
+        let body: Value = serde_json::from_slice(
+            &build_chat_request(&request, &OpenAiConnection::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body["response_format"],
+            json!({"type":"json_schema","json_schema":{"name":"rtwkit_response","strict":true,"schema":schema}})
+        );
+        if let InferenceRequest::Generate {
+            response_schema, ..
+        } = &mut request
+        {
+            *response_schema = Some(json!({"type":"string"}));
+        }
+        assert_eq!(
+            build_chat_request(&request, &OpenAiConnection::default()),
+            Err(ProviderError::InvalidRequest)
+        );
     }
 
     #[test]
@@ -360,6 +401,22 @@ mod tests {
             assert_eq!(finished.model, "test");
             assert_eq!(finished.usage.unwrap().output_tokens, 2);
         }
+    }
+
+    #[test]
+    fn usage_packet_survives_incomplete_stream_without_claiming_completion() {
+        let mut parser = OpenAiStreamDecoder::default();
+        assert_eq!(parser.reported_usage(), None);
+        parser.push(b"data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":3}},\"choices\":[]}\n\n").unwrap();
+        assert_eq!(
+            parser.reported_usage(),
+            Some(InferenceUsage {
+                input_tokens: 10,
+                output_tokens: 2,
+                cached_input_tokens: Some(3)
+            })
+        );
+        assert_eq!(parser.finish("fallback"), Err(ProviderError::Incomplete));
     }
 
     #[test]

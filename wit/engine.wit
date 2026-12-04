@@ -1013,6 +1013,16 @@ interface secret-prompt {
     release: func(handle: u64) -> result<_, error>;
 }
 
+/// Write-only management of a live sibling's own credential collection.
+/// Requires credential-manage; does not grant trusted picker or global administration.
+interface credentials {
+    use secret-administration.{error};
+    begin: func(request: string) -> result<u64, error>;
+    status: func(handle: u64) -> result<string, error>;
+    cancel: func(handle: u64) -> result<_, error>;
+    release: func(handle: u64) -> result<_, error>;
+}
+
 /// Guest lifecycle callbacks implemented by the WASM plugin.
 interface guest {
     /// Initial plugin registration callback.
@@ -1052,6 +1062,7 @@ world plugin {
     import secrets;
     import secret-administration;
     import secret-prompt;
+    import credentials;
     import transport;
     export guest;
 }
@@ -1107,6 +1118,7 @@ world task-runtime-plugin {
     import secrets;
     import secret-administration;
     import secret-prompt;
+    import credentials;
     import transport;
     export guest;
     export task-handler;
@@ -1135,6 +1147,7 @@ world runtime-provider-plugin {
     import secrets;
     import secret-administration;
     import secret-prompt;
+    import credentials;
     import transport;
     export guest;
     export target-provider;
@@ -1163,6 +1176,7 @@ world runtime-provider-task-plugin {
     import secrets;
     import secret-administration;
     import secret-prompt;
+    import credentials;
     import transport;
     export guest;
     export target-provider;

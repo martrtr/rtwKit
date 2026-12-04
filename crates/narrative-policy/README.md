@@ -13,8 +13,10 @@ receives its own projection, not earlier contributors' output. `relatedRefs` is
 separate from original `contextRefs`, so expanded references cannot accidentally
 select a different persona. Model choice is opaque and validated by the AI owner.
 `allowUnattributed` permits a response without a selected subject; a fixed-speaker
-client disables it. `maxOutputs` is bounded to four and the run budget can stop an
-exchange earlier.
+client disables it. `maxOutputs` is between one and four; the stock template
+chooses three public replies, including Narrator. Every explicit message or
+Continue starts a new bounded run; direction or the run budget can end it
+earlier. Reaching the limit never starts another run automatically.
 
 Data flows through source capture/pages, reference and eligibility contributors,
 direction contributors, direction, selected-subject contributors, inference,
@@ -29,8 +31,13 @@ Generic `rintawa.context.eligibility@1` values restrict subjects in chunks of at
 pages use the same binding and captured provenance. Related-reference expansion
 is byte bounded and omissions are explicit. Candidate eligibility is independently
 complete: a large number of unrelated scene members cannot hide an eligible subject
-behind a cast scan limit. Owner captures are revalidated before publication; there
-is no cross-owner atomic snapshot guarantee.
+behind a cast scan limit. Required capture revalidations run in ordered bounded
+batches before inference and publication (source preflight when there are required
+contributors); all checks must complete before the next effect. There is no
+cross-owner atomic snapshot guarantee. Independent direction/output
+collections may share a batch only if their aggregate configured encoded value
+budgets, result envelopes, request and retained reservations fit. Structural
+collection and paging remain sequential.
 
 Planning sessions are private memory, bounded and bound to the original World,
 caller activation and run. A small sequence continuation avoids repeating history

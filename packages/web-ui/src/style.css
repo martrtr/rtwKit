@@ -94,3 +94,9 @@
 .selected-surface{position:relative;min-width:0;min-height:0;height:100%;flex:1}.surface-frame,.surface-frame iframe{height:100%;width:100%;border:0;display:block}.surface-placeholder{position:absolute;inset:24px}.home-page{display:flex;flex-direction:column}.home-topbar{flex-shrink:0}.settings-overlay .selected-surface{min-height:0}
 
 .home-apps{display:flex;align-self:stretch;gap:22px;min-width:0;overflow-x:auto}.home-apps button{position:relative;border:0;background:none;color:var(--rtw-muted);padding:0 2px;white-space:nowrap;cursor:pointer}.home-apps button:hover{color:var(--rtw-text)}.home-apps button[aria-current=page]{color:var(--rtw-text)}.home-apps button[aria-current=page]::after{content:"";position:absolute;bottom:0;left:0;right:0;height:2px;background:var(--rtw-accent)}
+.world-cover { width:100%; height:100%; border-radius:inherit; }
+.world-button > span { display:grid; place-items:center; width:100%; height:100%; overflow:hidden; border-radius:inherit; }
+
+.shell-progress { position: absolute; bottom: 18px; right: 18px; padding: 10px 14px; border: 1px solid var(--rtw-border); background: var(--rtw-background); color: var(--rtw-muted); border-radius: 8px; z-index: 5; font-size: 12px; pointer-events: none; }
+
+.active-dot.pending { background: var(--rtw-muted); }

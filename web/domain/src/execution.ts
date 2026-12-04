@@ -1,7 +1,15 @@
 /** Observation of a generic run over the existing application transport. */
 import { BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError } from './index.ts';
-export type ExecutionOperation = { operation: string };
+export type ExecutionOperation = { operation: string; deadlineMillis: number };
+export class ExecutionAdmissionUnknown extends Error {
+  readonly operation:string;
+  readonly code='execution-admission-unknown';
+  readonly outcome='unknown';
+  constructor(operation: string) { super('execution-admission-unknown'); this.name='ExecutionAdmissionUnknown'; this.operation=operation; }
+}
+const operationToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+
 export type ExecutionProgress = { sequence: string; callId: string; kind: string; schema: string; value: unknown };
 export type ExecutionReport = { status: 'pending' | 'completed' | 'failed' | 'cancelled' | 'partial' | 'unknown'; progress: ExecutionProgress[]; next: string | null; result: unknown; error: { code: string; outcome: 'not-started' | 'partial' | 'unknown' } | null };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -29,13 +37,27 @@ async function pause(signal?: AbortSignal): Promise<void> {
 }
 export class ExecutionClient {
   readonly domain: DomainClient;
-  constructor(client: Pick<Client, 'query'>) { this.domain = new DomainClient(client, 'rintawa/execution/v1'); }
+  constructor(client: Pick<Client, 'query'>) { this.domain = new DomainClient(client, 'rintawa/execution/v3'); }
   async describe(signal?: AbortSignal): Promise<unknown> { return this.domain.request('describe', {}, signal); }
+  private admission(value: unknown, operation: string): ExecutionOperation {
+    if (!record(value) || value.status !== 'pending' || value.operation !== operation || !Number.isInteger(value.deadlineMillis) || (value.deadlineMillis as number) < 1 || (value.deadlineMillis as number) > 900_000) invalid();
+    return { operation, deadlineMillis: value.deadlineMillis as number };
+  }
+  async recover(operation: string): Promise<ExecutionOperation> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(operation)) throw new DomainError('invalid-operation','not-started');
+    return this.admission(await this.domain.request('recover', { operation }),operation);
+  }
   async begin(profileId: string, inputSchema: string, input: unknown): Promise<ExecutionOperation> {
-    // Never retry begin: losing its acknowledgement does not imply zero effects.
-    const value = await this.domain.request('begin', { profileId, inputSchema, input });
-    if (!record(value) || value.status !== 'pending' || typeof value.operation !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.operation)) invalid();
-    return { operation: value.operation };
+    const operation=operationToken();
+    // Never repeat a mutation. Because the identity is known before admission,
+    // a lost reply can be recovered by an exact owner-scoped read.
+    try {
+      return this.admission(await this.domain.request('begin', { operation,profileId,inputSchema,input }),operation);
+    } catch(error) {
+      if ((error instanceof DomainError || error instanceof BridgeError) && error.outcome==='not-started') throw error;
+      try { return await this.recover(operation); }
+      catch { throw new ExecutionAdmissionUnknown(operation); }
+    }
   }
   async status(operation: ExecutionOperation, after: string | null, signal?: AbortSignal): Promise<ExecutionReport> { return report(await this.domain.request('status', { operation: operation.operation, after }, signal)); }
   async cancel(operation: ExecutionOperation): Promise<void> { await this.domain.request('cancel', { operation: operation.operation }); }
@@ -45,7 +67,7 @@ export class ExecutionClient {
   }
   async wait(operation: ExecutionOperation, signal?: AbortSignal, progress?: (row: ExecutionProgress) => void): Promise<ExecutionReport> {
     let after: string | null = null, delivered = -1n;
-    const deadline = performance.now() + 150_000;
+    const deadline = performance.now() + operation.deadlineMillis + 30_000;
     for (;;) {
       stopped(signal);
       if (performance.now() >= deadline) throw new DomainError('execution-observation-timeout');

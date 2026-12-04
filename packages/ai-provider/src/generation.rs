@@ -2,12 +2,84 @@
 use crate::model::{Catalog, Connection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Per-active-provider admission cooldown. This never schedules a retry and
+/// cannot retain provider response headers or credentials.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+pub(crate) struct RateLimits(std::collections::BTreeMap<Uuid, u64>);
+#[cfg(any(target_arch = "wasm32", test))]
+impl RateLimits {
+    pub(crate) fn expire(&mut self, now: u64) {
+        self.0.retain(|_, until| *until > now);
+    }
+    pub(crate) fn blocked(&self, connection: Uuid, now: u64) -> bool {
+        self.0.get(&connection).is_some_and(|until| *until > now)
+    }
+    pub(crate) fn note(&mut self, connection: Uuid, now: u64, delay: u64) {
+        self.expire(now);
+        // A catalog has at most sixteen connections; also bound retired
+        // connection IDs if the user changes destinations during cooldown.
+        if self.0.len() >= 32
+            && !self.0.contains_key(&connection)
+            && let Some(id) = self
+                .0
+                .iter()
+                .min_by_key(|(_, until)| **until)
+                .map(|(id, _)| *id)
+        {
+            self.0.remove(&id);
+        }
+        let until = now.saturating_add(delay);
+        self.0
+            .entry(connection)
+            .and_modify(|old| *old = (*old).max(until))
+            .or_insert(until);
+    }
+}
+
+/// Retry-After delta seconds are applied on a monotonic clock. The guest
+/// has no wall clock; missing/unsupported dates get a conservative
+/// five-second pause, and a remote service cannot impose an unbounded hold.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn retry_after_millis<'a>(headers: impl Iterator<Item = (&'a str, &'a str)>) -> u64 {
+    headers
+        .filter(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .filter_map(|(_, value)| value.trim().parse::<u64>().ok())
+        .max()
+        .unwrap_or(5)
+        .clamp(1, 300)
+        * 1000
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Choice {
     #[serde(default, deserialize_with = "canonical_optional_uuid")]
     pub connection_id: Option<Uuid>,
     pub model: Option<String>,
+}
+/// Current strict generic inference input (nullable fields must be present).
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GenerationInput {
+    pub(crate) messages: Vec<rintawa_inference_contracts::InferenceMessage>,
+    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+    pub(crate) model_choice: Option<Choice>,
+    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+    pub(crate) max_output_tokens: Option<u32>,
+    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+    pub(crate) response_schema: Option<serde_json::Value>,
+}
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn effective_output_limit(
+    configured: u32,
+    requested: Option<u32>,
+) -> Result<u32, &'static str> {
+    if requested.is_some_and(|tokens| !(1..=8192).contains(&tokens)) {
+        return Err("invalid-output-token-limit");
+    }
+    Ok(configured.min(requested.unwrap_or(configured)))
 }
 impl Choice {
     pub fn valid(&self) -> bool {
@@ -80,25 +152,22 @@ pub fn resolve(
 )]
 pub enum ResultValue {
     #[serde(rename = "committed")]
-    Saved {
-        item_ids: Vec<String>,
-    },
+    Saved { item_ids: Vec<String> },
     #[serde(rename = "unknown")]
-    Unknown {
-        item_ids: Vec<String>,
-    },
+    Unknown { item_ids: Vec<String> },
     Completed {
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<rintawa_inference_contracts::InferenceUsage>,
     },
     #[serde(rename = "completed")]
-    Models {
-        models: Vec<String>,
-        omitted: usize,
-    },
+    Models { models: Vec<String>, omitted: usize },
     Failed {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<rintawa_inference_contracts::InferenceUsage>,
     },
 }
 pub struct Terminal {
@@ -116,20 +185,31 @@ impl Terminal {
 impl ResultValue {
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Completed { text }
+            Self::Completed { text, .. }
             | Self::Failed {
                 text: Some(text), ..
             } => Some(text),
             _ => None,
         }
     }
+    pub fn usage(&self) -> Option<rintawa_inference_contracts::InferenceUsage> {
+        match self {
+            Self::Completed { usage, .. } | Self::Failed { usage, .. } => *usage,
+            _ => None,
+        }
+    }
     /// Reproject even a completed HTTP result when Stop raced status. Validation
     /// precedes mutation/close. Null means no observed text, not latest buffer.
-    pub fn cancelled(text: &str, after: Option<&str>) -> Result<Self, &'static str> {
+    pub fn cancelled(
+        text: &str,
+        after: Option<&str>,
+        usage: Option<rintawa_inference_contracts::InferenceUsage>,
+    ) -> Result<Self, &'static str> {
         let n = cursor(after, text)?;
         Ok(Self::Failed {
             reason: "cancelled".into(),
             text: Some(text[..n].into()),
+            usage,
         })
     }
 }
@@ -152,6 +232,88 @@ pub fn cursor(after: Option<&str>, text: &str) -> Result<usize, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rate_limit_cooldown_uses_bounded_monotonic_connection_admission() {
+        assert_eq!(
+            retry_after_millis([("Retry-After", " 7 ")].into_iter()),
+            7000
+        );
+        assert_eq!(
+            retry_after_millis([("retry-after", "9999")].into_iter()),
+            300000
+        );
+        assert_eq!(retry_after_millis([("retry-after", "0")].into_iter()), 1000);
+        assert_eq!(
+            retry_after_millis([("retry-after", "Wed, 04 Dec 2026 12:00:00 GMT")].into_iter()),
+            5000
+        );
+        assert_eq!(retry_after_millis([("other", "90")].into_iter()), 5000);
+        assert_eq!(
+            retry_after_millis([("retry-after", "2"), ("Retry-After", "8")].into_iter()),
+            8000
+        );
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut limits = RateLimits::default();
+        limits.note(a, 1000, 7000);
+        assert!(limits.blocked(a, 7999));
+        assert!(!limits.blocked(b, 1001));
+        // A later shorter header cannot lift the already observed cooldown.
+        limits.note(a, 2000, 1000);
+        assert!(limits.blocked(a, 7999));
+        assert!(!limits.blocked(a, 8000));
+        limits.expire(8000);
+        assert!(limits.0.is_empty());
+        for id in 1..40 {
+            limits.note(Uuid::from_u128(id), 9000, 1000);
+        }
+        assert_eq!(limits.0.len(), 32);
+    }
+    #[test]
+    fn generation_requires_explicit_response_schema_field() {
+        use serde_json::json;
+        let input = json!({"messages":[{"role":"user","content":"Test"}],"modelChoice":null,"maxOutputTokens":null,"responseSchema":null});
+        let decoded: GenerationInput = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(decoded.messages.len(), 1);
+        assert!(
+            decoded.model_choice.is_none()
+                && decoded.response_schema.is_none()
+                && decoded.max_output_tokens.is_none()
+        );
+        let mut omitted_limit = input.clone();
+        omitted_limit
+            .as_object_mut()
+            .unwrap()
+            .remove("maxOutputTokens");
+        assert!(serde_json::from_value::<GenerationInput>(omitted_limit).is_err());
+        let mut omitted = input.clone();
+        omitted.as_object_mut().unwrap().remove("responseSchema");
+        assert!(serde_json::from_value::<GenerationInput>(omitted).is_err());
+        let mut structured = input;
+        structured["responseSchema"] = json!({"type":"object","properties":{}});
+        assert_eq!(
+            serde_json::from_value::<GenerationInput>(structured)
+                .unwrap()
+                .response_schema,
+            Some(json!({"type":"object","properties":{}}))
+        );
+    }
+
+    #[test]
+    fn requested_output_budget_never_exceeds_saved_connection_ceiling() {
+        assert_eq!(effective_output_limit(1024, None), Ok(1024));
+        assert_eq!(effective_output_limit(1024, Some(256)), Ok(256));
+        assert_eq!(effective_output_limit(128, Some(256)), Ok(128));
+        assert_eq!(effective_output_limit(1024, Some(8192)), Ok(1024));
+        assert_eq!(
+            effective_output_limit(1024, Some(0)),
+            Err("invalid-output-token-limit")
+        );
+        assert_eq!(
+            effective_output_limit(1024, Some(8193)),
+            Err("invalid-output-token-limit")
+        );
+    }
+
     use crate::model::{Config, Template};
     fn saved(id: u128, model: &str) -> Connection {
         Connection {
@@ -165,6 +327,7 @@ mod tests {
                 max_output_tokens: 512,
                 temperature: 0.7,
                 thinking: false,
+                request_timeout_seconds: 90,
             },
         }
     }
@@ -230,23 +393,38 @@ mod tests {
     }
     #[test]
     fn stop_projects_observed_utf8_prefix_even_after_completion() {
+        let usage = Some(rintawa_inference_contracts::InferenceUsage {
+            input_tokens: 12,
+            output_tokens: 4,
+            cached_input_tokens: None,
+        });
         let complete = ResultValue::Completed {
             text: "a界later".into(),
+            usage,
         };
         assert_eq!(
-            ResultValue::cancelled(complete.text().unwrap(), Some("4"))
+            ResultValue::cancelled(complete.text().unwrap(), Some("4"), complete.usage())
+                .unwrap()
+                .usage(),
+            usage
+        );
+        assert_eq!(
+            ResultValue::cancelled(complete.text().unwrap(), Some("4"), complete.usage())
                 .unwrap()
                 .text(),
             Some("a界")
         );
         assert_eq!(
-            ResultValue::cancelled(complete.text().unwrap(), None)
+            ResultValue::cancelled(complete.text().unwrap(), None, complete.usage())
                 .unwrap()
                 .text(),
             Some("")
         );
         for bad in ["2", "99", "04", "-1"] {
-            assert!(ResultValue::cancelled(complete.text().unwrap(), Some(bad)).is_err());
+            assert!(
+                ResultValue::cancelled(complete.text().unwrap(), Some(bad), complete.usage())
+                    .is_err()
+            );
         }
     }
     #[test]
@@ -264,5 +442,28 @@ mod tests {
             .unwrap_err(),
             "unknown-connection"
         );
+    }
+}
+
+/// A completed SSE stream can still stop before the requested answer completes.
+pub fn validate_finish(reason: &str) -> Result<(), &'static str> {
+    match reason {
+        "stop" => Ok(()),
+        "length" => Err("output-token-limit"),
+        "content_filter" => Err("provider-content-filter"),
+        _ => Err("unsupported-finish-reason"),
+    }
+}
+#[cfg(test)]
+mod finish_tests {
+    use super::*;
+    #[test]
+    fn preserves_token_limit_and_filter_as_distinct_causes() {
+        assert_eq!(validate_finish("length"), Err("output-token-limit"));
+        assert_eq!(
+            validate_finish("content_filter"),
+            Err("provider-content-filter")
+        );
+        assert!(validate_finish("stop").is_ok());
     }
 }

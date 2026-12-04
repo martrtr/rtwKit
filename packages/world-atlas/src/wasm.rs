@@ -1,7 +1,7 @@
 #[path = "../../../crates/domain-operations/src/guest_reply.rs"]
 mod replies;
 use crate::lore;
-use crate::model::{self, AT, AUTHOR, Graph, LOCATION, Mutation, Result, SCENE};
+use crate::model::{self, AUTHOR, Graph, LOCATION, Mutation, Result};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa_domain_operations::{Caller, Operations, Outcome};
 use serde::Deserialize;
@@ -10,8 +10,8 @@ use std::cell::RefCell;
 use uuid::Uuid;
 wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
 use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
+    asset_store, host, registration, runtime_context, runtime_tasks, transport, user_resources,
+    world_data, world_registration, world_system_snapshot,
 };
 #[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
 mod admission;
@@ -19,11 +19,39 @@ mod admission;
 mod callable_context;
 #[path = "execution.rs"]
 mod execution;
+use rintawa_discovery_contracts as discovery;
 const POINT: &str = "rintawa/world-atlas/v1";
 const CONTRACT: &str = "rintawa.world-atlas";
 const MAX: usize = 65536;
 const PAGE: u32 = 8; // Full property rows still fit the 1 MiB host budget; summaries fit 64KiB.
+const LORE_PAGE: u32 = 32;
 struct WorldAtlas;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Resource {
+    id: String,
+    size: String,
+    media_type: String,
+    name: Option<String>,
+}
+impl Resource {
+    fn native(self) -> Result<user_resources::ResourceRef> {
+        let size = self.size.parse::<u64>().map_err(|_| "invalid-resource")?;
+        if size == 0
+            || size > 65536
+            || size.to_string() != self.size
+            || self.media_type != "text/plain"
+        {
+            return Err("invalid-resource");
+        }
+        Ok(user_resources::ResourceRef {
+            id: self.id,
+            size,
+            media_type: self.media_type,
+            name: self.name,
+        })
+    }
+}
 struct Work {
     ticket: u64,
     ids: Vec<String>,
@@ -33,6 +61,7 @@ struct State {
     replies: replies::Replies,
     task: Option<u64>,
     catalog_declaration: Option<u64>,
+    discovery_declaration: Option<u64>,
     declaration: Option<u64>,
     operations: Operations<Work>,
     context: callable_context::Service,
@@ -54,14 +83,7 @@ enum Read {
         #[serde(default)]
         after: Option<Uuid>,
     },
-    ListScenes {
-        #[serde(default)]
-        after: Option<Uuid>,
-    },
     GetLocation {
-        item_id: Uuid,
-    },
-    GetScene {
         item_id: Uuid,
     },
     ListLore {
@@ -71,8 +93,10 @@ enum Read {
     GetLore {
         item_id: Uuid,
     },
+    ValidateNativeLore {
+        record: lore::Record,
+    },
     SelectLore {
-        conversation_id: Uuid,
         text: String,
     },
     Status {
@@ -80,6 +104,9 @@ enum Read {
     },
     Release {
         operation: String,
+    },
+    DiscardResource {
+        resource: Resource,
     },
 }
 fn err(e: world_data::Error) -> &'static str {
@@ -91,6 +118,14 @@ fn err(e: world_data::Error) -> &'static str {
         QueueFull => "queue-full",
         Unavailable => "unavailable",
         MessageTooLarge => "message-too-large",
+    }
+}
+fn resource_error(e: user_resources::Error) -> &'static str {
+    match e {
+        user_resources::Error::Unavailable => "unavailable",
+        user_resources::Error::PermissionDenied => "access-denied",
+        user_resources::Error::MessageTooLarge => "message-too-large",
+        _ => "invalid-resource",
     }
 }
 fn parse(s: String) -> Result<Value> {
@@ -117,19 +152,6 @@ impl Graph for Snapshot {
             .map(prop)
             .transpose()
     }
-    fn outgoing_at(&self, id: Uuid) -> Result<Vec<Value>> {
-        world_system_snapshot::find_relations(
-            &[id.to_string()],
-            world_system_snapshot::Direction::Outgoing,
-            Some(AT),
-            None,
-            2,
-        )
-        .map_err(|_| "snapshot-unavailable")?
-        .into_iter()
-        .map(parse)
-        .collect()
-    }
 }
 impl Graph for Live {
     fn item(&self, id: Uuid) -> Result<Option<Value>> {
@@ -144,26 +166,13 @@ impl Graph for Live {
             .map(prop)
             .transpose()
     }
-    fn outgoing_at(&self, id: Uuid) -> Result<Vec<Value>> {
-        world_data::find_relations(
-            &[id.to_string()],
-            world_system_snapshot::Direction::Outgoing,
-            Some(AT),
-            None,
-            2,
-        )
-        .map_err(err)?
-        .into_iter()
-        .map(parse)
-        .collect()
-    }
 }
 fn lore_ids(mut read: impl FnMut(Option<String>) -> Result<Vec<String>>) -> Result<Vec<Uuid>> {
     let mut ids = Vec::new();
     let mut after = None;
     loop {
         let rows = read(after.map(|id: Uuid| id.to_string()))?;
-        let end = rows.len() < PAGE as usize;
+        let end = rows.len() < LORE_PAGE as usize;
         for row in rows {
             let row = parse(row)?;
             let id: Uuid =
@@ -191,7 +200,7 @@ impl lore::Graph for Live {
     }
     fn ids(&self) -> Result<Vec<Uuid>> {
         lore_ids(|after| {
-            world_data::find_properties(lore::KEY, after.as_deref(), PAGE).map_err(err)
+            world_data::find_properties(lore::KEY, after.as_deref(), LORE_PAGE).map_err(err)
         })
     }
 }
@@ -204,7 +213,7 @@ impl lore::Graph for Snapshot {
     }
     fn ids(&self) -> Result<Vec<Uuid>> {
         lore_ids(|after| {
-            world_system_snapshot::find_properties(lore::KEY, after.as_deref(), PAGE)
+            world_system_snapshot::find_properties(lore::KEY, after.as_deref(), LORE_PAGE)
                 .map_err(|_| "snapshot-unavailable")
         })
     }
@@ -220,7 +229,7 @@ fn list(key: &str, after: Option<Uuid>) -> Result<Value> {
         items.push(if key == lore::KEY {
             lore::dto(&Live, id, true)?
         } else {
-            model::dto(&Live, id, key, true)?
+            model::dto(&Live, id, true)?
         });
         next = json!(id);
     }
@@ -241,6 +250,15 @@ fn response(r: Result<Value>) -> Vec<u8> {
 }
 impl exports::rintawa::engine::guest::Guest for WorldAtlas {
     fn register() {
+        registration::define_contract(
+            discovery::CONTRACT,
+            1,
+            registration::ResolutionPolicy::Multiple,
+        )
+        .expect("discovery contribution contract");
+        registration::provide_contract(discovery::CONTRACT, 1, &[])
+            .expect("Atlas discovery contributor");
+
         admission::register("rintawa.world-atlas");
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("World Atlas contract");
@@ -262,24 +280,15 @@ impl exports::rintawa::engine::guest::Guest for WorldAtlas {
                 model::record_schema(),
             ),
             (
-                SCENE,
-                world_registration::SchemaKind::Property,
-                model::record_schema(),
-            ),
-            (
-                AT,
-                world_registration::SchemaKind::Property,
-                model::at_schema(),
-            ),
-            (
                 AUTHOR,
                 world_registration::SchemaKind::Command,
                 model::author_schema(),
             ),
         ] {
+            let (schema_id, version) = key.rsplit_once('@').expect("versioned schema");
             world_registration::register_world_schema(
-                key.strip_suffix("@1").unwrap(),
-                1,
+                schema_id,
+                version.parse().expect("numeric schema version"),
                 kind,
                 world_registration::SchemaOwnership::Exclusive,
                 &schema.to_string(),
@@ -350,7 +359,7 @@ impl exports::rintawa::engine::task_handler::Guest for WorldAtlas {
             s.context.tick(
                 "rintawa.world-atlas",
                 &["collect", "revalidate"],
-                json!({"maxIndexedLore":lore::MAX_ENTRIES,"maxSelectedLore":8}),
+                json!({"maxIndexedLore":lore::MAX_ENTRIES,"selection":"all matches within declared token/context budgets"}),
                 execution::invoke,
             );
             if s.catalog_declaration.is_none() {
@@ -369,6 +378,15 @@ impl exports::rintawa::engine::task_handler::Guest for WorldAtlas {
                     if !s.replies.send(q.handle, r.as_deref()) {
                         break;
                     }
+                }
+            }
+            if s.discovery_declaration.is_none(){s.discovery_declaration=transport::declare_polled(discovery::POINT).ok();}
+            if let Some(d)=s.discovery_declaration{
+                for _ in 0..2{
+                    if !s.replies.flush(){break}
+                    let Ok(Some(q))=transport::next_query(d)else{break};
+                    let reply=response(s.discover(&ctx,&q.caller,&q.payload));
+                    if !s.replies.send(q.handle,Some(&reply)){break}
                 }
             }
             let declaration = match s.declaration {
@@ -397,6 +415,103 @@ impl exports::rintawa::engine::task_handler::Guest for WorldAtlas {
     }
 }
 impl State {
+    fn begin_owner_mutation(
+        &mut self,
+        who: Caller,
+        schema: &str,
+        payload: String,
+        ids: Vec<String>,
+    ) -> Result<Value> {
+        let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
+        // Reserve quota before submission; a rejected submit never leaves a work slot.
+        self.operations
+            .admit(
+                token.clone(),
+                who.clone(),
+                Work {
+                    ticket: 0,
+                    ids: ids.clone(),
+                },
+            )
+            .map_err(|_| "limit-exceeded")?;
+        match world_data::submit(schema, &payload) {
+            Ok(ticket) => self.operations.work_mut(&token).unwrap().ticket = ticket,
+            Err(e) => {
+                let _ = self.operations.release(&token, &who);
+                let _ = self.operations.finish(
+                    &token,
+                    Outcome::Failed {
+                        reason: err(e).into(),
+                    },
+                );
+                return Err(err(e));
+            }
+        }
+        Ok(json!({"status":"pending","operation":token,"itemIds":ids}))
+    }
+    fn discover(
+        &mut self,
+        ctx: &runtime_context::Context,
+        p: &runtime_context::Principal,
+        bytes: &[u8],
+    ) -> Result<Value> {
+        use discovery::Request::*;
+        let request: discovery::Request = rintawa_execution_contracts::decode(bytes)?;
+        match request{
+            Describe=>Ok(json!(discovery::Descriptor{kind:"rintawa.world-atlas.location".into(),label:"Location".into(),editor_label:"World Atlas".into(),guidance:"A named concrete place that the scene actually entered or occupies. Do not infer a move from a merely mentioned, imagined, past or hypothetical destination.".into(),attach_to_scene:true})),
+            ListKnown{after}=>{
+                let v=list(LOCATION,after)?;
+                let items=v["items"].as_array().ok_or("invalid-response")?.iter().map(|r|json!({"itemId":r["id"],"name":r["name"]})).collect::<Vec<_>>();
+                Ok(json!({"items":items,"next":v["next"]}))
+            }
+            GetDiscovered{item_id}=>{
+                let v=model::dto(&Live,item_id,false)?;Ok(json!({"itemId":item_id,"name":v["name"]}))
+            }
+            BeginEnsureDiscovered{item_id,name,description}=>{
+                if !admission::permits(CONTRACT,p,discovery::CREATE){return Err("access-denied")}
+                if !discovery::valid_proposal(item_id,&name,&description){return Err("invalid-request")}
+                let record=model::Record{revision:"1".into(),name,description,archived:false};
+                let mutation=Mutation::BeginCreateLocation{item_id,record};
+                let who=Caller{instance_id:p.instance_id.clone(),component_id:p.component_id.clone(),activation:p.activation};
+                self.begin_owner_mutation(who,AUTHOR,serde_json::to_string(&mutation).map_err(|_|"invalid-request")?,vec![item_id.to_string()])
+            }
+            Status{..}|Release{..}=>self.dispatch(ctx,p,bytes),
+        }
+    }
+    fn store_asset(&mut self, who: Caller, resource: Resource) -> Result<Value> {
+        if self.operations.len() >= 16 {
+            return Err("limit-exceeded");
+        }
+        let r = resource.native()?;
+        let owned = user_resources::take_resource(&r).map_err(resource_error)?;
+        let result = (|| {
+            let bytes =
+                user_resources::read_resource(&owned, owned.size).map_err(resource_error)?;
+            if bytes.len() as u64 != owned.size || std::str::from_utf8(&bytes).is_err() {
+                return Err("invalid-resource");
+            }
+            asset_store::import_asset(&bytes, "text/plain").map_err(|_| "asset-import-failed")?;
+            Ok(())
+        })();
+        let release = user_resources::release_resource(&owned).map_err(resource_error);
+        result?;
+        release?;
+        let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
+        self.operations
+            .admit(
+                token.clone(),
+                who,
+                Work {
+                    ticket: 0,
+                    ids: vec![],
+                },
+            )
+            .map_err(|_| "limit-exceeded")?;
+        self.operations
+            .finish(&token, Outcome::Committed { item_ids: vec![] })
+            .map_err(|_| "unavailable")?;
+        Ok(json!({"status":"pending","operation":token,"itemIds":[]}))
+    }
     fn poll(&mut self) {
         for token in self.operations.pending_ids() {
             let work = self.operations.work_mut(&token).unwrap();
@@ -432,13 +547,7 @@ impl State {
             return Err("message-too-large");
         }
         let v: Value = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
-        for key in [
-            "itemId",
-            "relationId",
-            "locationId",
-            "after",
-            "conversationId",
-        ] {
+        for key in ["itemId", "after"] {
             if let Some(Value::String(s)) = v.get(key)
                 && !Uuid::parse_str(s).is_ok_and(|id| id.to_string() == *s)
             {
@@ -455,6 +564,14 @@ impl State {
             principal,
             v["method"].as_str().ok_or("invalid-request")?,
         );
+        if v["method"] == "begin-store-asset" {
+            if !writer {
+                return Err("access-denied");
+            }
+            let resource: Resource =
+                serde_json::from_value(v["resource"].clone()).map_err(|_| "invalid-request")?;
+            return self.store_asset(who, resource);
+        }
         if v["method"]
             .as_str()
             .is_some_and(|m| m.starts_with("begin-"))
@@ -464,7 +581,7 @@ impl State {
             }
             let (schema, payload, ids) = if matches!(
                 v["method"].as_str(),
-                Some("begin-create-lore" | "begin-update-lore")
+                Some("begin-ensure-native-lore" | "begin-create-lore" | "begin-update-lore")
             ) {
                 let mutation: lore::Mutation =
                     serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
@@ -486,32 +603,7 @@ impl State {
                         .collect(),
                 )
             };
-            let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
-            // Reserve quota before submission; a rejected submit never leaves a work slot.
-            self.operations
-                .admit(
-                    token.clone(),
-                    who.clone(),
-                    Work {
-                        ticket: 0,
-                        ids: ids.clone(),
-                    },
-                )
-                .map_err(|_| "limit-exceeded")?;
-            match world_data::submit(schema, &payload) {
-                Ok(ticket) => self.operations.work_mut(&token).unwrap().ticket = ticket,
-                Err(e) => {
-                    let _ = self.operations.release(&token, &who);
-                    let _ = self.operations.finish(
-                        &token,
-                        Outcome::Failed {
-                            reason: err(e).into(),
-                        },
-                    );
-                    return Err(err(e));
-                }
-            }
-            return Ok(json!({"status":"pending","operation":token,"itemIds":ids}));
+            return self.begin_owner_mutation(who, schema, payload, ids);
         }
         match serde_json::from_slice::<Read>(bytes).map_err(|_| "invalid-request")? {
             Read::Describe => Ok(
@@ -539,18 +631,22 @@ impl State {
                 }
                 lore::dto(&Live, item_id, false)
             }
-            Read::SelectLore {
-                conversation_id,
-                text,
-            } => {
+            Read::ValidateNativeLore { record } => {
                 if !writer {
                     return Err("access-denied");
                 }
-                lore::select(&Live, conversation_id, &text)
+                if !record.valid() {
+                    return Err("invalid-lore");
+                }
+                Ok(json!({"valid":true}))
             }
-            Read::ListScenes { after } => list(SCENE, after),
-            Read::GetLocation { item_id } => model::dto(&Live, item_id, LOCATION, false),
-            Read::GetScene { item_id } => model::dto(&Live, item_id, SCENE, false),
+            Read::SelectLore { text } => {
+                if !writer {
+                    return Err("access-denied");
+                }
+                lore::select(&Live, &[text]).map(|s| lore::selection_dto(&s))
+            }
+            Read::GetLocation { item_id } => model::dto(&Live, item_id, false),
             Read::Status { operation } => match self
                 .operations
                 .status(&operation, &who)
@@ -563,6 +659,13 @@ impl State {
                 self.operations
                     .release(&operation, &who)
                     .map_err(|_| "invalid-operation")?;
+                Ok(Value::Null)
+            }
+            Read::DiscardResource { resource } => {
+                if !writer {
+                    return Err("access-denied");
+                }
+                user_resources::release_resource(&resource.native()?).map_err(resource_error)?;
                 Ok(Value::Null)
             }
         }

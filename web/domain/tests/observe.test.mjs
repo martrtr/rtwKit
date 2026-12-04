@@ -11,7 +11,7 @@ test('subscribe precedes read; a flood during an in-flight read coalesces withou
  const f=fixture(),values=[];let resolve,reads=0,active=0,maximum=0;
  const watch=observeResource({client:f.client,points:['owner/changed'],resource:id,interval:10000,
   read:async()=>{reads++;maximum=Math.max(maximum,++active);const result=reads===1?await new Promise(r=>resolve=r):2;active--;return result;},apply:v=>values.push(v),failed:error=>{throw error;}});
- try{await until(()=>reads===1);assert.equal(f.calls[0],'transport.subscribe');f.send(Array(1000).fill(hint));await pause(230);resolve(1);await until(()=>values.includes(2));assert.deepEqual(values,[1,2]);assert.equal(maximum,1);assert.equal(reads,2);}finally{watch.close();}await pause(10);assert.equal(f.calls.filter(v=>v==='transport.unsubscribe').length,1);
+ try{await until(()=>reads===1);assert.equal(f.calls[0],'transport.subscribe');const polls=f.calls.filter(v=>v==='transport.poll').length;f.send(Array(1000).fill(hint));await until(()=>f.calls.filter(v=>v==='transport.poll').length>polls);await pause(5);resolve(1);await until(()=>values.includes(2));assert.deepEqual(values,[1,2]);assert.equal(maximum,1);assert.equal(reads,2);}finally{watch.close();}await pause(10);assert.equal(f.calls.filter(v=>v==='transport.unsubscribe').length,1);
 });
 test('lost final hint converges by periodic source reads',async()=>{
  let source=1;const values=[];const watch=observeResource({interval:20,read:async()=>source,apply:v=>values.push(v),failed:assert.fail});

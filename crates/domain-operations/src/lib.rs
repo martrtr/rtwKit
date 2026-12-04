@@ -1,6 +1,8 @@
 //! Bounded, activation-owned operation state for domain backends.
 
+mod read_query;
 mod replies;
+pub use read_query::{ReadFailure, ReadQuery};
 pub use replies::{ReplyDelivery, ReplySlot};
 use std::collections::BTreeMap;
 use std::fmt;

@@ -55,13 +55,13 @@ fn valid_operations(ops: &[String]) -> bool {
     let mut seen = HashSet::new();
     !ops.is_empty() && ops.len() <= 32 && ops.iter().all(|o| crate::identifier(o) && seen.insert(o))
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Contract {
     pub id: String,
     pub version: u32,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Binding {
     pub instance_id: String,
@@ -101,6 +101,8 @@ pub struct CallBinding {
     pub input_schema: String,
     pub output_schema: String,
 }
+pub const MAX_DEADLINE_MILLIS: u32 = 900_000;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Limits {
@@ -124,7 +126,7 @@ impl Default for Limits {
 impl Limits {
     pub fn valid(&self) -> bool {
         self.steps > 0
-            && self.steps <= 64
+            && self.steps <= 128
             && self.batch > 0
             && self.batch <= 8
             && self.retained_bytes > 0
@@ -133,7 +135,7 @@ impl Limits {
             && self.progress_bytes <= 256 * 1024
             && self.progress_bytes <= self.retained_bytes
             && self.deadline_millis > 0
-            && self.deadline_millis <= 120_000
+            && self.deadline_millis <= MAX_DEADLINE_MILLIS
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -249,9 +251,9 @@ pub fn profile_schema() -> serde_json::Value {
             "effect":{"enum":["read","effect"]},"inputSchema":text,"outputSchema":text
         },"required":["key","target","operations","effect","inputSchema","outputSchema"],"additionalProperties":false}},
         "limits":{"type":"object","properties":{
-            "steps":{"type":"integer","minimum":1,"maximum":64},"batch":{"type":"integer","minimum":1,"maximum":8},
+            "steps":{"type":"integer","minimum":1,"maximum":128},"batch":{"type":"integer","minimum":1,"maximum":8},
             "retainedBytes":{"type":"integer","minimum":1,"maximum":1048576},"progressBytes":{"type":"integer","minimum":1,"maximum":262144},
-            "deadlineMillis":{"type":"integer","minimum":1,"maximum":120000}
+            "deadlineMillis":{"type":"integer","minimum":1,"maximum":u32::MAX}
         },"required":["steps","batch","retainedBytes","progressBytes","deadlineMillis"],"additionalProperties":false}
     },"required":["revision","policy","bindings","limits"],"additionalProperties":false})
 }
@@ -282,5 +284,41 @@ mod tests {
         assert!(!acl.permits(&other, "invoke"));
         acl.entries[0].operations.push("*".into());
         assert!(acl.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    #[test]
+    fn persisted_duration_representation_and_runtime_budget_are_bounded() {
+        let mut limits = Limits {
+            deadline_millis: MAX_DEADLINE_MILLIS,
+            ..Limits::default()
+        };
+        assert!(limits.valid());
+        assert_eq!(
+            profile_schema()["properties"]["limits"]["properties"]["deadlineMillis"]["maximum"],
+            u32::MAX
+        );
+        limits.deadline_millis += 1;
+        assert!(!limits.valid());
+        limits.deadline_millis = 0;
+        assert!(!limits.valid());
+        assert_eq!(Limits::default().deadline_millis, 120000);
+    }
+    #[test]
+    fn steps_schema_matches_runtime_bound() {
+        let mut limits = Limits {
+            steps: 128,
+            ..Limits::default()
+        };
+        assert!(limits.valid());
+        limits.steps = 129;
+        assert!(!limits.valid());
+        assert_eq!(
+            profile_schema()["properties"]["limits"]["properties"]["steps"]["maximum"],
+            128
+        );
     }
 }

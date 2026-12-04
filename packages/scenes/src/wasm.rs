@@ -48,6 +48,9 @@ enum Read {
     ListScenes {
         after: Option<Uuid>,
     },
+    GetContextMembers {
+        item_id: Uuid,
+    },
     GetSelection {
         item_id: Uuid,
     },
@@ -164,6 +167,14 @@ impl exports::rintawa::engine::guest::Guest for Scenes {
             &crate::selection::command_schema().to_string(),
         )
         .expect("selection command");
+        world_registration::register_world_schema(
+            "rintawa.scenes.prepare-context",
+            1,
+            world_registration::SchemaKind::Command,
+            world_registration::SchemaOwnership::Exclusive,
+            &crate::context::schema().to_string(),
+        )
+        .expect("context command");
         for (key, schema) in model::property_schemas() {
             world_registration::register_world_schema(
                 key.strip_suffix("@1").unwrap(),
@@ -207,6 +218,12 @@ impl exports::rintawa::engine::world_system::Guest for Scenes {
             }
             if v["schema"] == crate::selection::COMMAND {
                 return crate::selection::changes(
+                    &Snapshot,
+                    &serde_json::from_value(v["payload"].clone()).map_err(|_| "invalid-command")?,
+                );
+            }
+            if v["schema"] == crate::context::COMMAND {
+                return crate::context::changes(
                     &Snapshot,
                     &serde_json::from_value(v["payload"].clone()).map_err(|_| "invalid-command")?,
                 );
@@ -298,6 +315,7 @@ impl State {
         };
         let v: Value = rintawa_execution_contracts::decode(bytes)?;
         let method = v["method"].as_str().ok_or("invalid-request")?;
+        let setup = matches!(method, "begin-ensure-context" | "begin-replace-members");
         let writer = admission::permits("rintawa.scenes", p, method);
         if v["method"]
             .as_str()
@@ -316,6 +334,13 @@ impl State {
                 }
                 crate::selection::validate_ids(&set.scene_ids)?;
                 (set.item_id, crate::selection::COMMAND, payload)
+            } else if setup {
+                let edit: crate::context::Edit = strict(bytes)?;
+                (
+                    edit.item(),
+                    crate::context::COMMAND,
+                    serde_json::to_value(edit).map_err(|_| "invalid-request")?,
+                )
             } else {
                 let m: Mutation = strict(bytes)?;
                 (
@@ -361,6 +386,7 @@ impl State {
                     .map_err(|_| "invalid-operation")?;
                 Ok(Value::Null)
             }
+            Read::GetContextMembers { item_id } => effective_members(item_id),
             Read::Describe {} => Ok(
                 json!({"contract":"rintawa.scenes@2","operations":(["allocate","begin-create-scene","begin-update-scene","begin-add-member","begin-remove-member","begin-set-selection"].into_iter().filter(|op|admission::permits("rintawa.scenes",p,op)).collect::<Vec<_>>())}),
             ),
@@ -467,3 +493,81 @@ fn relations(id: Uuid, incoming: bool, after: Option<Uuid>) -> Result<(Vec<Value
     Ok((items, next))
 }
 export!(Scenes);
+
+fn effective_members(item: Uuid) -> Result<Value> {
+    use sha2::{Digest, Sha256};
+    let selection = crate::selection::read(&Live, item)?;
+    let scenes = if let Some(b) = &selection {
+        b.scene_ids.clone()
+    } else if Live.property(item, CONTEXT)?.is_some() {
+        vec![item]
+    } else {
+        return Err("missing-scene");
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    let mut captures = vec![];
+    for id in scenes {
+        let scene = model::scene(&Live, id)?;
+        ids.extend(context_members(id, false)?);
+        if ids.len() > 512 {
+            return Err("context-too-large");
+        }
+        captures.push((id, scene.revision));
+    }
+    for (id, revision) in &captures {
+        if model::scene(&Live, *id)?.revision != *revision {
+            return Err("stale-context");
+        }
+    }
+    if crate::selection::read(&Live, item)? != selection {
+        return Err("stale-context");
+    }
+    let bytes = serde_json::to_vec(&json!({"selection":selection,"scenes":captures}))
+        .map_err(|_| "invalid-stored-data")?;
+    let revision = format!("sha256:{:x}", Sha256::digest(bytes));
+    Ok(json!({"revision":revision,"items":ids}))
+}
+
+fn context_members(id: Uuid, snapshot: bool) -> Result<Vec<Uuid>> {
+    let mut after = None;
+    let mut items = vec![];
+    loop {
+        let rows = if snapshot {
+            world_system_snapshot::find_relations(
+                &[id.to_string()],
+                world_system_snapshot::Direction::Outgoing,
+                Some(MEMBER),
+                after.as_deref(),
+                256,
+            )
+            .map_err(|_| "snapshot-unavailable")?
+        } else {
+            world_data::find_relations(
+                &[id.to_string()],
+                world_system_snapshot::Direction::Outgoing,
+                Some(MEMBER),
+                after.as_deref(),
+                256,
+            )
+            .map_err(err)?
+        };
+        for raw in &rows {
+            let v = parse(raw.clone())?;
+            after = Some(v["id"].as_str().ok_or("invalid-stored-data")?.to_owned());
+            items.push(
+                serde_json::from_value(v["object"].clone()).map_err(|_| "invalid-stored-data")?,
+            );
+        }
+        if items.len() > 512 {
+            return Err("context-too-large");
+        }
+        if rows.len() < 256 {
+            return Ok(items);
+        }
+    }
+}
+impl crate::context::ContextGraph for Snapshot {
+    fn members(&self, id: Uuid) -> Result<Vec<Uuid>> {
+        context_members(id, true)
+    }
+}

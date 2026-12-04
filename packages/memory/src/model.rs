@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-pub const SUBSCRIPTION: &str = "rintawa.memory.subscription@1";
-pub const RECORD: &str = "rintawa.memory.record@1";
+pub const SUBSCRIPTION: &str = "rintawa.memory.subscription@2";
+pub const RECORD: &str = "rintawa.memory.record@2";
 pub const NARRATION_COMMAND: &str = "rintawa.memory.narration-author@1";
 pub fn narration_command_schema() -> Value {
     obj(
@@ -24,8 +24,8 @@ pub fn narration_enabled(g: &impl Graph, id: Uuid) -> Result<bool> {
     }
     v["enabled"].as_bool().ok_or("invalid-stored-data")
 }
-pub const COMMAND: &str = "rintawa.memory.author@1";
-pub const FORMAT: &str = "rintawa.chat.source@1";
+pub const COMMAND: &str = "rintawa.memory.author@2";
+pub const FORMAT: &str = "rintawa.chat.source@3";
 pub const MAX_REPLY: usize = 64 * 1024;
 pub const MAX_TRANSACTION: usize = 1024 * 1024;
 pub const MAX_ROWS: usize = 32;
@@ -61,12 +61,51 @@ pub enum Role {
     Assistant,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AttributionKind {
+    Player,
+    Actor,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Attribution {
+    pub subject: Uuid,
+    pub label: String,
+    pub kind: AttributionKind,
+}
+impl Attribution {
+    fn valid(&self, role: &Role) -> bool {
+        !self.label.trim().is_empty()
+            && self.label.len() <= 512
+            && matches!(
+                (&self.kind, role),
+                (AttributionKind::Player, Role::User) | (AttributionKind::Actor, Role::Assistant)
+            )
+    }
+}
+fn deserialize_attribution<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Attribution>, D::Error> {
+    Option::deserialize(deserializer)
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Evidence {
     pub entry_id: Uuid,
     pub message_id: Uuid,
     pub message_revision: String,
     pub role: Role,
+    #[serde(deserialize_with = "deserialize_attribution")]
+    pub attribution: Option<Attribution>,
+}
+impl Evidence {
+    pub fn valid(&self) -> bool {
+        source_revision(&self.message_revision).is_some()
+            && self
+                .attribution
+                .as_ref()
+                .is_none_or(|a| a.valid(&self.role))
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -126,9 +165,7 @@ impl Record {
             && self.body.len() <= 16 * 1024
             && match (&self.kind, &self.evidence) {
                 (Kind::Authored, None) => true,
-                (Kind::TranscriptObservation, Some(e)) => {
-                    source_revision(&e.message_revision).is_some()
-                }
+                (Kind::TranscriptObservation, Some(e)) => e.valid(),
                 _ => false,
             }
             && serde_json::to_vec(self).is_ok_and(|b| b.len() <= 60 * 1024)
@@ -165,6 +202,8 @@ pub struct Entry {
     pub entry_id: Uuid,
     pub message_id: Uuid,
     pub message: Message,
+    #[serde(deserialize_with = "deserialize_attribution")]
+    pub attribution: Option<Attribution>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -206,6 +245,9 @@ impl Window {
                 || source_revision(&e.message.revision).is_none()
                 || e.message.text.trim().is_empty()
                 || e.message.text.len() > 16 * 1024
+                || e.attribution
+                    .as_ref()
+                    .is_some_and(|a| !a.valid(&e.message.role))
             {
                 return Err("invalid-source-response");
             }
@@ -225,6 +267,25 @@ pub trait Graph {
     fn item(&self, id: Uuid) -> Result<Option<Value>>;
     fn property(&self, id: Uuid, key: &str) -> Result<Option<Value>>;
     fn page(&self, key: &str, after: Option<Uuid>) -> Result<Vec<Uuid>>;
+    /// Owner-local property page for ranking candidates. The boolean indicates
+    /// exhaustion, not merely that this particular page was short.
+    fn page_values(
+        &self,
+        key: &str,
+        after: Option<Uuid>,
+        limit: u32,
+    ) -> Result<(Vec<(Uuid, Value)>, bool)> {
+        let ids = self.page(key, after)?;
+        let count = ids.len();
+        let limit = limit as usize;
+        let complete = count < PAGE as usize && count <= limit;
+        let rows = ids
+            .into_iter()
+            .take(limit)
+            .map(|id| Ok((id, self.property(id, key)?.ok_or("invalid-stored-data")?)))
+            .collect::<Result<_>>()?;
+        Ok((rows, complete))
+    }
 }
 fn own<T: for<'de> Deserialize<'de> + Serialize>(
     g: &impl Graph,
@@ -316,8 +377,10 @@ fn fresh(g: &impl Graph, id: Uuid) -> Result<()> {
         Ok(())
     }
 }
-fn set(id: Uuid, key: &str, data: impl Serialize) -> Value {
-    json!({"operation":"set-property","item":id,"key":{"id":key.strip_suffix("@1").unwrap(),"version":1},"data":data})
+pub(crate) fn set(id: Uuid, key: &str, data: impl Serialize) -> Value {
+    let (key, version) = key.rsplit_once('@').expect("versioned property key");
+    let version = version.parse::<u32>().expect("numeric property version");
+    json!({"operation":"set-property","item":id,"key":{"id":key,"version":version},"data":data})
 }
 fn create(id: Uuid) -> Value {
     json!({"operation":"create-object","id":id})
@@ -331,6 +394,13 @@ fn write_record(out: &mut Vec<Value>, g: &impl Graph, id: Uuid, r: Record) -> Re
     Ok(())
 }
 pub fn changes(g: &impl Graph, m: Mutation) -> Result<Value> {
+    if let Mutation::Process {
+        subscription_id, ..
+    } = &m
+        && crate::cognition::enabled(g, *subscription_id)?
+    {
+        return Err("cognition-required");
+    }
     if let Mutation::Process {
         subscription_id, ..
     } = &m
@@ -441,6 +511,7 @@ pub(crate) fn process_changes(g: &impl Graph, m: Mutation) -> Result<Value> {
                             message_id: e.message_id,
                             message_revision: e.message.revision,
                             role: e.message.role,
+                            attribution: e.attribution,
                         }),
                     },
                 )?;
@@ -508,6 +579,9 @@ fn body_schema() -> Value {
 fn role_schema() -> Value {
     json!({"enum":["user","assistant"]})
 }
+fn attribution_schema() -> Value {
+    json!({"oneOf":[obj(json!({"subject":id_schema(),"label":{"type":"string","minLength":1,"maxLength":512},"kind":{"enum":["player","actor"]}})),{"type":"null"}]})
+}
 fn status_schema() -> Value {
     json!({"enum":["active","suppressed"]})
 }
@@ -519,7 +593,7 @@ pub fn subscription_schema() -> Value {
 }
 pub fn record_schema() -> Value {
     let evidence = obj(
-        json!({"entryId":id_schema(),"messageId":id_schema(),"messageRevision":source_revision_schema(),"role":role_schema()}),
+        json!({"entryId":id_schema(),"messageId":id_schema(),"messageRevision":source_revision_schema(),"role":role_schema(),"attribution":attribution_schema()}),
     );
     let make = |kind: &str, ev: Value| {
         obj(json!({"revision":rev_schema(),"subscriptionId":id_schema(),
@@ -532,7 +606,7 @@ pub(crate) fn process_schema() -> Value {
         json!({"format":{"const":FORMAT},"conversationId":id_schema(),"headEntryId":optional_id()}),
     );
     let entry = obj(
-        json!({"entryId":id_schema(),"messageId":id_schema(),"message":obj(json!({"revision":source_revision_schema(),"role":role_schema(),"text":body_schema()}))}),
+        json!({"entryId":id_schema(),"messageId":id_schema(),"message":obj(json!({"revision":source_revision_schema(),"role":role_schema(),"text":body_schema()})),"attribution":attribution_schema()}),
     );
     let window = obj(
         json!({"format":{"const":FORMAT},"conversationId":id_schema(),"headEntryId":optional_id(),"items":{"type":"array","maxItems":MAX_ROWS,"items":entry},"nextEntryId":optional_id(),"complete":{"type":"boolean"}}),
@@ -609,6 +683,11 @@ mod tests {
                     role: Role::User,
                     text: "hello".into(),
                 },
+                attribution: Some(Attribution {
+                    subject: id(40),
+                    label: "Player Snapshot".into(),
+                    kind: AttributionKind::Player,
+                }),
             }],
             next_entry_id: Some(id(10)),
             complete: true,
@@ -632,6 +711,12 @@ mod tests {
         let rows = tx["changes"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1]["data"]["evidence"]["messageRevision"], "0");
+        assert_eq!(
+            rows[1]["data"]["evidence"]["attribution"],
+            json!({"subject":id(40),"label":"Player Snapshot","kind":"player"})
+        );
+        assert_eq!(rows[1]["key"]["version"], 2);
+        assert_eq!(rows[2]["key"]["version"], 2);
         assert_eq!(rows[2]["data"]["lastEntryId"], json!(id(10)));
         assert_eq!(rows[2]["data"]["revision"], "2");
     }
@@ -695,6 +780,44 @@ mod tests {
         );
     }
     #[test]
+    fn source_attribution_is_mandatory_nullable_and_part_of_exact_identity() {
+        let (c, mut w) = window();
+        assert!(w.validate(&c, &sub()).is_ok());
+        let captured = w.clone();
+        w.items[0].attribution.as_mut().unwrap().subject = id(41);
+        assert!(w.validate(&c, &sub()).is_ok());
+        assert_ne!(w, captured);
+        w.items[0].attribution.as_mut().unwrap().kind = AttributionKind::Actor;
+        assert_eq!(w.validate(&c, &sub()), Err("invalid-source-response"));
+        w.items[0].attribution.as_mut().unwrap().kind = AttributionKind::Player;
+        w.items[0].attribution.as_mut().unwrap().label = "я".repeat(257);
+        assert_eq!(w.validate(&c, &sub()), Err("invalid-source-response"));
+        w.items[0].attribution = None;
+        let mut wire = json!(w);
+        assert!(
+            decode::<Window>(wire.clone(), "invalid")
+                .unwrap()
+                .validate(&c, &sub())
+                .is_ok()
+        );
+        wire["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("attribution");
+        assert!(serde_json::from_value::<Window>(wire.clone()).is_err());
+        assert!(decode::<Window>(wire, "invalid").is_err());
+        let mut evidence = json!(Evidence {
+            entry_id: id(10),
+            message_id: id(20),
+            message_revision: "0".into(),
+            role: Role::User,
+            attribution: None
+        });
+        assert!(serde_json::from_value::<Evidence>(evidence.clone()).is_ok());
+        evidence.as_object_mut().unwrap().remove("attribution");
+        assert!(serde_json::from_value::<Evidence>(evidence).is_err());
+    }
+    #[test]
     fn duplicate_binding_and_exhausted_revision_rejected() {
         assert_eq!(
             changes(
@@ -723,6 +846,11 @@ mod tests {
             message_id: id(20),
             message_revision: "0".into(),
             role: Role::User,
+            attribution: Some(Attribution {
+                subject: id(40),
+                label: "Player Snapshot".into(),
+                kind: AttributionKind::Player,
+            }),
         };
         let r = Record {
             revision: "1".into(),
@@ -802,6 +930,7 @@ mod tests {
                 message_id: id(20),
                 message_revision: "0".into(),
                 role: Role::User,
+                attribution: None,
             }),
         };
         assert!(!r.eligible_for_narration(id(1), &s));

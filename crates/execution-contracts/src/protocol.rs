@@ -12,10 +12,14 @@ use uuid::Uuid;
 pub enum ExecutionRequest {
     Describe,
     Begin {
+        operation: String,
         #[serde(deserialize_with = "crate::codec::canonical_uuid")]
         profile_id: Uuid,
         input_schema: String,
         input: Value,
+    },
+    Recover {
+        operation: String,
     },
     Status {
         operation: String,
@@ -47,6 +51,7 @@ pub struct PolicyRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Budget {
     pub steps_left: u32,
+    pub batch_limit: u32,
     pub retained_bytes_left: u32,
     pub millis_left: u32,
 }
@@ -295,6 +300,21 @@ impl Descriptor {
 mod tests {
     use super::*;
     #[test]
+    fn execution_begin_requires_exact_operation_and_recover_has_no_mutation_input() {
+        assert!(crate::decode::<ExecutionRequest>(br#"{"method":"begin","profileId":"00000000-0000-0000-0000-000000000001","inputSchema":"example@1","input":null}"#).is_err());
+        let request = crate::decode::<ExecutionRequest>(br#"{"method":"begin","operation":"x","profileId":"00000000-0000-0000-0000-000000000001","inputSchema":"example@1","input":null}"#).unwrap();
+        assert!(matches!(request, ExecutionRequest::Begin { operation, .. } if operation=="x"));
+        assert!(
+            matches!(crate::decode::<ExecutionRequest>(br#"{"method":"recover","operation":"x"}"#).unwrap(), ExecutionRequest::Recover { operation } if operation=="x")
+        );
+        assert!(
+            crate::decode::<ExecutionRequest>(
+                br#"{"method":"recover","operation":"x","input":null}"#
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn missing_cursor_and_nullable_fields_are_not_silently_defaulted() {
         assert!(
             crate::decode::<ExecutionRequest>(br#"{"method":"status","operation":"x"}"#).is_err()
@@ -354,6 +374,27 @@ mod cancellation_cursor_tests {
                 br#"{"method":"cancel","operation":"owned","after":"7"}"#
             )
             .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    #[test]
+    fn policy_budget_requires_the_explicit_batch_limit() {
+        assert!(
+            crate::decode::<super::Budget>(
+                br#"{"stepsLeft":64,"retainedBytesLeft":1048576,"millisLeft":1000}"#
+            )
+            .is_err()
+        );
+        assert_eq!(
+            crate::decode::<super::Budget>(
+                br#"{"stepsLeft":64,"batchLimit":1,"retainedBytesLeft":1048576,"millisLeft":1000}"#
+            )
+            .unwrap()
+            .batch_limit,
+            1
         );
     }
 }

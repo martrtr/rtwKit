@@ -12,6 +12,11 @@ pub struct Config {
     pub temperature: f32,
     #[serde(default)]
     pub thinking: bool,
+    #[serde(default = "default_request_timeout_seconds")]
+    pub request_timeout_seconds: u32,
+}
+fn default_request_timeout_seconds() -> u32 {
+    90
 }
 impl Config {
     pub fn connection(&self) -> OpenAiConnection {
@@ -36,6 +41,8 @@ impl Config {
             || url.host_str().is_none()
             || !matches!(url.scheme(), "https" | "http")
             || self.base_url.chars().any(|c| c.is_control() || c == '\\')
+            || !(1..=rintawa_execution_contracts::inference::MAX_REQUEST_TIMEOUT_MILLIS / 1000)
+                .contains(&self.request_timeout_seconds)
             || !(1..=4096).contains(&self.max_output_tokens)
             || !self.temperature.is_finite()
             || !(0.0..=2.0).contains(&self.temperature)
@@ -165,6 +172,20 @@ mod tests {
             max_output_tokens: 512,
             temperature: 0.7,
             thinking: false,
+            request_timeout_seconds: 90,
+        }
+    }
+    #[test]
+    fn request_duration_is_configurable_within_the_host_ceiling() {
+        let mut c = config();
+        assert_eq!(c.request_timeout_seconds, 90);
+        for seconds in [1, 90, 300] {
+            c.request_timeout_seconds = seconds;
+            assert!(c.validate().is_ok());
+        }
+        for seconds in [0, 301] {
+            c.request_timeout_seconds = seconds;
+            assert!(c.validate().is_err());
         }
     }
     #[test]
@@ -237,6 +258,7 @@ mod catalog_tests {
                 max_output_tokens: 1024,
                 temperature: 0.7,
                 thinking: false,
+                request_timeout_seconds: 90,
             },
         }
     }
@@ -309,6 +331,7 @@ mod canonical_request_tests {
             max_output_tokens: 1024,
             temperature: 0.7,
             thinking: false,
+            request_timeout_seconds: 90,
         };
         c.validate().unwrap();
         assert_eq!(
@@ -346,6 +369,7 @@ mod catalog_wire_budget_tests {
                         max_output_tokens: 1024,
                         temperature: 0.7,
                         thinking: false,
+                        request_timeout_seconds: 90,
                     },
                 })
                 .collect(),
@@ -373,6 +397,7 @@ mod thinking_tests {
             }],
             max_output_tokens: Some(1024),
             temperature: Some(0.7),
+            response_schema: None,
         };
         let read = |c: &Connection| {
             serde_json::from_slice::<serde_json::Value>(&c.generation_body(&request).unwrap())

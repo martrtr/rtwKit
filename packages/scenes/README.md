@@ -45,7 +45,9 @@ There is no total member-count cap. Discovery pages are not a global graph snaps
 external item deletion can remove an incident membership. Actions must validate
 their own current constraints when executed.
 
-Only own UI and the exact selected Narrator backend can currently mutate/allocate;
+The explicit owner ACL controls ordinary mutation/allocation. The exact selected
+Chat backend additionally has narrow context preparation and membership replacement
+operations for conversation lifecycle;
 other active same-World components may read this shared metadata. Catalogs gain
 no write rights through discovery. Additional autonomous controllers require a
 concrete admission decision; per-player privacy/control is not implied.
@@ -99,3 +101,22 @@ selected unavailable scenes fail; an empty selection leaves the cast unrestricte
 Third-party replacements are explicitly rebound by contract/instance/component and
 must adopt or retain any desired saved state. Membership does not prove perception,
 actor-private knowledge or available actions; relevant mechanics own those guarantees.
+
+## Prepared contexts
+
+Chat uses the existing ordinary object as both conversation and scene context.
+An explicitly admitted workflow may call:
+
+- `begin-ensure-context {itemId,title,description,members,copyFrom}`: create an ordinary object if absent and attach a scene, copy the source object's own scene (or its selected contexts),
+  preserve descriptions and all member types, and select the new scene on itself.
+  Exact repeats succeed; conflicting existing scene data is never overwritten.
+- `begin-replace-members {itemId,expectedRevision,remove,add}`: atomically change
+  the requested membership subset and advance scene revision. Unmentioned members,
+  including non-character items, are preserved.
+- `get-context-members {itemId}`: read `{revision,items:[item UUID]}` from the context’s selected scenes, with a revision fingerprint covering selection and all scene revisions.
+
+The prepared-context wire/transaction limit is 512 member references and 1 MiB;
+exceeding it fails with `context-too-large`. Ordinary scene authoring and paged
+membership retain their existing limits. These operations do not bypass property
+ownership or give the workflow direct access to scene storage. Owner writes are separately
+committed; they do not promise a cross-owner transaction with Chat or Character.

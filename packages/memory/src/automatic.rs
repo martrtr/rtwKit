@@ -34,10 +34,7 @@ pub fn pending(flag: &Flag, head: Option<Uuid>) -> bool {
 }
 /// Validate the source owner's recent page against the separately captured head.
 pub fn assistant_head(recent: &Value, head: Uuid) -> Result<bool> {
-    if recent["conversation"]["lastEntryId"] != json!(head)
-        || !recent["conversation"]["participants"].is_null()
-        || recent["head"] != json!(head)
-    {
+    if recent["conversation"]["lastEntryId"] != json!(head) || recent["head"] != json!(head) {
         return Err("source-changed");
     }
     let row = recent["items"]
@@ -64,7 +61,7 @@ pub fn configure(g: &impl Graph, c: Configure) -> Result<Value> {
     let mut sub = model::subscription(g, c.subscription_id)?;
     sub.revision = model::next(&sub.revision, &c.expected_revision)?;
     Ok(
-        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":1},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic","version":1},"data":{"enabled":c.enabled,"afterEntryId":c.after_entry_id}}]}),
+        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":2},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic","version":1},"data":{"enabled":c.enabled,"afterEntryId":c.after_entry_id}}]}),
     )
 }
 
@@ -116,12 +113,61 @@ pub fn configure_policy(g: &impl Graph, c: ConfigurePolicy) -> Result<Value> {
     let mut sub = model::subscription(g, c.subscription_id)?;
     sub.revision = model::next(&sub.revision, &c.expected_revision)?;
     Ok(
-        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":1},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic-policy","version":1},"data":{"targetMessages":c.target_messages}}]}),
+        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":2},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic-policy","version":1},"data":{"targetMessages":c.target_messages}}]}),
     )
 }
 /// A capacity-bounded window is allowed through to avoid starving large messages.
 pub fn ready(available: usize, complete: bool, target: u32) -> bool {
     available >= target as usize || !complete
+}
+
+/// Pause the scan cursor while an automatic operation owns the single slot.
+/// Manual processing is not subject to that slot.
+pub fn scan_due(now: u64, scan_at: &mut u64, automatic_pending: bool) -> bool {
+    if automatic_pending || now < *scan_at {
+        return false;
+    }
+    *scan_at = now.saturating_add(1000);
+    true
+}
+
+/// Prepare a durable claim only for an eligible, already validated window.
+pub fn claim(
+    subscription_id: Uuid,
+    sub: &model::Subscription,
+    head: Uuid,
+    window: &model::Window,
+    target: u32,
+) -> Option<Configure> {
+    (!window.items.is_empty() && ready(window.items.len(), window.complete, target)).then(|| {
+        Configure {
+            subscription_id,
+            expected_revision: sub.revision.clone(),
+            enabled: true,
+            after_entry_id: Some(head),
+        }
+    })
+}
+
+/// Non-authoritative short-window observation. Expire even at an unchanged head,
+/// since a message edit can change the byte-limited window without moving the head.
+#[derive(Clone)]
+pub struct Observation {
+    head: Uuid,
+    revision: String,
+    expires: u64,
+}
+impl Observation {
+    pub fn new(head: Uuid, revision: String, now: u64) -> Self {
+        Self {
+            head,
+            revision,
+            expires: now.saturating_add(30_000),
+        }
+    }
+    pub fn matches(&self, head: Uuid, revision: &str, now: u64) -> bool {
+        self.head == head && self.revision == revision && now < self.expires
+    }
 }
 
 #[cfg(test)]
@@ -163,7 +209,14 @@ mod tests {
         assert_eq!(tx["changes"][0]["data"]["lastEntryId"], Value::Null);
         for c in tx["changes"].as_array().unwrap() {
             g.0.insert(
-                (id, format!("{}@1", c["key"]["id"].as_str().unwrap())),
+                (
+                    id,
+                    format!(
+                        "{}@{}",
+                        c["key"]["id"].as_str().unwrap(),
+                        c["key"]["version"]
+                    ),
+                ),
                 c["data"].clone(),
             );
         }
@@ -236,7 +289,14 @@ mod tests {
         assert_eq!(tx["changes"].as_array().unwrap().len(), 2);
         for c in tx["changes"].as_array().unwrap() {
             g.0.insert(
-                (id, format!("{}@1", c["key"]["id"].as_str().unwrap())),
+                (
+                    id,
+                    format!(
+                        "{}@{}",
+                        c["key"]["id"].as_str().unwrap(),
+                        c["key"]["version"]
+                    ),
+                ),
                 c["data"].clone(),
             );
         }
@@ -262,6 +322,75 @@ mod tests {
         assert!(ready(3, false, 8));
         assert!(ready(8, false, 8));
     }
+    #[test]
+    fn short_window_has_no_claim_and_eligible_window_guards_revision() {
+        let id = Uuid::from_u128(1);
+        let sub = model::Subscription::new(Uuid::from_u128(2), Uuid::from_u128(3));
+        let head = Uuid::from_u128(3);
+        let mut w = model::Window {
+            format: model::FORMAT.into(),
+            conversation_id: sub.conversation_id,
+            head_entry_id: Some(head),
+            items: (1..=3)
+                .map(|n| model::Entry {
+                    entry_id: Uuid::from_u128(n),
+                    message_id: Uuid::from_u128(n + 100),
+                    message: model::Message {
+                        revision: "1".into(),
+                        role: model::Role::Assistant,
+                        text: "reply".into(),
+                    },
+                    attribution: None,
+                })
+                .collect(),
+            next_entry_id: Some(Uuid::from_u128(3)),
+            complete: true,
+        };
+        let cap = model::SourceState {
+            format: model::FORMAT.into(),
+            conversation_id: sub.conversation_id,
+            head_entry_id: Some(head),
+        };
+        w.validate(&cap, &sub).unwrap();
+        assert!(claim(id, &sub, head, &w, 4).is_none());
+        assert!(claim(id, &sub, head, &w, 3).is_some());
+        let head = Uuid::from_u128(20);
+        w.complete = false;
+        w.head_entry_id = Some(head);
+        let cap = model::SourceState {
+            head_entry_id: Some(head),
+            ..cap
+        };
+        w.validate(&cap, &sub).unwrap();
+        let c = claim(id, &sub, head, &w, 8).unwrap();
+        assert_eq!(c.subscription_id, id);
+        assert_eq!(c.expected_revision, sub.revision);
+        assert_eq!(c.after_entry_id, Some(head));
+        assert!(c.enabled);
+    }
+
+    #[test]
+    fn scan_waits_for_single_automatic_slot_without_consuming_cursor_time() {
+        let mut at = 0;
+        assert!(scan_due(0, &mut at, false));
+        assert!(!scan_due(999, &mut at, false));
+        assert!(!scan_due(2000, &mut at, true));
+        assert!(!scan_due(3000, &mut at, true));
+        assert_eq!(at, 1000);
+        assert!(scan_due(3000, &mut at, false));
+        assert_eq!(at, 4000);
+    }
+
+    #[test]
+    fn observation_is_invalidated_by_head_revision_or_expiration() {
+        let head = Uuid::from_u128(20);
+        let observation = Observation::new(head, "1".into(), 100);
+        assert!(observation.matches(head, "1", 101));
+        assert!(!observation.matches(Uuid::from_u128(21), "1", 101));
+        assert!(!observation.matches(head, "2", 101));
+        assert!(!observation.matches(head, "1", 30_100));
+    }
+
     #[test]
     fn malformed_policy_does_not_fall_back_to_default() {
         let id = Uuid::from_u128(1);
@@ -326,13 +455,10 @@ mod cursor_tests {
     #[test]
     fn user_messages_group_sources_and_racing_pages_do_not_trigger() {
         let head = Uuid::from_u128(2);
-        let mut recent = json!({"conversation":{"lastEntryId":head,"participants":null},"head":head,"items":[{"entryId":head,"message":{"role":"user"}}]});
+        let mut recent = json!({"conversation":{"lastEntryId":head},"head":head,"items":[{"entryId":head,"message":{"role":"user"}}]});
         assert_eq!(assistant_head(&recent, head), Ok(false));
         recent["items"][0]["message"]["role"] = json!("assistant");
         assert_eq!(assistant_head(&recent, head), Ok(true));
-        recent["conversation"]["participants"] = json!({"characterIds":[]});
-        assert_eq!(assistant_head(&recent, head), Err("source-changed"));
-        recent["conversation"]["participants"] = Value::Null;
         recent["head"] = json!(Uuid::from_u128(3));
         assert_eq!(assistant_head(&recent, head), Err("source-changed"));
     }

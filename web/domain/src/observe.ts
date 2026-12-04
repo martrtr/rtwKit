@@ -59,7 +59,7 @@ export function observeResource<T>({ client, points = [], resource, read, apply,
       }
     } finally {
       polling = false;
-      if (!closed && visible() && subscriptions.size) receive = setTimeout(() => void poll(), 200);
+      if (!closed && visible() && subscriptions.size) receive = setTimeout(() => void poll(), 500);
     }
   };
   const visibility = () => {

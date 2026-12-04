@@ -8,7 +8,7 @@ kind = "ui"
 target = "rintawa.runtime.web-bundle@2"
 entry = "web-bundle.toml"
 [components.permissions]
-runtime = ["background-task", "world-session-read", "world-session-write", "runtime-policy-write", "secret-manage"]
+runtime = ["background-task", "world-session-read", "world-session-write", "runtime-policy-write", "secret-manage", "asset-read", "asset-import"]
 
 [[components]]
 id = "home"
@@ -16,4 +16,4 @@ kind = "ui"
 target = "rintawa.runtime.web-bundle@2"
 entry = "home-bundle.toml"
 [components.permissions]
-runtime = ["background-task", "world-session-read"]
+runtime = ["background-task", "world-session-read", "asset-read"]

@@ -1,0 +1,7 @@
+# Tavern world source
+
+This extension accepts Character Card V2 (`2.0`) and V3 (`3.x`) JSON or PNG during initial World setup. It owns no World properties and does not create Characters, Scenes or Chat items. The source is converted once into native draft fields; the original bytes remain an immutable CAS asset for provenance. A ready World does not depend on this extension to run.
+
+The backend provides `rintawa.world-setup.source@1` with **multiple** provider resolution at `rintawa/world-setup/sources/v1`. `describe` advertises media types and limits. `begin-decode` takes a fresh exact user-resource reference `{id,size,mediaType,name}`, returning an operation token. `status` returns `pending`, `committed` with one `application/json` draft AssetRef, or `failed`; `release` retires the token. The backend takes the resource at admission and never forwards the private replacement. A coordinator must read the draft asset, show the preview and unsupported-semantics report, and finalize only through native owner commands.
+
+The draft has `narrator`, `scenario`, `openings`, `lore`, `source` and `report` fields. Prose fields are `text/plain` AssetRefs or null. `source.original` is the untouched JSON/PNG; `narrator.portrait` is a metadata-free validated PNG when present. Supported `{{char}}`, `{{user}}`, and `{{original}}` substitutions become native tokens in one pass. Unknown macros and unsupported V3 behavior are listed in `report.unsupported`, with `requiresReview` set. The adapter does not fetch remote assets or execute source content.

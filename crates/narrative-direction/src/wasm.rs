@@ -59,7 +59,7 @@ fn pending(token: &str) -> Value {
     json!({"status":"pending","operation":token,"outputSchema":DIRECTION,"value":null,"error":null,"receipt":null,"progress":[],"next":null})
 }
 fn descriptor() -> Value {
-    json!({"contract":"rintawa.execution-call@1","operations":[{"operation":"choose","inputSchema":DIRECTION_INPUT,"outputSchema":DIRECTION,"effect":"effect","examples":[],"preconditions":["explicit owner ACL; public inputs only; own inference admission for group analysis"],"limits":{"sharedOperations":16,"subjects":64,"responseBytes":2048}}]})
+    json!({"contract":"rintawa.execution-call@1","operations":[{"operation":"choose","inputSchema":DIRECTION_INPUT,"outputSchema":DIRECTION,"effect":"effect","examples":[],"preconditions":["explicit owner ACL; public inputs only; own inference admission for group analysis"],"limits":{"sharedOperations":16,"subjects":512,"responseBytes":2048}}]})
 }
 impl State {
     fn dispatch(
@@ -116,14 +116,15 @@ impl State {
                         return Ok(serde_json::to_value(x::ProviderReply::completed(
                             DIRECTION,
                             json!(selection),
-                            Value::Null,
+                            json!({"selection":selection}),
                         ))
                         .unwrap());
                     }
                     if self.operations.len() >= 16 {
                         return Err("limit-exceeded");
                     }
-                    let inference = Inference::with_limit(input.messages()?, 2048)?;
+                    let inference =
+                        Inference::with_limit(input.messages()?, 2048, Some(256), None)?;
                     let token =
                         URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
                     self.operations
@@ -202,13 +203,9 @@ impl exports::rintawa::engine::task_handler::Guest for Component {
             for token in s.operations.pending_ids() {
                 let work = s.operations.work_mut(&token).unwrap();
                 if let Some(result) = work.inference.poll(work.cancelled) {
-                    let reply = match result.and_then(|text| work.input.decide(&text)) {
-                        Ok(selection) => x::ProviderReply::completed(
-                            DIRECTION,
-                            json!(selection),
-                            json!({"analysis":"completed"}),
-                        ),
-                        Err(code) => failed(code, x::Outcome::Unknown),
+                    let reply = match result {
+                        Ok(text) => work.input.analysis_reply(&text),
+                        Err(failure) => failure.into_reply(DIRECTION),
                     };
                     let _ = s.operations.finish(
                         &token,

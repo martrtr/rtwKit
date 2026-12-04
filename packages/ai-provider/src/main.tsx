@@ -5,13 +5,23 @@ import { DomainClient, DomainError, observeResource, type Observation } from '@r
 import { Button, Dialog, Input, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
+import { ApiKeyField, credentialSlot, type Credential, type KeyChoice } from './ApiKeyField';
 import { ConnectionState, useModels, type ProbeQueue } from './Models';
-export type Config = { baseUrl: string; model: string; requiresApiKey: boolean; maxOutputTokens: number; temperature: number; thinking?: boolean };
+export type Config = { baseUrl: string; model: string; requiresApiKey: boolean; maxOutputTokens: number; temperature: number; thinking?: boolean; requestTimeoutSeconds?: number };
 type Kind = 'ollama' | 'openai-compatible';
+type ProviderTemplate = { label: string; template: Kind; baseUrl: string; model?: string };
+const providerTemplates: ProviderTemplate[] = [
+  { label: 'Ollama', template: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
+  { label: 'OpenAI', template: 'openai-compatible', baseUrl: 'https://api.openai.com/v1' },
+  { label: 'Gemini', template: 'openai-compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite' },
+  { label: 'BotHub', template: 'openai-compatible', baseUrl: 'https://openai.bothub.chat/v1' },
+  { label: 'OpenRouter', template: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1' },
+  { label: 'OpenAI-compatible', template: 'openai-compatible', baseUrl: '' },
+];
 export type Connection = { id: string; label: string; template: Kind; config: Config };
 type Description = { worldId: string | null; instanceId: string; connections: Connection[] | null; catalogError: string | null; defaultConnectionId: string | null; instanceDefault?: {revision:string|null;modelChoice:{connectionId:string|null;model:string|null}|null} };
-type Draft = { expected?: Connection; label: string; template: Kind; config: Config };
-const keyPath = (connection: Connection) => `ai.connection_${connection.id.replaceAll('-', '')}.api_key`;
+type Draft = { id: string; expected?: Connection; label: string; template: Kind; config: Config };
+
 const originFor = (base: string) => { try { const url = new URL(base); return url.protocol === 'http:' ? url.origin : null; } catch { return null; } };
 const providerError = (code: string) => ({
   'shared-connections-unavailable': 'Cannot load shared providers. Ai Provider on Home and in this World must be running and use the same build. An imported World may need updating.',
@@ -28,6 +38,8 @@ function App() {
   const [info, setInfo] = useState<Description | null>(null); const [busy, setBusy] = useState(true);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [uncertain, setUncertain] = useState(false); const [writeDenied, setWriteDenied] = useState(false);
   const queue = useRef(Promise.resolve()); const [revision, setRevision] = useState(0);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyChoice, setKeyChoice] = useState<KeyChoice>({value: ''});
   const [adding, setAdding] = useState(false); const [draft, setDraft] = useState<Draft | null>(null); const [removing, setRemoving] = useState<Connection | null>(null);
   const [instanceChoice,setInstanceChoice]=useState<{connectionId:string|null;model:string|null}|null>(null);
   const watch = useRef<Observation|null>(null); const [readError,setReadError]=useState('');
@@ -37,7 +49,7 @@ function App() {
     connectPanel().then(async value => {
       if (!alive.current) { value.dispose(); return; }
       const current = await value.request('runtime-context.current') as {principal: Caller};
-      const owner = await value.request('runtime-context.resolve-provider', {id:'rintawa.inference.text',version:1,instanceId:current.principal.instanceId,componentId:'backend'}) as Caller|null;
+      const owner = await value.request('runtime-context.resolve-provider', {id:'rintawa.inference.text',version:2,instanceId:current.principal.instanceId,componentId:'backend'}) as Caller|null;
       if (!owner) throw new BridgeError('provider-unavailable','not-started');
       client.current = value; value.onPermissionsChanged(() => { if (alive.current) { setRevision(v => v + 1); setWriteDenied(false); setNotice('Access allowed.'); void read().catch(failure => setError(errorText(failure))); } });
       domain.current = new DomainClient({query:(point,payload,signal)=>value.queryPeer(point,payload,owner,signal)}, 'rintawa/ai-provider/v1');
@@ -54,7 +66,27 @@ function App() {
     try {
       const result = await domain.current.request<Connection | null>(method, args);
       if (!alive.current) return;
-      setDraft(null); setRemoving(null); setNotice('Saved.'); await read().catch(()=>{});
+      if (result && (method === 'add-connection' || method === 'edit-connection')) {
+        setDraft({id: result.id, expected: result, label: result.label, template: result.template, config: {...result.config}});
+        if (result.config.requiresApiKey && (keyChoice.value || keyChoice.id)) {
+          const entered = keyChoice.value;
+          setKeyChoice({value: '', id: keyChoice.id});
+          try {
+            let id = keyChoice.id;
+            if (entered) {
+              const entry = await client.current!.credential<Credential>('backend', credentialSlot(result.id), {action: 'create', label: result.label, value: entered, automatic: true, display: {suffixChars: 4}});
+              id = entry.id; setKeyChoice({value: '', id});
+            }
+            if (id) await client.current!.credential('backend', credentialSlot(result.id), {action: 'select', id});
+          } catch (failure) {
+            const rejected = failure instanceof BridgeError && failure.outcome === 'not-started';
+            if (!rejected) setUncertain(true);
+            setError(`Provider saved, but API key was not confirmed: ${errorText(failure)}. ${rejected ? 'Choose or enter a key and save again.' : 'Check saved keys before retrying.'}`);
+            await read().catch(()=>{}); return;
+          }
+        }
+      }
+      setKeyChoice({value: ''}); setDraft(null); setRemoving(null); setNotice('Saved.'); await read().catch(()=>{});
       if (result && (method === 'add-connection' || (method === 'edit-connection' && result.id !== (args.expected as Connection).id))) await requestAccess(result);
     } catch (failure) {
       if (alive.current) {
@@ -83,7 +115,7 @@ function App() {
       setError(errorText(failure));
     } finally {setBusy(false);}
   };
-  const start = (kind: Kind) => { setAdding(false); setDraft({ label: kind === 'ollama' ? 'Ollama' : 'OpenAI-compatible', template: kind, config: { baseUrl: kind === 'ollama' ? 'http://127.0.0.1:11434/v1' : '', model: '', requiresApiKey: kind !== 'ollama', maxOutputTokens: 1024, temperature: 0.7, thinking: false } }); };
+  const start = (preset: ProviderTemplate) => { setAdding(false); setKeyChoice({value: ''}); setDraft({ id: crypto.randomUUID(), label: preset.label, template: preset.template, config: { baseUrl: preset.baseUrl, model: preset.model ?? '', requiresApiKey: false, maxOutputTokens: 1024, temperature: 0.7, thinking: false, requestTimeoutSeconds: 90 } }); };
   const selected = info?.connections?.find(c => c.id === info.defaultConnectionId);
   const requestAccess = async (connection?: Connection, config = connection?.config ?? draft?.config ?? selected?.config) => {
     if (!client.current || !config) return;
@@ -94,9 +126,17 @@ function App() {
       setNotice('Confirm access in Rintawa.');
     } catch (failure) { setError(errorText(failure)); }
   };
+  const canonicalBase = (base: string) => {try {return new URL(base).href.replace(/\/+$/, '');} catch {return base;}};
+  const sameDestination = draft?.expected && canonicalBase(draft.expected.config.baseUrl) === canonicalBase(draft.config.baseUrl);
+  const credentialId = sameDestination ? draft.expected!.id : draft?.id;
+  const saveConnectionId = sameDestination ? draft.expected!.id : draft?.id;
+  const chooseDraftKey = (choice: KeyChoice) => {
+    setKeyChoice(choice);
+    setDraft(current => current ? {...current, config: {...current.config, requiresApiKey: !!(choice.value || choice.id)}} : current);
+  };
   const draftExpected = draft?.expected && draft.expected.config.baseUrl === draft.config.baseUrl && draft.expected.config.requiresApiKey === draft.config.requiresApiKey ? draft.expected : undefined;
-  const draftProbe = useModels(domain.current, draft?.config, draftExpected, !!draft, revision, queue);
-  const locked = busy || uncertain;
+  const draftProbe = useModels(domain.current, draft?.config, draftExpected, !!draft && !busy && !keyBusy, revision, queue, keyChoice.value || undefined);
+  const locked = busy || uncertain || keyBusy;
   return <main className="ai-settings"><header className="ai-heading"><h2>Ai Provider {info?.instanceId ? `· ${info.instanceId.slice(-8)}` : ''}</h2></header>
     <p className="ai-help">Connections are shared across worlds; each World can choose its own model for this AI instance.</p>{(readError||uncertain)&&<div><Status error>{readError||'Check saved connections before another change.'}</Status><Button disabled={busy} onClick={()=>void refresh()}>{uncertain?'Check saved connections':'Retry reads'}</Button></div>}
     {busy && !info && <Status>Loading connections…</Status>}
@@ -120,29 +160,29 @@ function App() {
     <div className="ai-connections">{info?.connections?.map(connection => <article className="ai-connection" key={connection.id}>
       <div className="ai-connection-name"><h3>{connection.label}</h3><ConnectionHealth domain={domain.current} connection={connection} enabled={!draft} revision={revision} queue={queue} />{info.defaultConnectionId === connection.id && <span className="ai-selected">Primary</span>}</div>
       <p>{connection.config.model || 'No model'} <span>· {connection.template === 'ollama' ? 'Ollama' : 'OpenAI-compatible'}</span></p><code>{connection.config.baseUrl}</code>
-      <div className="ai-connection-actions">{info.defaultConnectionId !== connection.id && <Button disabled={locked} onClick={() => void mutate('set-default', { expected: connection, expectedDefault: info.defaultConnectionId })}>Make primary</Button>}<Button disabled={locked} onClick={() => setDraft({ expected: connection, label: connection.label, template: connection.template, config: { ...connection.config } })}>Edit</Button><Button disabled={locked} onClick={() => setRemoving(connection)}>Delete</Button><Button disabled={locked} onClick={() => void requestAccess(connection)}>Allow access…</Button></div>
-      {connection.config.requiresApiKey && <Button disabled={locked} onClick={() => { void client.current?.requestSecret('backend', keyPath(connection)).then(outcome => { setNotice(outcome === 'bound' ? 'API key connected.' : `API key: ${outcome}`); setRevision(v => v + 1); }).catch(failure => setError(errorText(failure))); }}>Select API key…</Button>}
+      <div className="ai-connection-actions">{info.defaultConnectionId !== connection.id && <Button disabled={locked} onClick={() => void mutate('set-default', { expected: connection, expectedDefault: info.defaultConnectionId })}>Make primary</Button>}<Button disabled={locked} onClick={() => { setKeyChoice({value: ''}); setDraft({ id: crypto.randomUUID(), expected: connection, label: connection.label, template: connection.template, config: { ...connection.config } }); }}>Edit</Button><Button disabled={locked} onClick={() => setRemoving(connection)}>Delete</Button><Button disabled={locked} onClick={() => void requestAccess(connection)}>Allow access…</Button></div>
+
     </article>)}</div>
     {info?.connections?.length === 0 && <Status>Add your first provider.</Status>}
     {info && !!info.connections?.length && !selected && <Status>Choose a primary provider.</Status>}
     {error && <Status error>{error}</Status>}{notice && <Status>{notice}</Status>}
-    <Dialog open={adding} title="Add provider" onClose={() => setAdding(false)}><div className="ai-template-list"><Button onClick={() => start('ollama')}>Ollama</Button><Button onClick={() => start('openai-compatible')}>OpenAI-compatible</Button></div></Dialog>
-    <Dialog open={!!draft} title={draft?.expected ? 'Edit provider' : 'New provider'} onClose={() => { if (!busy) setDraft(null); }}>
+    <Dialog open={adding} title="Add provider" onClose={() => setAdding(false)}><div className="ai-template-list">{providerTemplates.map(preset => <Button key={preset.label} onClick={() => start(preset)}>{preset.label}</Button>)}</div></Dialog>
+    <Dialog open={!!draft} title={draft?.expected ? 'Edit provider' : 'New provider'} onClose={() => { if (!busy && !keyBusy) {setDraft(null); setKeyChoice({value: ''});} }}>
       {draft && <div className="ai-form" role="form" aria-label="Provider">
         <label htmlFor="ai-label">Name</label><Input id="ai-label" value={draft.label} disabled={locked} onChange={e => setDraft({ ...draft, label: e.target.value })} autoFocus />
-        <label htmlFor="ai-url">API base URL</label><Input id="ai-url" value={draft.config.baseUrl} disabled={locked} placeholder="https://your-provider.example/v1" onChange={e => setDraft({ ...draft, config: { ...draft.config, baseUrl: e.target.value } })} />
+        <label htmlFor="ai-url">API base URL</label><Input id="ai-url" value={draft.config.baseUrl} disabled={locked} placeholder="https://your-provider.example/v1" onChange={e => {setKeyChoice({value: ''}); setDraft({ ...draft, id: draft.expected && draft.id === draft.expected.id ? crypto.randomUUID() : draft.id, config: { ...draft.config, baseUrl: e.target.value } });}} />
+        {client.current && <ApiKeyField key={draft.expected?.id ?? draft.id} client={client.current} id={credentialId!} label={draft.label} choice={keyChoice} usingKey={draft.config.requiresApiKey} onChange={chooseDraftKey} onBusyChange={setKeyBusy} disabled={locked}/>}
+        {!draft.config.requiresApiKey && <p className="ai-help">Optional. Paste a key to enable authentication, or leave empty for a server without an API key.</p>}
         <div className="ai-model-heading"><label htmlFor="ai-model-choice">Model</label><ConnectionState probe={draftProbe} /><button className="icon-button" aria-label="Refresh models" disabled={draftProbe.state === 'Checking'} onClick={() => setRevision(v => v + 1)}>↻</button></div>
         <select id="ai-model-choice" aria-label="Available models" value={draftProbe.models.includes(draft.config.model) ? draft.config.model : ''} disabled={locked || !draftProbe.models.length} onChange={e => setDraft({ ...draft, config: { ...draft.config, model: e.target.value } })}><option value="">{draftProbe.models.length ? 'Select a model…' : 'No model list available'}</option>{draftProbe.models.map(model => <option key={model} value={model}>{model}</option>)}</select>
         <p className="ai-help">{draftProbe.detail}{draftProbe.omitted ? ` ${draftProbe.omitted} more models omitted.` : ''}</p>
         {['Permission required', 'Key permission required'].includes(draftProbe.state) && <Button disabled={locked} onClick={() => void requestAccess(draftExpected, draft.config)}>Allow access…</Button>}
         <label htmlFor="ai-model">Model ID</label><Input id="ai-model" placeholder="Select above or enter a model ID" value={draft.config.model} disabled={locked} onChange={e => setDraft({ ...draft, config: { ...draft.config, model: e.target.value } })} />
-        <label htmlFor="ai-auth">Authentication</label><select id="ai-auth" value={draft.config.requiresApiKey ? 'bearer' : 'none'} disabled={locked} onChange={e => setDraft({ ...draft, config: { ...draft.config, requiresApiKey: e.target.value === 'bearer' } })}><option value="none">No API key</option><option value="bearer">Bearer API key</option></select>
-        <p className="ai-help">{draft.config.requiresApiKey ? 'Save the provider, then select or create its API key. Each World approves its own connection.' : 'Requests are sent without an API key. Select this when your server does not require authentication.'}</p>
-        <details><summary>Advanced</summary>{draft.template === 'ollama' && <><label htmlFor="ai-thinking">Thinking</label><select id="ai-thinking" value={draft.config.thinking ? 'default' : 'off'} onChange={event => setDraft({...draft,config:{...draft.config,thinking:event.target.value==='default'}})}><option value="off">Off</option><option value="default">Server default</option></select><p className="ai-help">Off requests a visible answer directly. Server default may spend the output limit on reasoning.</p></>}<label htmlFor="ai-output">Maximum output tokens</label><Input id="ai-output" type="number" min={1} max={4096} value={draft.config.maxOutputTokens} onChange={e => setDraft({ ...draft, config: { ...draft.config, maxOutputTokens: Number(e.target.value) } })} /><label htmlFor="ai-temperature">Temperature</label><Input id="ai-temperature" type="number" min={0} max={2} step={0.1} value={draft.config.temperature} onChange={e => setDraft({ ...draft, config: { ...draft.config, temperature: Number(e.target.value) } })} /></details>
+        <details><summary>Advanced</summary>{draft.template === 'ollama' && <><label htmlFor="ai-thinking">Thinking</label><select id="ai-thinking" value={draft.config.thinking ? 'default' : 'off'} onChange={event => setDraft({...draft,config:{...draft.config,thinking:event.target.value==='default'}})}><option value="off">Off</option><option value="default">Server default</option></select><p className="ai-help">Off requests a visible answer directly. Server default may spend the output limit on reasoning.</p></>}<label htmlFor="ai-timeout">Request time limit (seconds)</label><Input id="ai-timeout" type="number" min={1} max={300} value={draft.config.requestTimeoutSeconds ?? 90} onChange={e => setDraft({...draft, config:{...draft.config, requestTimeoutSeconds:Number(e.target.value)}})} /><p className="ai-help">Total time for one request, including streaming. The World’s execution limit covers the entire turn.</p><label htmlFor="ai-output">Maximum output tokens</label><Input id="ai-output" type="number" min={1} max={4096} value={draft.config.maxOutputTokens} onChange={e => setDraft({ ...draft, config: { ...draft.config, maxOutputTokens: Number(e.target.value) } })} /><label htmlFor="ai-temperature">Temperature</label><Input id="ai-temperature" type="number" min={0} max={2} step={0.1} value={draft.config.temperature} onChange={e => setDraft({ ...draft, config: { ...draft.config, temperature: Number(e.target.value) } })} /></details>
         {!!draft.expected && <Status>Changing the URL or key requirement needs approval for the new destination or credential.</Status>}
         {writeDenied && <Button disabled={locked} onClick={() => void client.current?.request('ui.request-permissions',{componentId:'backend',runtime:['published-preference-read','published-preference-write'],httpOrigins:[],secretRead:[]}).catch(failure=>setError(errorText(failure)))}>Allow shared settings…</Button>}
         {error && <Status error>{error}</Status>}
-        <footer><Button disabled={busy} onClick={() => setDraft(null)}>Cancel</Button><Button className="primary" disabled={locked || !!info?.catalogError || !draft.label.trim() || !draft.config.baseUrl.trim() || !draft.config.model.trim()} onClick={() => void mutate(draft.expected ? 'edit-connection' : 'add-connection', { ...(draft.expected ? { expected: draft.expected } : {}), label: draft.label, template: draft.template, config: draft.config })}>Save provider</Button></footer>
+        <footer><Button disabled={busy || keyBusy} onClick={() => {setDraft(null); setKeyChoice({value: ''});}}>Cancel</Button><Button className="primary" disabled={locked || !!info?.catalogError || !draft.label.trim() || !draft.config.baseUrl.trim() || !draft.config.model.trim()} onClick={() => void mutate(draft.expected ? 'edit-connection' : 'add-connection', { id: saveConnectionId, ...(draft.expected ? { expected: draft.expected } : {}), label: draft.label, template: draft.template, config: draft.config })}>Save provider</Button></footer>
       </div>}
     </Dialog>
     <Dialog open={!!removing} title="Delete provider" onClose={() => { if (!busy) setRemoving(null); }}><p>Delete {removing?.label}? Its shared API key remains available until you remove it in Secrets.</p><footer><Button disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button><Button disabled={locked} onClick={() => removing && void mutate('delete-connection', { expected: removing })}>Delete provider</Button></footer></Dialog>

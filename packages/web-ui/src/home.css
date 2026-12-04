@@ -26,3 +26,8 @@ html,body,#root{height:100%;margin:0}*{box-sizing:border-box}body{overflow:auto}
 .home-empty h3 { font-size: 18px; font-weight: 500; margin: 0; letter-spacing: -.3px; }.home-empty p { color: var(--rtw-muted); font-size: 13px; margin: 9px 0 22px; }
 .worlds-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:24px}.worlds-heading h2{font-size:20px}
 @media(max-width:700px){.home-content{padding:30px 20px}.home-intro{margin-bottom:36px}.worlds-heading{align-items:flex-start;flex-direction:column}}
+.world-card-cover { width:100%; height:100%; border-radius:inherit; object-fit:cover; }
+
+.world-state.pending::before { border: 1px solid currentColor; background: transparent; border-right-color: transparent; animation: world-pending-spin 1s linear infinite; }
+@keyframes world-pending-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .world-state.pending::before { animation: none; } }

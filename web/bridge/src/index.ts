@@ -13,6 +13,16 @@ export type Caller = { instanceId: string; componentId: string; activation: stri
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
 export type InboundQuery = { handle: string; caller: Caller; payload: Uint8Array };
 export type AssetRef = { digest: string; size: string; mediaType: string };
+/** Value-derived hints are opt-in. Zero or omission reveals no secret characters. */
+export type CredentialDisplay = { suffixChars?: 0 | 1 | 2 | 3 | 4 };
+export type CredentialEntry = { id: string; label: string; revision: number; suffix: string | null; owned?: boolean };
+export type CredentialPage = { items: CredentialEntry[]; nextOffset: number; total: number; selected: string | null; selectedEntry: CredentialEntry | null };
+export type CredentialAction =
+  | { action: 'list'; offset: number }
+  | { action: 'create'; label: string; value: string; automatic?: boolean; display?: CredentialDisplay }
+  | { action: 'edit'; id: string; revision: number; label: string; value?: string | null; display?: CredentialDisplay }
+  | { action: 'delete'; id: string; revision: number }
+  | { action: 'select'; id: string };
 export type ResourceRef = { id: string; size: string; mediaType: string; name: string | null };
 export type ViewState = Record<string, string>;
 export function viewState(value: unknown): value is ViewState {
@@ -117,20 +127,55 @@ export class Client {
       return 'unavailable';
     } finally { await this.request('secret-prompt.release', {reference:admitted.reference}).catch(()=>{}); }
   }
-  async beginQuery(point: string, payload: Uint8Array): Promise<string> {
+  /** Write-only credential management restricted by Host to a sibling's exact slot. */
+  async credential<T = unknown>(componentId: string, slot: string, credential: CredentialAction, signal?: AbortSignal): Promise<T> {
+    const args = {componentId, slot, credential};
+    if (new TextEncoder().encode(JSON.stringify(args)).length > 60 * 1024) throw new BridgeError('message-too-large', 'not-started');
+    if (signal?.aborted) throw new BridgeError('channel-closed', 'not-started');
+    const handle = await this.request('credentials.begin', args) as string;
+    try {
+      const deadline = Date.now() + 120000;
+      while (Date.now() < deadline) {
+        if (signal?.aborted) throw new BridgeError('channel-closed');
+        let status: {status:string;result?:T;code?:string};
+        try { status = await this.request('credentials.status', {handle}) as typeof status; }
+        catch (failure) { if (failure instanceof BridgeError && failure.code === 'unavailable') { await delay(100); continue; } throw failure; }
+        if (status.status === 'completed') return status.result as T;
+        if (status.status === 'failed') {
+          const code = status.code ?? 'unavailable';
+          throw new BridgeError(code, ['invalid-request', 'not-found', 'revision-conflict', 'quota-exceeded', 'stale'].includes(code) ? 'not-started' : 'unknown');
+        }
+        await delay(100);
+      }
+      throw new BridgeError('outcome-unknown');
+    } finally { await this.request('credentials.release', {handle}).catch(()=>{}); }
+  }
+  private async beginQueryAdmission(method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
+      try { return handle(await this.request(method, args)); }
+      catch (error) {
+        // A received host admission rejection is definitely not dispatched.
+        // A lost RPC response (unknown), however, may already have a handle.
+        if (attempt >= 3 || !(error instanceof BridgeError) || error.outcome !== 'not-started' || !['unavailable', 'limit-exceeded'].includes(error.code)) throw error;
+        await delay(50);
+      }
+    }
+  }
+  async beginQuery(point: string, payload: Uint8Array, signal?: AbortSignal): Promise<string> {
     if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
-    return handle(await this.request('transport.begin-query', { point, payload: encodeBytes(payload) }));
+    return this.beginQueryAdmission('transport.begin-query', { point, payload: encodeBytes(payload) }, signal);
   }
-  beginQueryTo(point: string, payload: Uint8Array, expected: Caller): Promise<string> {
-    return this.beginDirectedQuery('transport.begin-query-to', point, payload, expected);
+  beginQueryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<string> {
+    return this.beginDirectedQuery('transport.begin-query-to', point, payload, expected, signal);
   }
-  beginQueryPeer(point: string, payload: Uint8Array, expected: Caller): Promise<string> {
-    return this.beginDirectedQuery('transport.begin-query-peer', point, payload, expected);
+  beginQueryPeer(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<string> {
+    return this.beginDirectedQuery('transport.begin-query-peer', point, payload, expected, signal);
   }
-  private async beginDirectedQuery(method: string, point: string, payload: Uint8Array, expected: Caller): Promise<string> {
+  private async beginDirectedQuery(method: string, point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<string> {
     if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
     if (!expected || typeof expected.instanceId !== 'string' || typeof expected.componentId !== 'string' || !expected.instanceId || !expected.componentId || expected.instanceId.length > 256 || expected.componentId.length > 256) throw new BridgeError('invalid-request', 'not-started');
-    return handle(await this.request(method, { point, payload: encodeBytes(payload), expected: { instanceId: expected.instanceId, componentId: expected.componentId, activation: handle(expected.activation) } }));
+    return this.beginQueryAdmission(method, { point, payload: encodeBytes(payload), expected: { instanceId: expected.instanceId, componentId: expected.componentId, activation: handle(expected.activation) } }, signal);
   }
   queryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
     return this.directedQuery(false, point, payload, expected, signal);
@@ -140,7 +185,7 @@ export class Client {
   }
   private async directedQuery(peer: boolean, point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await (peer ? this.beginQueryPeer(point, payload, expected) : this.beginQueryTo(point, payload, expected));
+    const query = await (peer ? this.beginQueryPeer(point, payload, expected, signal) : this.beginQueryTo(point, payload, expected, signal));
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -164,7 +209,7 @@ export class Client {
   closeQuery(query: string): Promise<unknown> { return this.request('transport.close-query', { handle: handle(query) }); }
   async query(point: string, payload: Uint8Array, signal?: AbortSignal): Promise<Uint8Array[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await this.beginQuery(point, payload);
+    const query = await this.beginQuery(point, payload, signal);
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -183,7 +228,7 @@ export class Client {
   }
   async querySourced(point: string, payload: Uint8Array, signal?: AbortSignal): Promise<SourcedReply[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await this.beginQuery(point, payload);
+    const query = await this.beginQuery(point, payload, signal);
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -472,14 +517,17 @@ export class RootBridge {
     if (!token) throw new BridgeError('channel-closed', 'not-started');
     const socket = new WebSocket(`ws://${location.host}/bridge`); const rpc = new Rpc(value => socket.send(JSON.stringify(value)), 2000, () => socket.close());
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { forgetSession(); socket.close(); reject(new BridgeError('unavailable')); }, 5000);
-      const fail = () => { clearTimeout(timer); forgetSession(); rpc.close(); socket.close(); reject(new BridgeError('channel-closed')); };
+      // A transport failure is not proof the server revoked a saved session.
+      // Keep it available for reconnect; explicit logout still clears it.
+      const timer = setTimeout(() => { socket.close(); reject(new BridgeError('unavailable')); }, 5000);
+      const fail = () => { clearTimeout(timer); rpc.close(); socket.close(); reject(new BridgeError('channel-closed')); };
+      const invalidReply = () => { forgetSession(); fail(); };
       socket.addEventListener('open', () => socket.send(JSON.stringify({ v: 1, type: 'auth', token })), { once: true });
       socket.addEventListener('error', fail, { once: true });
       const closed = () => fail(); socket.addEventListener('close', closed, { once: true });
       const ready = (event: MessageEvent) => {
-        let value: unknown; try { value = JSON.parse(event.data); } catch { fail(); return; }
-        if (!record(value) || value.v !== 1 || value.type !== 'ready' || typeof value.token !== 'string' || !asciiId(value.channel)) { fail(); return; }
+        let value: unknown; try { value = JSON.parse(event.data); } catch { invalidReply(); return; }
+        if (!record(value) || value.v !== 1 || value.type !== 'ready' || typeof value.token !== 'string' || !asciiId(value.channel)) { invalidReply(); return; }
         clearTimeout(timer); socket.removeEventListener('message', ready); socket.removeEventListener('close', closed); socket.removeEventListener('error', fail);
         try { sessionStorage.setItem('rintawa.session', value.token); } catch { rpc.close(); socket.close(); reject(new BridgeError('unavailable')); return; }
         const bridge = new RootBridge(socket, rpc, value.channel);
@@ -553,7 +601,7 @@ export class RootBridge {
     if (binding.parent) { await this.list(); if (binding.closed) throw new BridgeError('channel-closed', 'not-started'); }
     if (method === 'ui.navigate') return this.#navigate(binding, args);
     if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set'].includes(method)) {
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.world-cover.set'].includes(method)) {
       const catalog = await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');

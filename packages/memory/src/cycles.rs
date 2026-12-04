@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 pub const STATE: &str = "rintawa.memory.cycle-affect@1";
 pub const COMMAND: &str = "rintawa.memory.cycle-author@1";
-pub const PROCESS: &str = "rintawa.memory.cycle-process@1";
+pub const PROCESS: &str = "rintawa.memory.cycle-process@2";
 pub const MODEL: &str = "affect-cycles-v1";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -193,7 +193,7 @@ pub fn state(g: &impl Graph, id: Uuid) -> Result<Option<State>> {
         .transpose()
 }
 fn set(id: Uuid, key: &str, data: impl Serialize) -> Value {
-    json!({"operation":"set-property","item":id,"key":{"id":key.strip_suffix("@1").unwrap(),"version":1},"data":data})
+    model::set(id, key, data)
 }
 pub fn configure(g: &impl Graph, c: Configure) -> Result<Value> {
     if !c.settings.valid() {
@@ -229,6 +229,9 @@ pub fn configure(g: &impl Graph, c: Configure) -> Result<Value> {
     Ok(json!({"changes":tx}))
 }
 pub fn process(g: &impl Graph, p: Process) -> Result<Value> {
+    if crate::cognition::enabled(g, p.subscription_id)? {
+        return Err("cognition-required");
+    }
     if crate::extraction::state(g, p.subscription_id)?
         .settings
         .enabled
@@ -324,13 +327,19 @@ pub fn configure_schema() -> Value {
         json!({"subscriptionId":id(),"expectedSubscriptionRevision":rev(),"expectedStateRevision":{"oneOf":[rev(),{"type":"null"}]},"enabled":{"type":"boolean"},"settings":settings_schema()}),
     )
 }
+/// The model response to a standalone affect-cycle analysis.
+pub fn response_schema() -> Value {
+    obj(
+        json!({"deltas":obj(json!({"valence":{"type":"integer","minimum":-20,"maximum":20},"activation":{"type":"integer","minimum":-20,"maximum":20},"stress":{"type":"integer","minimum":-20,"maximum":20}})),"reinforced":obj(json!({"valence":{"type":"boolean"},"activation":{"type":"boolean"},"stress":{"type":"boolean"}}))}),
+    )
+}
 pub fn process_schema() -> Value {
     // Reuse the strict, existing source-window/record-ID schemas.
     let mut process = model::process_schema()["properties"].clone();
     let o = process.as_object_mut().unwrap();
     o.remove("method");
     o.insert("expectedStateRevision".into(), rev());
-    o.insert("appraisal".into(),obj(json!({"deltas":obj(json!({"valence":{"type":"integer","minimum":-20,"maximum":20},"activation":{"type":"integer","minimum":-20,"maximum":20},"stress":{"type":"integer","minimum":-20,"maximum":20}})),"reinforced":obj(json!({"valence":{"type":"boolean"},"activation":{"type":"boolean"},"stress":{"type":"boolean"}}))})));
+    o.insert("appraisal".into(), response_schema());
     obj(process)
 }
 #[cfg(test)]
@@ -493,6 +502,7 @@ mod tests {
             items: vec![model::Entry {
                 entry_id: id(4),
                 message_id: id(5),
+                attribution: None,
                 message: model::Message {
                     revision: "0".into(),
                     role: model::Role::User,

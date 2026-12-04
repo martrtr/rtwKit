@@ -3,9 +3,12 @@ schema = 2
 id = "rintawa.rtwkit.narrator"
 name = "Narrator"
 version = "0.1.0"
-description = "Bounded generic execution runner with replaceable policies and owner bindings"
+description = "Native storyteller profiles and resumable World setup through owner contracts"
 license = "GPL-3.0-only"
 authors = ["martrtr"]
+[[package.dependencies]]
+id = "rintawa.rtwkit.web-runtime"
+requirement = "^0.1.0"
 [build]
 artifact-root = "build/rtw"
 command = ["bash", "build.sh"]

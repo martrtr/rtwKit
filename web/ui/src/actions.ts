@@ -4,7 +4,7 @@ import { viewState, parseUniqueJson } from '@rintawa/bridge';
 import { DomainClient, DomainError } from '@rintawa/domain';
 import { MAX_DRAFT_BYTES, selection, type DraftContext, type DraftProposal, type Selection } from './drafts.ts';
 export type MessageAction = { key: string; id: string; label: string; order: number; point: string; provider: Caller; shareText?: boolean };
-export type MessageContext = { conversationId: string; entryId: string; messageId: string; expectedRevision: string; conversationRevision: string; sourceFormat: 'rintawa.chat.source@1'; sourceHeadEntryId: string };
+export type MessageContext = { conversationId: string; entryId: string; messageId: string; expectedRevision: string; conversationRevision: string; sourceFormat: 'rintawa.chat.source@3'; sourceHeadEntryId: string };
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && /^[\x21-\x7e]{1,64}$/.test(v);
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -74,7 +74,7 @@ async function invoke(client: Client, action: MessageAction, args: Record<string
   } finally { if (operation) void domain.release({ operation, itemIds: [] }).catch(() => {}); }
 }
 export async function invokeMessageAction(client: Client, action: MessageAction, context: MessageContext, signal: AbortSignal): Promise<string> {
-  if (!uuid(context.conversationId) || !uuid(context.entryId) || !uuid(context.messageId) || !revision(context.expectedRevision) || !revision(context.conversationRevision) || context.sourceFormat !== 'rintawa.chat.source@1' || !uuid(context.sourceHeadEntryId)) throw new DomainError('invalid-request', 'not-started');
+  if (!uuid(context.conversationId) || !uuid(context.entryId) || !uuid(context.messageId) || !revision(context.expectedRevision) || !revision(context.conversationRevision) || context.sourceFormat !== 'rintawa.chat.source@3' || !uuid(context.sourceHeadEntryId)) throw new DomainError('invalid-request', 'not-started');
   return (await invoke(client, action, { context }, signal)).message ?? 'Action completed.';
 }
 export async function composerApplicability(client: Client, actions: MessageAction[], context: Omit<DraftContext, 'text'>, signal: AbortSignal, rejected?: (provider: Caller, error: unknown) => void): Promise<Map<string, boolean>> {

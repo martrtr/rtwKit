@@ -60,7 +60,7 @@ impl Policy {
                 },
             });
         }
-        if sequence >= 64 || request.budget.steps_left == 0 || request.budget.millis_left == 0 {
+        if sequence >= 128 || request.budget.steps_left == 0 || request.budget.millis_left == 0 {
             self.sessions.remove(&request.run_id);
             return Ok(x::PolicyReply {
                 continuation: Value::Null,
@@ -84,7 +84,9 @@ impl Policy {
                 scope: scope.into(),
                 sequence: 0,
                 expires: now
-                    .checked_add(u64::from(request.budget.millis_left.min(120000)))
+                    .checked_add(u64::from(
+                        request.budget.millis_left.min(x::MAX_DEADLINE_MILLIS),
+                    ))
                     .ok_or("invalid-deadline")?,
                 state: State::new(parse(&request.input)?)?,
             }
@@ -103,6 +105,11 @@ impl Policy {
             }
             self.sessions.remove(&request.run_id).unwrap()
         };
+        if !(1..=8).contains(&request.budget.batch_limit) {
+            return Err("invalid-policy-budget");
+        }
+        session.state.batch_limit = request.budget.batch_limit as usize;
+        session.state.retained_bytes_left = request.budget.retained_bytes_left as usize;
         let next = if sequence == 0 {
             if request.stop_requested {
                 x::Next::Fail {
@@ -147,15 +154,26 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn owner() -> Caller {
+    pub(super) fn owner() -> Caller {
         Caller {
             instance_id: "runner".into(),
             component_id: "backend".into(),
             activation: 1,
         }
     }
-    fn request() -> x::PolicyRequest {
-        serde_json::from_value(json!({"method":"step","runId":Uuid::from_u128(1),"sequence":"0","inputSchema":INPUT,"input":{"config":{"source":"source","context":[],"direction":"direction","inference":"inference","output":"output","modelChoice":null,"maxOutputs":1},"request":{}},"continuation":null,"results":[],"budget":{"stepsLeft":64,"retainedBytesLeft":1048576,"millisLeft":120000},"stopRequested":false})).unwrap()
+    pub(super) fn request() -> x::PolicyRequest {
+        serde_json::from_value(json!({"method":"step","runId":Uuid::from_u128(1),"sequence":"0","inputSchema":INPUT,"input":{"config":{"source":"source","context":[],"direction":"direction","inference":"inference","output":"output","modelChoice":null,"maxOutputs":1},"request":{}},"continuation":null,"results":[],"budget":{"stepsLeft":64,"batchLimit":8,"retainedBytesLeft":1048576,"millisLeft":120000},"stopRequested":false})).unwrap()
+    }
+    #[test]
+    fn planner_state_honors_the_admitted_budget_beyond_two_minutes() {
+        let mut policy = Policy::default();
+        let mut request = request();
+        request.budget.millis_left = x::MAX_DEADLINE_MILLIS;
+        policy.step(&owner(), "world:a", 0, request).unwrap();
+        policy.expire(120001);
+        assert_eq!(policy.sessions.len(), 1);
+        policy.expire(u64::from(x::MAX_DEADLINE_MILLIS));
+        assert!(policy.sessions.is_empty());
     }
     #[test]
     fn state_is_owned_by_exact_caller_activation_and_scope() {
@@ -191,6 +209,7 @@ mod tests {
         cleanup.stop_requested = true;
         cleanup.budget = x::Budget {
             steps_left: 0,
+            batch_limit: 0,
             retained_bytes_left: 0,
             millis_left: 0,
         };
@@ -219,5 +238,33 @@ mod tests {
         );
         policy.step(&owner(), "world:a", 120000, next).unwrap();
         assert_eq!(policy.sessions.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod extended_budget_tests {
+    use super::*;
+    #[test]
+    fn policy_admits_the_profile_step_range_above_sixty_four() {
+        let mut policy = Policy::default();
+        let mut request = super::tests::request();
+        let owner = super::tests::owner();
+        policy.step(&owner, "world:a", 0, request.clone()).unwrap();
+        policy.sessions.get_mut(&request.run_id).unwrap().sequence = 64;
+        request.sequence = "64".into();
+        request.input = Value::Null;
+        request.continuation = json!({"sequence":"64"});
+        request.results = vec![x::CallResult {
+            id: "step-0".into(),
+            status: x::Status::Completed,
+            output_schema: crate::SOURCE.into(),
+            value: json!({"capture":{},"subjects":{"items":[Uuid::from_u128(2)],"next":null},"contextRefs":{"items":[],"next":null},"history":{"items":[{"role":"user","subject":null,"label":null,"text":"hello"}],"next":null}}),
+            error: None,
+            receipt: Value::Null,
+        }];
+        assert!(matches!(
+            policy.step(&owner, "world:a", 1, request).unwrap().next,
+            x::Next::Calls { .. }
+        ));
     }
 }

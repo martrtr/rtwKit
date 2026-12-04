@@ -7,18 +7,21 @@
 #![warn(missing_docs, rustdoc::broken_intra_doc_links)]
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 /// Service contract ID consumed by Narrator-like ordinary packages.
 pub const INFERENCE_CONTRACT_ID: &str = "rintawa.inference.text";
 /// Major version of the text inference service.
-pub const INFERENCE_CONTRACT_VERSION: u32 = 1;
+pub const INFERENCE_CONTRACT_VERSION: u32 = 2;
 /// Maximum encoded request or response across one service call.
 pub const MAX_INFERENCE_MESSAGE_BYTES: usize = 256 * 1024;
 /// Maximum number of user-visible model input messages.
 pub const MAX_INFERENCE_MESSAGES: usize = 64;
 /// Maximum UTF-8 bytes in one message.
 pub const MAX_INFERENCE_CONTENT_BYTES: usize = 32 * 1024;
+/// Maximum encoded consumer-owned structured response schema.
+pub const MAX_RESPONSE_SCHEMA_BYTES: usize = 8 * 1024;
 /// Maximum streamed text bytes per request.
 pub const MAX_INFERENCE_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -62,7 +65,16 @@ pub enum InferenceRequest {
         max_output_tokens: Option<u32>,
         /// Optional sampling temperature (0.0 to 2.0).
         temperature: Option<f32>,
+        /// Consumer-owned JSON Schema object requiring structured output; null means text.
+        #[serde(deserialize_with = "required_response_schema")]
+        response_schema: Option<Value>,
     },
+}
+
+fn required_response_schema<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 /// Typed provisional data chunks inside ordered async-operation events.
@@ -84,6 +96,8 @@ pub struct InferenceUsage {
     pub input_tokens: u64,
     /// Generated tokens counted by the provider.
     pub output_tokens: u64,
+    /// Prompt tokens covered by provider-reported cache; absent means unknown.
+    pub cached_input_tokens: Option<u64>,
 }
 
 /// Small final summary used as async-operation terminal bytes.
@@ -109,6 +123,22 @@ pub enum InferenceCodecError {
     Invalid,
 }
 
+/// Validate transport bounds and the root schema kind, not JSON Schema semantics.
+/// Unsupported schema dialects are rejected by the provider, never retried as prose.
+pub fn validate_response_schema(schema: &Value) -> Result<(), InferenceCodecError> {
+    if !schema.is_object() || schema["type"] != "object" {
+        return Err(InferenceCodecError::Invalid);
+    }
+    if serde_json::to_vec(schema)
+        .map_err(|_| InferenceCodecError::Invalid)?
+        .len()
+        > MAX_RESPONSE_SCHEMA_BYTES
+    {
+        return Err(InferenceCodecError::TooLarge);
+    }
+    Ok(())
+}
+
 impl InferenceRequest {
     /// Validates independent prompt and model bounds before HTTP is started.
     pub fn validate(&self) -> Result<(), InferenceCodecError> {
@@ -117,6 +147,7 @@ impl InferenceRequest {
             messages,
             max_output_tokens,
             temperature,
+            response_schema,
         } = self
         else {
             return Ok(());
@@ -130,6 +161,9 @@ impl InferenceRequest {
             || temperature.is_some_and(|value| !value.is_finite() || !(0.0..=2.0).contains(&value))
         {
             return Err(InferenceCodecError::Invalid);
+        }
+        if let Some(schema) = response_schema {
+            validate_response_schema(schema)?;
         }
         let mut total = 0usize;
         for message in messages {
@@ -158,7 +192,33 @@ mod tests {
             }],
             max_output_tokens: Some(64),
             temperature: Some(0.7),
+            response_schema: None,
         }
+    }
+
+    #[test]
+    fn response_schema_requires_bounded_object_root() {
+        use serde_json::json;
+        assert!(validate_response_schema(&json!({"type":"object","properties":{}})).is_ok());
+        for schema in [
+            json!(null),
+            json!([]),
+            json!({"type":"array"}),
+            json!({"type":"object","description":"x".repeat(MAX_RESPONSE_SCHEMA_BYTES)}),
+        ] {
+            assert!(validate_response_schema(&schema).is_err());
+        }
+        let mut wire = serde_json::to_value(valid()).unwrap();
+        wire.as_object_mut().unwrap().remove("response_schema");
+        assert!(serde_json::from_value::<InferenceRequest>(wire).is_err());
+        let mut request = valid();
+        if let InferenceRequest::Generate {
+            response_schema, ..
+        } = &mut request
+        {
+            *response_schema = Some(json!({"type":"array"}));
+        }
+        assert_eq!(request.validate(), Err(InferenceCodecError::Invalid));
     }
 
     #[test]

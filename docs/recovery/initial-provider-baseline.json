@@ -1,0 +1,35 @@
+{
+  "byPurpose": {
+    "direction": {
+      "calls": 13,
+      "callsWithUsage": 13,
+      "inputTokens": 34938,
+      "outputTokens": 126,
+      "cachedInputTokens": 0,
+      "providerFirstContentMedianMs": 39689,
+      "providerElapsedMs": 554696
+    },
+    "output": {
+      "calls": 12,
+      "callsWithUsage": 12,
+      "inputTokens": 23043,
+      "outputTokens": 465,
+      "cachedInputTokens": 3156,
+      "providerFirstContentMedianMs": 17107.5,
+      "providerElapsedMs": 348063
+    },
+    "psychology": {
+      "calls": 15,
+      "callsWithUsage": 15,
+      "inputTokens": 17182,
+      "outputTokens": 5650,
+      "cachedInputTokens": 2485,
+      "providerFirstContentMedianMs": 15426,
+      "providerElapsedMs": 758156
+    }
+  },
+  "calls": 40,
+  "requestsCaptured": 40,
+  "usageSource": "Recorded provider SSE usage; missing usage is unknown, not zero.",
+  "latencyScope": "Provider proxy, not browser paint or whole-turn latency."
+}

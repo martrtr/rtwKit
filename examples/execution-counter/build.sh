@@ -23,7 +23,7 @@ entry = "backend.wasm"
 [components.permissions]
 runtime = ["background-task"]
 ''')
-acl=next(p['schema'] for p in json.loads((root/'packages/narrator/build/rtw/world-portability.json').read_text())['properties'] if p['key']=='rintawa.execution.admission@1')
+acl=next(p['schema'] for p in json.loads((root/'packages/execution/build/rtw/world-portability.json').read_text())['properties'] if p['key']=='rintawa.execution.admission@1')
 properties=[{'key':key,'componentId':'backend','schema':{'type':'object'},'assetRefs':'native','portable':True, 'instanceRefs':['/runnerInstance'] if key=='example.counter.config@1' else []} for key in ['example.counter.config@1','example.counter.state@1','example.counter.report@1']]
 properties.append({'key':'example.counter.admission@1','componentId':'backend','schema':acl,'assetRefs':'native','portable':True,'instanceRefs':['/entries/*/subject/instanceId']})
 (output/'world-portability.json').write_text(json.dumps({'format':1,'properties':properties}))
@@ -34,7 +34,7 @@ from pathlib import Path
 from zipfile import ZipFile,ZipInfo,ZIP_DEFLATED
 import sys
 root,example=map(Path,sys.argv[1:]);out=example/'build/artifacts';out.mkdir(exist_ok=True)
-for name,source in [('runner',root/'packages/narrator/build/rtw'),('counter',example/'build/rtw')]:
+for name,source in [('runner',root/'packages/execution/build/rtw'),('counter',example/'build/rtw')]:
     with ZipFile(out/(name+'.rtw'),'w',compression=ZIP_DEFLATED) as archive:
         for path in sorted(source.rglob('*')):
             if not path.is_file():continue

@@ -24,9 +24,11 @@ pub enum ResourceKind {
     Subscription,
     Upload,
     Reader,
+    AssetUpload,
     Package,
     SecretOperation,
     SecretPrompt,
+    Credentials,
 }
 #[derive(Default)]
 pub struct Resources(pub HashMap<(ResourceKind, u64), Tracked>);

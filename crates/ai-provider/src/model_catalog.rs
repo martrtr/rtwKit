@@ -6,15 +6,16 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
+use serde::Deserialize;
 use thiserror::Error;
 
 /// Maximum JSON response accepted for one model discovery.
-pub const MAX_MODEL_CATALOG_BYTES: usize = 128 * 1024;
+pub const MAX_MODEL_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum records accepted from one provider response, prior to deduplication.
-pub const MAX_MODEL_CATALOG_RECORDS: usize = 512;
-/// Maximum model choices displayed for a single discovery.
-pub const MAX_MODEL_CHOICES: usize = 48;
+pub const MAX_MODEL_CATALOG_RECORDS: usize = 4096;
+/// JSON byte budget for model identities returned to the browser.
+/// Leaves room within the 64 KiB transport envelope for status and diagnostics.
+pub const MAX_MODEL_CHOICES_BYTES: usize = 48 * 1024;
 /// Maximum UTF-8 bytes in one provider-reported model identity.
 pub const MAX_MODEL_ID_BYTES: usize = 160;
 
@@ -185,33 +186,49 @@ pub fn decode_catalog(body: &[u8]) -> Result<ModelCatalog, ModelProbeError> {
     if body.is_empty() || body.len() > MAX_MODEL_CATALOG_BYTES {
         return Err(ModelProbeError::LimitExceeded);
     }
-    let document: Value =
+    // Providers can include large descriptions, pricing and architecture metadata.
+    // Deserialize only IDs; serde skips unknown fields without retaining a DOM.
+    #[derive(Deserialize)]
+    struct Record {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct Document {
+        data: Vec<Record>,
+    }
+    let document: Document =
         serde_json::from_slice(body).map_err(|_| ModelProbeError::InvalidResponse)?;
-    let records = document
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or(ModelProbeError::InvalidResponse)?;
-    if records.len() > MAX_MODEL_CATALOG_RECORDS {
+    if document.data.len() > MAX_MODEL_CATALOG_RECORDS {
         return Err(ModelProbeError::LimitExceeded);
     }
     let mut unique = BTreeSet::new();
-    for record in records {
-        let id = record
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or(ModelProbeError::InvalidResponse)?;
+    for record in document.data {
+        let id = record.id;
         if id.trim().is_empty()
             || id.len() > MAX_MODEL_ID_BYTES
             || id.chars().any(|character| character.is_control())
         {
             return Err(ModelProbeError::InvalidResponse);
         }
-        unique.insert(id.to_string());
+        unique.insert(id);
     }
-    let omitted = unique.len().saturating_sub(MAX_MODEL_CHOICES);
+    let count = unique.len();
+    let mut models = Vec::new();
+    let mut bytes = 2; // JSON array brackets.
+    for id in unique {
+        let size = serde_json::to_vec(&id)
+            .map_err(|_| ModelProbeError::InvalidResponse)?
+            .len();
+        let additional = size + usize::from(!models.is_empty());
+        if bytes + additional > MAX_MODEL_CHOICES_BYTES {
+            break;
+        }
+        bytes += additional;
+        models.push(id);
+    }
     Ok(ModelCatalog {
-        models: unique.into_iter().take(MAX_MODEL_CHOICES).collect(),
-        omitted,
+        omitted: count - models.len(),
+        models,
     })
 }
 
@@ -338,9 +355,8 @@ mod tests {
         });
         let bytes = serde_json::to_vec(&payload).unwrap();
         let found = decode_catalog(&bytes).unwrap();
-        assert_eq!(found.models.len(), MAX_MODEL_CHOICES);
-        assert_eq!(found.omitted, 100 - MAX_MODEL_CHOICES);
-        assert!(found.summary().contains("omitted"));
+        assert_eq!(found.models.len(), 100);
+        assert_eq!(found.omitted, 0);
         let payload = serde_json::json!({
             "data": (0..MAX_MODEL_CATALOG_RECORDS + 1)
                 .map(|index| serde_json::json!({"id": format!("model-{index:03}")}))
@@ -352,6 +368,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn large_gateway_catalog_ignores_metadata_and_keeps_all_ids() {
+        let records = (0..700).map(|i| serde_json::json!({
+            "id": format!("provider/model-{i:04}"), "description": "Long model metadata. ".repeat(150),
+            "pricing": {"prompt":"0.000001"}, "architecture":{"input_modalities":["text","image"]}
+        })).collect::<Vec<_>>();
+        let body = serde_json::to_vec(&serde_json::json!({"data":records})).unwrap();
+        assert!(body.len() > 128 * 1024);
+        let mut probe = ModelProbe::new();
+        probe.advance(ModelProbeEvent::Response(200));
+        for chunk in body.chunks(8192) {
+            assert_eq!(
+                probe.advance(ModelProbeEvent::Data(chunk)),
+                ModelProbeStep::Pending
+            );
+        }
+        let ModelProbeStep::Finished(Ok(catalog)) = probe.advance(ModelProbeEvent::Completed)
+        else {
+            panic!("large valid catalog must load")
+        };
+        assert_eq!(catalog.models.len(), 700);
+        assert_eq!(catalog.omitted, 0);
+        assert!(catalog.includes("provider/model-0699"));
+    }
+    #[test]
+    fn browser_budget_counts_json_escaping_and_reports_omissions() {
+        let records = (0..MAX_MODEL_CATALOG_RECORDS)
+            .map(|i| serde_json::json!({"id":format!("{i:04}{}", "\"".repeat(150))}))
+            .collect::<Vec<_>>();
+        let body = serde_json::to_vec(&serde_json::json!({"data":records})).unwrap();
+        let catalog = decode_catalog(&body).unwrap();
+        assert!(catalog.omitted > 0);
+        assert_eq!(
+            catalog.models.len() + catalog.omitted,
+            MAX_MODEL_CATALOG_RECORDS
+        );
+        assert!(serde_json::to_vec(&catalog.models).unwrap().len() <= MAX_MODEL_CHOICES_BYTES);
+        assert!(serde_json::to_vec(&serde_json::json!({"ok":true,"value":{"status":"completed","models":catalog.models,"omitted":catalog.omitted}})).unwrap().len()<64*1024);
+    }
     #[test]
     fn test_should_validate_unicode_id_boundaries_and_reject_controls() {
         let unicode = "λ".repeat(MAX_MODEL_ID_BYTES / 2);

@@ -33,7 +33,7 @@ test('draft text is disclosed only after explicit action approval and invocation
  assert.equal(calls[1].request.context.text,'');assert.deepEqual(calls[1].request.selection,{start:0,end:0});
 });
 test('terminal failures without zero-effect evidence are unknown; partial is preserved',async()=>{
- const context={conversationId:chat,entryId:chat,messageId:chat,expectedRevision:'1',conversationRevision:'9',sourceFormat:'rintawa.chat.source@1',sourceHeadEntryId:chat};
+ const context={conversationId:chat,entryId:chat,messageId:chat,expectedRevision:'1',conversationRevision:'9',sourceFormat:'rintawa.chat.source@3',sourceHeadEntryId:chat};
  for(const outcome of [undefined,'not-started','partial']){
   const client={queryPeer:async()=>replies({status:'failed',reason:'failed',...(outcome?{outcome}:{})})};
   await assert.rejects(invokeMessageAction(client,action,context,new AbortController().signal),e=>e.outcome===(outcome??'unknown'));

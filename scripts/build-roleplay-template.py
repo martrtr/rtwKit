@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the offline Text Roleplay template from exact local RTWs.
 
-This recipe starts Character's welcome UI, imports a card and opens its linked
-Chat, Narrator and a configurable AI Provider.
+This recipe starts Narrator's World setup UI with native characters, optional
+Tavern card import, Chat and a configurable AI Provider.
 """
 
 import argparse
@@ -22,18 +22,22 @@ SOURCES = (
     ("character", "rintawa.rtwkit.character"),
     ("web-runtime", "rintawa.rtwkit.web-runtime"),
     ("narrator", "rintawa.rtwkit.narrator"),
+    ("tavern", "rintawa.rtwkit.tavern"),
+    ("execution", "rintawa.rtwkit.execution"),
     ("ai-provider", "rintawa.rtwkit.ai-provider"),
     ("settings-ui", "rintawa.rtwkit.settings-ui"),
+    ("dice", "rintawa.rtwkit.dice"),
+    ("package-manager", "rintawa.rtwkit.package-manager"),
     ("narrative-policy", "rintawa.rtwkit.narrative-policy"),
     ("narrative-direction", "rintawa.rtwkit.narrative-direction"),
 )
-DOMAIN = ("chat", "character", "narrator", "ai-provider", "narrative-policy", "narrative-direction")
-CONTRACTS = {"chat":"rintawa.chat", "character":"rintawa.character", "narrator":"rintawa.execution", "ai-provider":"rintawa.inference.text"}
-POINTS = {"chat":"rintawa/chat/v1", "character":"rintawa/character/v1", "narrator":"rintawa/execution/v1"}
+DOMAIN = ("chat", "character", "narrator", "tavern", "execution", "ai-provider", "narrative-policy", "narrative-direction")
+CONTRACTS = {"chat":"rintawa.chat", "character":"rintawa.character", "narrator":"rintawa.narrator", "tavern":"rintawa.world-setup.source", "execution":"rintawa.execution", "ai-provider":"rintawa.inference.text"}
+POINTS = {"chat":"rintawa/chat/v1", "character":"rintawa/character/v2", "narrator":"rintawa/narrator/v1", "execution":"rintawa/execution/v3"}
 CONTRACTS["world-atlas"] = "rintawa.world-atlas"
 POINTS["world-atlas"] = "rintawa/world-atlas/v1"
-CONTRACTS.update({"narrative-policy":"rintawa.execution-policy","narrative-direction":"rintawa.direction","memory":"rintawa.memory","scenes":"rintawa.scenes"})
-POINTS.update({"memory":"rintawa/memory/v1","scenes":"rintawa/scenes/v2"})
+CONTRACTS.update({"narrative-policy":"rintawa.execution-policy","narrative-direction":"rintawa.direction","memory":"rintawa.memory","scenes":"rintawa.scenes","world-discovery":"rintawa.discovery"})
+POINTS.update({"memory":"rintawa/memory/v1","scenes":"rintawa/scenes/v2","world-discovery":"rintawa/discovery/v1"})
 
 
 def archive_entry(name: str, data: bytes) -> tuple[zipfile.ZipInfo, bytes]:
@@ -69,8 +73,9 @@ def component(manifest: dict, component_id: str) -> dict:
 
 
 def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None) -> tuple[dict, dict[str, bytes]]:
+    scenes = True  # Every stock conversation has a persistent editable scene.
     packages = {}
-    optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes)] if enabled)
+    optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes),("world-discovery",world_atlas)] if enabled)
     sources = SOURCES + optional
     domains = DOMAIN + tuple(slug for slug,_ in optional)
     for slug, expected_id in sources:
@@ -84,20 +89,13 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
     grants = []
     embedded = []
     files = {}
-    for slug in (*domains, "settings-ui"):
+    for slug in (*domains, "settings-ui", "dice", "package-manager"):
         data, manifest = packages[slug]
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
-        parts = [("settings", "rintawa.runtime.web-bundle@2"), ("appearance", "rintawa.runtime.web-bundle@2")] if slug == "settings-ui" else [("backend", "rintawa.runtime.wasm-component@1")]
-        if slug in ("chat", "character", "world-atlas", "memory", "scenes"):
-            parts.append(("ui", "rintawa.runtime.web-bundle@2"))
-        if slug == "ai-provider":
-            parts.append(("settings", "rintawa.runtime.web-bundle@2"))
-        if slug == "character":
-            parts.append(("story", "rintawa.runtime.web-bundle@2"))
-        for component_id, target in parts:
-            part = component(manifest, component_id)
-            if part.get("target") != target:
-                raise ValueError(f"{slug}/{component_id} has an unexpected target")
+        # Verified manifests own their component list; new settings panes must
+        # receive the same declared lifecycle permissions as existing UI.
+        for part in manifest['components']:
+            component_id = part['id']
             permissions = part.get("permissions", {}).get("runtime", [])
             if not isinstance(permissions, list) or len(permissions) != len(set(permissions)):
                 raise ValueError(f"{slug}/{component_id} has invalid runtime permissions")
@@ -115,28 +113,28 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
     files[runtime_path] = web_runtime
     composition = {
         "preferredProviders": [
-            {"contractId": CONTRACTS[slug], "contractVersion": 2 if slug == "scenes" else 1,
+            {"contractId": CONTRACTS[slug], "contractVersion": 3 if slug == "execution" else 2 if slug in ("scenes", "character", "ai-provider") else 1,
              "provider": {"slot": slug, "componentId": "backend"}}
-            for slug in domains
-        ] + [{"contractId":"rintawa.roleplay.workflow","contractVersion":1,
-              "provider":{"slot":"character","componentId":"story"}},
+            for slug in domains if slug != "tavern"
+        ] + [{"contractId":"rintawa.roleplay.workflow","contractVersion":2,
+              "provider":{"slot":"narrator","componentId":"backend"}},
              {"contractId":"rintawa.ui.settings.renderer","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"settings"}},
              {"contractId":"rintawa.ui.appearance","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"appearance"}}],
         "authoritativeProviders": [
             {"point": POINTS[slug],
              "provider": {"slot": slug, "componentId": "backend"}}
             for slug in domains if slug in POINTS
-        ],
+        ] + [{"point":"rintawa/roleplay/v2", "provider":{"slot":"narrator","componentId":"backend"}}],
         "requestedGrants": grants,
     }
     files["seed.sqlite"] = make_seed(core, packages)
     result = {
         "format": 1,
         "name": "Text Roleplay",
-        "description": "A character-first story with independent Characters, Chat, Narrator and configurable AI.",
+        "description": "Narrator-led roleplay with native Characters, editable scenes and configurable AI.",
         "components": slots,
         "composition": composition,
-        "entry": {"slot": "character", "componentId": "story"},
+        "entry": {"slot": "narrator", "componentId": "ui"},
         "hostRequirements": [{"artifact": runtime_digest, "componentId": "runtime",
                               "target": "rintawa.runtime.web-bundle@2"}],
         "seed": "seed.sqlite",

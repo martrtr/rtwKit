@@ -1,69 +1,98 @@
-//! Authored, non-confidential world lore. Selection is a bounded pure read.
+//! Native World lore authored in Atlas and selected by explicit contextual rules.
 use crate::model::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub const KEY: &str = "rintawa.world-atlas.lore@1";
-pub const AUTHOR: &str = "rintawa.world-atlas.lore-author@1";
-pub const MAX_ENTRIES: usize = 64;
+pub const KEY: &str = "rintawa.world-atlas.lore@2";
+pub const AUTHOR: &str = "rintawa.world-atlas.lore-author@2";
+pub const MAX_ENTRIES: usize = 1024;
 pub trait Graph {
     fn item(&self, id: Uuid) -> Result<Option<Value>>;
     fn property(&self, id: Uuid) -> Result<Option<Value>>;
     fn ids(&self) -> Result<Vec<Uuid>>;
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Asset {
+    pub digest: String,
+    pub size: String,
+    pub media_type: String,
+}
+impl Asset {
+    pub fn valid(&self) -> bool {
+        let Some(hex) = self.digest.strip_prefix("sha256:") else {
+            return false;
+        };
+        let Ok(size) = self.size.parse::<u64>() else {
+            return false;
+        };
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && size > 0
+            && size <= 65536
+            && self.size == size.to_string()
+            && self.media_type == "text/plain"
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Position {
+    BeforeCharacter,
+    AfterCharacter,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Record {
     pub revision: String,
-    pub title: String,
-    pub body: String,
-    pub keywords: Vec<String>,
-    pub exclusions: Vec<String>,
-    pub always_on: bool,
+    pub name: String,
+    pub content: Option<Asset>,
+    pub keys: Vec<String>,
+    pub secondary_keys: Vec<String>,
     pub enabled: bool,
+    pub constant: bool,
+    pub selective: bool,
+    pub case_sensitive: bool,
     pub priority: i32,
-    #[serde(deserialize_with = "conversation_id")]
-    pub conversation_id: Option<Uuid>,
-}
-fn conversation_id<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<Uuid>, D::Error> {
-    let value = Option::<String>::deserialize(d)?;
-    value
-        .map(|s| {
-            Uuid::parse_str(&s)
-                .ok()
-                .filter(|id| id.to_string() == s)
-                .ok_or_else(|| serde::de::Error::custom("invalid UUID"))
-        })
-        .transpose()
+    pub order: i32,
+    pub position: Position,
+    pub scan_depth: u32,
+    pub token_budget: u32,
 }
 impl Record {
     pub fn valid(&self) -> bool {
         let terms = |v: &Vec<String>| {
-            v.len() <= 8 && v.iter().all(|s| !s.trim().is_empty() && s.len() <= 128)
+            v.len() <= 32 && v.iter().all(|s| !s.trim().is_empty() && s.len() <= 256)
         };
         crate::model::revision(&self.revision).is_some()
-            && !self.title.trim().is_empty()
-            && self.title.len() <= 256
-            && !self.body.trim().is_empty()
-            && self.body.len() <= 4096
-            && terms(&self.keywords)
-            && terms(&self.exclusions)
-            && (-100..=100).contains(&self.priority)
+            && self.name.len() <= 256
+            && terms(&self.keys)
+            && terms(&self.secondary_keys)
+            && self.content.as_ref().is_none_or(Asset::valid)
+            && (!self.enabled || self.content.is_some())
+            && (-10000..=10000).contains(&self.priority)
+            && (-1000000..=1000000).contains(&self.order)
+            && self.scan_depth <= 256
+            && self.token_budget <= 65536
+            && serde_json::to_vec(self).is_ok_and(|b| b.len() < 65536)
     }
 }
 pub fn schema() -> Value {
-    let terms = json!({"type":"array","maxItems":8,"items":{"type":"string","minLength":1,"maxLength":128}});
+    let asset = json!({"type":"object","properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"size":{"type":"string","pattern":"^[1-9][0-9]*$"},"mediaType":{"const":"text/plain"}},"required":["digest","size","mediaType"],"additionalProperties":false});
+    let terms = json!({"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":256}});
     json!({"type":"object","properties":{
-        "revision":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},
-        "title":{"type":"string","minLength":1,"maxLength":256},"body":{"type":"string","minLength":1,"maxLength":4096},
-        "keywords":terms,"exclusions":terms,"alwaysOn":{"type":"boolean"},"enabled":{"type":"boolean"},
-        "priority":{"type":"integer","minimum":-100,"maximum":100},"conversationId":{"type":["string","null"],"pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}},
-        "required":["revision","title","body","keywords","exclusions","alwaysOn","enabled","priority","conversationId"],"additionalProperties":false})
+        "revision":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},"name":{"type":"string","maxLength":256},
+        "content":{"anyOf":[asset,{"type":"null"}]},"keys":terms,"secondaryKeys":terms,"enabled":{"type":"boolean"},
+        "constant":{"type":"boolean"},"selective":{"type":"boolean"},"caseSensitive":{"type":"boolean"},
+        "priority":{"type":"integer","minimum":-10000,"maximum":10000},
+        "order":{"type":"integer","minimum":-1000000,"maximum":1000000},
+        "position":{"enum":["before-character","after-character"]},
+        "scanDepth":{"type":"integer","minimum":0,"maximum":256},"tokenBudget":{"type":"integer","minimum":0,"maximum":65536}},
+        "required":["revision","name","content","keys","secondaryKeys","enabled","constant","selective","caseSensitive","priority","order","position","scanDepth","tokenBudget"],"additionalProperties":false})
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "method",
     rename_all = "kebab-case",
@@ -71,6 +100,10 @@ pub fn schema() -> Value {
     deny_unknown_fields
 )]
 pub enum Mutation {
+    BeginEnsureNativeLore {
+        item_id: Uuid,
+        lore: Record,
+    },
     BeginCreateLore {
         item_id: Uuid,
         record: Record,
@@ -84,29 +117,28 @@ pub enum Mutation {
 impl Mutation {
     pub fn id(&self) -> Uuid {
         match self {
-            Self::BeginCreateLore { item_id, .. } | Self::BeginUpdateLore { item_id, .. } => {
-                *item_id
-            }
+            Self::BeginEnsureNativeLore { item_id, .. }
+            | Self::BeginCreateLore { item_id, .. }
+            | Self::BeginUpdateLore { item_id, .. } => *item_id,
         }
     }
 }
 pub fn author_schema() -> Value {
-    let make = |method: &str, update: bool| {
-        let mut props = json!({"method":{"const":method},"itemId":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},"record":schema()});
-        if update {
-            props["expectedRevision"] = json!({"type":"string","pattern":"^[1-9][0-9]{0,19}$"});
-        }
-        let required: Vec<_> = props.as_object().unwrap().keys().cloned().collect();
-        json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
-    };
-    json!({"oneOf":[make("begin-create-lore",false),make("begin-update-lore",true)]})
+    let id = json!({"type":"string","format":"uuid"});
+    let rev = json!({"type":"string","pattern":"^[1-9][0-9]{0,19}$"});
+    let record = schema();
+    json!({"oneOf":[
+        {"type":"object","properties":{"method":{"const":"begin-ensure-native-lore"},"itemId":id,"lore":record},"required":["method","itemId","lore"],"additionalProperties":false},
+        {"type":"object","properties":{"method":{"const":"begin-create-lore"},"itemId":id,"record":record},"required":["method","itemId","record"],"additionalProperties":false},
+        {"type":"object","properties":{"method":{"const":"begin-update-lore"},"itemId":id,"expectedRevision":rev,"record":record},"required":["method","itemId","expectedRevision","record"],"additionalProperties":false}
+    ]})
 }
 pub fn record(g: &impl Graph, id: Uuid) -> Result<Record> {
-    let v = g.property(id)?.ok_or("not-found")?;
+    let value = g.property(id)?.ok_or("not-found")?;
     if g.item(id)?.is_none_or(|i| i["kind"] != "object") {
         return Err("invalid-stored-data");
     }
-    let r: Record = serde_json::from_value(v).map_err(|_| "invalid-stored-data")?;
+    let r: Record = serde_json::from_value(value).map_err(|_| "invalid-stored-data")?;
     if !r.valid() {
         return Err("invalid-stored-data");
     }
@@ -116,111 +148,145 @@ pub fn dto(g: &impl Graph, id: Uuid, summary: bool) -> Result<Value> {
     let mut v = json!(record(g, id)?);
     v["id"] = json!(id);
     if summary {
-        v.as_object_mut().unwrap().remove("body");
+        v.as_object_mut().unwrap().remove("content");
     }
     Ok(v)
 }
+fn set(id: Uuid, record: &Record) -> Value {
+    json!({"operation":"set-property","item":id,"key":{"id":"rintawa.world-atlas.lore","version":2},"data":record})
+}
 pub fn changes(g: &impl Graph, m: Mutation) -> Result<Value> {
     let id = m.id();
-    let create = matches!(&m, Mutation::BeginCreateLore { .. });
-    let mut r = match m {
-        Mutation::BeginCreateLore { record: r, .. } => {
-            if g.item(id)?.is_some() {
-                return Err("item-exists");
-            }
-            if g.ids()?.len() >= MAX_ENTRIES {
-                return Err("limit-exceeded");
-            }
-            if r.revision != "1" {
-                return Err("invalid-revision");
-            }
-            r
-        }
+    let (r, create, ensure) = match m {
+        Mutation::BeginEnsureNativeLore { lore, .. } => (lore, true, true),
+        Mutation::BeginCreateLore { record, .. } => (record, true, false),
         Mutation::BeginUpdateLore {
             expected_revision,
-            record: r,
+            record,
             ..
         } => {
-            let old = record(g, id)?;
-            if crate::model::revision(&expected_revision).is_none() {
-                return Err("invalid-revision");
-            }
+            let old = self::record(g, id)?;
+            let n = crate::model::revision(&expected_revision).ok_or("invalid-revision")?;
             if old.revision != expected_revision {
                 return Err("revision-conflict");
             }
-            if r.revision != expected_revision {
+            if record.revision != n.checked_add(1).ok_or("revision-exhausted")?.to_string() {
                 return Err("invalid-revision");
             }
-            r
+            (record, false, false)
         }
     };
     if !r.valid() {
         return Err("invalid-record");
     }
-    if !create {
-        r.revision = crate::model::revision(&r.revision)
-            .unwrap()
-            .checked_add(1)
-            .ok_or("revision-exhausted")?
-            .to_string();
+    if create && r.revision != "1" {
+        return Err("invalid-revision");
     }
-    let mut changes = Vec::new();
     if create {
-        changes.push(json!({"operation":"create-object","id":id}));
+        if let Some(existing) = g.property(id)? {
+            if ensure && g.item(id)?.is_some_and(|i| i["kind"] == "object") && existing == json!(r)
+            {
+                return Ok(json!({"changes":[]}));
+            }
+            return Err("item-exists");
+        }
+        if g.ids()?.len() >= MAX_ENTRIES {
+            return Err("limit-exceeded");
+        }
     }
-    changes.push(json!({"operation":"set-property","item":id,"key":{"id":"rintawa.world-atlas.lore","version":1},"data":r}));
-    Ok(json!({"changes":changes}))
-}
-pub fn select(g: &impl Graph, conversation: Uuid, text: &str) -> Result<Value> {
-    if text.len() > 16 * 1024 {
+    let mut steps = vec![];
+    if create && g.item(id)?.is_none() {
+        steps.push(json!({"operation":"create-object","id":id}));
+    }
+    if create && !ensure && steps.len() != 1 {
+        return Err("item-exists");
+    }
+    steps.push(set(id, &r));
+    let result = json!({"changes":steps});
+    if serde_json::to_vec(&result)
+        .map_err(|_| "unavailable")?
+        .len()
+        > 65536
+    {
         return Err("message-too-large");
+    }
+    Ok(result)
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub entries: Vec<(Uuid, Record)>,
+    pub omitted: usize,
+}
+fn match_terms(terms: &[String], text: &str, case: bool) -> bool {
+    if case {
+        terms.iter().any(|s| text.contains(s))
+    } else {
+        let text = text.to_lowercase();
+        terms.iter().any(|s| text.contains(&s.to_lowercase()))
+    }
+}
+pub fn select(g: &impl Graph, history: &[String]) -> Result<Selected> {
+    if history.len() > 256 || history.iter().map(String::len).sum::<usize>() > 65536 {
+        return Err("invalid-history");
     }
     let ids = g.ids()?;
     if ids.len() > MAX_ENTRIES {
         return Err("limit-exceeded");
     }
-    let text = text.to_lowercase();
     let mut matches = Vec::new();
     for id in ids {
         let r = record(g, id)?;
-        if !r.enabled || r.conversation_id.is_some_and(|c| c != conversation) {
+        if !r.enabled {
             continue;
         }
-        if r.exclusions
+        let text = history
             .iter()
-            .any(|key| text.contains(&key.to_lowercase()))
-        {
-            continue;
-        }
-        if r.always_on
-            || r.keywords
-                .iter()
-                .any(|key| text.contains(&key.to_lowercase()))
-        {
+            .rev()
+            .take(r.scan_depth as usize)
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let primary = match_terms(&r.keys, &text, r.case_sensitive);
+        let secondary = !r.selective || match_terms(&r.secondary_keys, &text, r.case_sensitive);
+        if r.constant || (primary && secondary) {
             matches.push((id, r));
         }
     }
-    matches.sort_by(|a, b| b.1.priority.cmp(&a.1.priority).then(a.0.cmp(&b.0)));
+    matches.sort_by(|a, b| {
+        b.1.priority
+            .cmp(&a.1.priority)
+            .then(a.1.order.cmp(&b.1.order))
+            .then(a.0.cmp(&b.0))
+    });
     let total = matches.len();
-    let mut entries = Vec::new();
+    let cap = matches
+        .iter()
+        .map(|(_, r)| r.token_budget as usize)
+        .min()
+        .unwrap_or(65536);
+    let mut selected = Vec::new();
+    let mut spent: usize = 0;
     for (id, r) in matches {
-        if entries.len() == 8 {
-            break;
+        let size = r
+            .content
+            .as_ref()
+            .map(|a| a.size.parse::<usize>().unwrap_or(usize::MAX))
+            .unwrap_or(0);
+        if spent.saturating_add(size) > cap {
+            continue;
         }
-        entries.push(json!({"id":id,"revision":r.revision,"title":r.title,"body":r.body}));
-        // Reserve metadata for the worst-case omitted count as well as JSON escaping.
-        if serde_json::to_vec(&json!({"entries":entries,"truncated":true,"omitted":64}))
-            .map_err(|_| "unavailable")?
-            .len()
-            > 8192
-        {
-            entries.pop();
-        }
+        spent += size;
+        selected.push((id, r));
     }
-    let omitted = total - entries.len();
-    Ok(json!({"entries":entries,"truncated":omitted>0,"omitted":omitted}))
+    Ok(Selected {
+        omitted: total - selected.len(),
+        entries: selected,
+    })
 }
-
+pub fn selection_dto(s: &Selected) -> Value {
+    json!({"entries":s.entries.iter().map(|(id,r)|json!({"id":id,"revision":r.revision,"name":r.name,"content":r.content,"position":r.position})).collect::<Vec<_>>(),"truncated":s.omitted>0,"omitted":s.omitted})
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,134 +304,112 @@ mod tests {
             Ok(self.0.keys().copied().collect())
         }
     }
-    fn r() -> Record {
+    fn record() -> Record {
         Record {
             revision: "1".into(),
-            title: "Harbor".into(),
-            body: "A quiet dock.".into(),
-            keywords: vec!["ПОРТ".into()],
-            exclusions: vec![],
-            always_on: false,
+            name: "Court".into(),
+            content: Some(Asset {
+                digest: format!("sha256:{}", "a".repeat(64)),
+                size: "10".into(),
+                media_type: "text/plain".into(),
+            }),
+            keys: vec!["castle".into()],
+            secondary_keys: vec!["king".into()],
             enabled: true,
-            priority: 0,
-            conversation_id: None,
+            constant: false,
+            selective: true,
+            case_sensitive: false,
+            priority: 2,
+            order: 1,
+            position: Position::BeforeCharacter,
+            scan_depth: 4,
+            token_budget: 100,
         }
     }
     #[test]
-    fn selection_filters_and_is_pure() {
-        let mut s = Store::default();
-        s.0.insert(Uuid::from_u128(1), r());
-        let c = Uuid::from_u128(5);
+    fn selective_case_order_and_budget() {
+        let mut store = Store::default();
+        store.0.insert(Uuid::from_u128(1), record());
         assert_eq!(
-            select(&s, c, "порт").unwrap()["entries"]
-                .as_array()
+            select(&store, &["CASTLE".into(), "the KING".into()])
                 .unwrap()
+                .entries
                 .len(),
             1
         );
-        s.0.values_mut().next().unwrap().exclusions = vec!["closed".into()];
-        s.0.values_mut().next().unwrap().always_on = true;
-        assert!(
-            select(&s, c, "PORT closed").unwrap()["entries"]
-                .as_array()
+        assert_eq!(select(&store, &["CASTLE".into()]).unwrap().entries.len(), 0);
+        store.0.get_mut(&Uuid::from_u128(1)).unwrap().case_sensitive = true;
+        assert_eq!(
+            select(&store, &["CASTLE".into(), "the KING".into()])
                 .unwrap()
-                .is_empty()
+                .entries
+                .len(),
+            0
         );
-        s.0.values_mut().next().unwrap().conversation_id = Some(Uuid::from_u128(8));
-        assert!(
-            select(&s, c, "").unwrap()["entries"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        s.0.values_mut().next().unwrap().conversation_id = None;
-        s.0.values_mut().next().unwrap().enabled = false;
-        assert!(
-            select(&s, c, "").unwrap()["entries"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(s.0.values().next().unwrap().revision, "1");
+        store.0.get_mut(&Uuid::from_u128(1)).unwrap().constant = true;
+        assert_eq!(select(&store, &[]).unwrap().entries.len(), 1);
+        store.0.get_mut(&Uuid::from_u128(1)).unwrap().token_budget = 9;
+        assert_eq!(select(&store, &[]).unwrap().omitted, 1);
     }
     #[test]
-    fn order_and_encoded_budget() {
-        let mut s = Store::default();
-        for n in 1..=12 {
-            let mut v = r();
-            v.always_on = true;
-            v.body = "\"".repeat(4096);
-            v.priority = n;
-            s.0.insert(Uuid::from_u128(n as u128), v);
+    fn matching_lore_is_not_cut_off_at_eight_entries() {
+        let mut store = Store::default();
+        for n in 1..=16 {
+            let mut row = record();
+            row.constant = true;
+            row.selective = false;
+            row.token_budget = 1000;
+            store.0.insert(Uuid::from_u128(n), row);
         }
-        let v = select(&s, Uuid::nil(), "").unwrap();
-        assert!(serde_json::to_vec(&v).unwrap().len() <= 8192);
-        assert_eq!(v["omitted"], 12);
-        for r in s.0.values_mut() {
-            r.body = "text".into();
-        }
-        let v = select(&s, Uuid::nil(), "").unwrap();
-        assert_eq!(v["entries"][0]["id"], json!(Uuid::from_u128(12)));
-        assert_eq!(v["entries"].as_array().unwrap().len(), 8);
-        assert_eq!(v["omitted"], 4);
+        let selected = select(&store, &[]).unwrap();
+        assert_eq!(selected.entries.len(), 16);
+        assert_eq!(selected.omitted, 0);
     }
     #[test]
-    fn guarded_mutations_and_limits() {
+    fn ensure_exact_rejects_conflict() {
+        let mut store = Store::default();
         let id = Uuid::from_u128(1);
-        let mut s = Store::default();
-        s.0.insert(id, r());
+        let r = record();
         assert_eq!(
             changes(
-                &s,
-                Mutation::BeginUpdateLore {
+                &store,
+                Mutation::BeginEnsureNativeLore {
                     item_id: id,
-                    expected_revision: "2".into(),
-                    record: r()
-                }
-            ),
-            Err("revision-conflict")
-        );
-        assert_eq!(
-            changes(
-                &s,
-                Mutation::BeginUpdateLore {
-                    item_id: id,
-                    expected_revision: "1".into(),
-                    record: r()
+                    lore: r.clone()
                 }
             )
-            .unwrap()["changes"][0]["data"]["revision"],
-            "2"
+            .unwrap()["changes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
         );
-        let mut bad = r();
-        bad.title = "é".repeat(129);
-        assert!(!bad.valid());
-        for n in 2..=64 {
-            s.0.insert(Uuid::from_u128(n), r());
-        }
+        store.0.insert(id, r.clone());
         assert_eq!(
             changes(
-                &s,
-                Mutation::BeginCreateLore {
-                    item_id: Uuid::from_u128(65),
-                    record: r()
-                }
-            ),
-            Err("limit-exceeded")
-        );
-        let old = s.0.get_mut(&id).unwrap();
-        old.revision = u64::MAX.to_string();
-        let record = old.clone();
-        assert_eq!(
-            changes(
-                &s,
-                Mutation::BeginUpdateLore {
+                &store,
+                Mutation::BeginEnsureNativeLore {
                     item_id: id,
-                    expected_revision: u64::MAX.to_string(),
-                    record
+                    lore: r.clone()
+                }
+            )
+            .unwrap()["changes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let mut different = r;
+        different.priority = 3;
+        assert_eq!(
+            changes(
+                &store,
+                Mutation::BeginEnsureNativeLore {
+                    item_id: id,
+                    lore: different
                 }
             ),
-            Err("revision-exhausted")
+            Err("item-exists")
         );
     }
 }

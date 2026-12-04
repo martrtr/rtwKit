@@ -128,7 +128,7 @@ function App() {
   const locked = busy || unknown || !ready, memberIds = new Set(members.map(m => m.itemId));
   return <><nav aria-label="Scenes tools"><Button aria-pressed={tab === 'editor'} onClick={() => setTab('editor')}>Scene editor</Button><Button aria-pressed={tab === 'selection'} onClick={() => setTab('selection')}>Current scenes</Button></nav>
     {tab === 'selection' && client.current && <SceneSelection connection={client.current}/>}
-    <main className="scenes" hidden={tab !== 'editor'}><aside><h1>Scenes</h1><p>Saved contexts for any World items.</p>
+    <main className="scenes" hidden={tab !== 'editor'}><aside><h1>Scenes</h1><p>Create and edit scene contexts.</p>
     <Button disabled={locked} onClick={() => select(null)}>New scene</Button><nav>{rows.map(r => <Button key={r.id} disabled={locked} aria-label={r.title} aria-current={selected === r.id ? 'page' : undefined} onClick={() => select(r.id)}>{r.title}</Button>)}</nav>
     {listNext && <Button disabled={locked} onClick={() => { listPages.current++; void listWatch.current?.refresh(); }}>More scenes</Button>}</aside>
     <section><h2>{selected ? scene?.title ?? 'Loading scene…' : 'New scene'}</h2>
@@ -136,7 +136,7 @@ function App() {
       <label>Context description<textarea aria-label="Scene description" disabled={locked || !!selected && !scene} value={description} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setDescription(e.target.value); }} /></label>
       <Button disabled={locked || !!selected && !scene || !title.trim() || new TextEncoder().encode(title).length > 256 || new TextEncoder().encode(description).length > 4096 || !!selected && !changed} onClick={() => void save()}>Save scene</Button>
       {changed && selected && <Button disabled={locked} onClick={() => { dirty.current = false; setChanged(false); setTitle(scene!.title); setDescription(scene!.description); }}>Discard draft</Button>}
-      {selected && scene && <><h3>In this scene</h3><p>Current context items. Their extensions define their meaning.</p>
+      {selected && scene && <><h3>In this scene</h3><p>Items included in this scene.</p>
         <div className="member-list">{members.map(m => <div className="scene-member" key={m.id}><span>{names.get(m.itemId) ?? `Item ${m.itemId}`}<small>{names.has(m.itemId) ? 'World item' : 'Description unavailable'}</small></span><Button disabled={locked || changed} onClick={() => void membership(m.itemId, false)}>Remove</Button></div>)}{!members.length && <p>No items in this scene yet.</p>}</div>
         {next && <Button disabled={locked} onClick={() => { pages.current++; void sceneWatch.current?.refresh(); }}>More items</Button>}
         <h3>Add to this scene</h3><label>Catalog<select aria-label="Item catalog" disabled={locked} value={catalog?.key ?? ''} onChange={e => { setCatalogKey(e.target.value); setSearchAfter(null); }}>{catalogs.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}</select></label>

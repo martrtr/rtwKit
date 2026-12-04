@@ -166,7 +166,10 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
             if s.task != Some(handle) {
                 return;
             }
-            let now = host::monotonic_millis().unwrap_or(u64::MAX);
+            // Clock contention says nothing about the age of an upload.
+            let Ok(now) = host::monotonic_millis() else {
+                return;
+            };
             s.uploads.retain(|_, u| {
                 if now.saturating_sub(u.touched) >= 120_000 {
                     let _ = world_sessions::close_package_transfer(u.handle);

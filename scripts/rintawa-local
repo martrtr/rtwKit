@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Local development entry point; releases keep their ordinary immutable launcher.
+set -euo pipefail
+kit_root="${RTWKIT_SOURCE:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+core_root="${RINTAWA_CORE_SOURCE:-$kit_root/../rintawa}"
+: "${RINTAWA_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/rintawa-rp-2026-11-30}"
+export RINTAWA_HOME
+exec python3 "$kit_root/scripts/local-run.py" --core-source "$core_root" -- "$@"

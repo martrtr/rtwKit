@@ -16,12 +16,14 @@ released independently as an immutable `.rtw` artifact.
 | [settings-ui](packages/settings-ui) | Scoped settings and appearance panels |
 | [package-manager](packages/package-manager) | Local RTW library and scoped configuration |
 | [dice](packages/dice) | Independent Chat composer action/panel |
-| [character](packages/character) | Tavern V2/V3 character import and story onboarding |
+| [character](packages/character) | Native Character profiles, editor and scene cast |
+| [tavern](packages/tavern) | Tavern V2/V3 story source for initial World setup |
 | <img src="packages/chat/logo.png" width="32" height="32" align="middle" alt=""> [chat](packages/chat) | Persistent World conversations |
-| [world-atlas](packages/world-atlas) | Optional location and scene authoring |
+| [world-atlas](packages/world-atlas) | Optional lorebook and location authoring |
 | [scenes](packages/scenes) | Named contexts over arbitrary World items |
 | [memory](packages/memory) | Explicit source-bound observations and authored recollections |
-| [narrator](packages/narrator) | Generic bounded execution runner |
+| [execution](packages/execution) | Generic bounded execution runner |
+| [narrator](packages/narrator) | Native Narrator and World setup |
 | [narrative-policy](packages/narrative-policy) | Replaceable narrative dataflow policy |
 | [narrative-direction](packages/narrative-direction) | Next subject, narration or end |
 | [ai-provider](packages/ai-provider) | Shared OpenAI-compatible provider settings and inference |
@@ -64,3 +66,16 @@ bash scripts/check.sh
 
 See [packages/README.md](packages/README.md) for package metadata and the release
 tag format (`pkg-<slug>-v<version>`).
+
+For a local checkout of Core beside rtwKit, use `scripts/rintawa-local run`.
+This development launcher builds current Core and every local package, imports
+the complete kit and stock template, and refreshes existing selections in the
+chosen home before starting. Unchanged sources reuse hash-verified local builds.
+Named World copies keep their instance IDs, settings, grants and committed data.
+Stop the previous Host before refreshing. A build or refresh failure blocks launch.
+Use `--home PATH` or `RINTAWA_HOME` to choose a home; the local default is
+`~/.local/share/rintawa-rp-2026-11-30`. `RINTAWA_CORE_SOURCE` overrides the sibling
+Core checkout. The regular release CLI does not build local sources.
+
+To use this entry point as your local `rintawa` command, link
+`~/.local/bin/rintawa` to the absolute path of `scripts/rintawa-local`.

@@ -101,6 +101,16 @@ pub enum Call {
     },
     FinishUpload(Handle),
     CancelUpload(Handle),
+    BeginAssetUpload {
+        media_type: String,
+        expected_size: u64,
+    },
+    AppendAssetUpload {
+        handle: Handle,
+        bytes: Vec<u8>,
+    },
+    FinishAssetUpload(Handle),
+    CancelAssetUpload(Handle),
     OpenAsset(AssetRef),
     ReadAsset {
         handle: Handle,
@@ -393,6 +403,10 @@ impl Request {
             | "secret-prompt.status"
             | "secret-prompt.cancel"
             | "secret-prompt.release"
+            | "credentials.begin"
+            | "credentials.status"
+            | "credentials.cancel"
+            | "credentials.release"
             | "secret-prompt.dismiss" => {
                 if serde_json::to_vec(&value)
                     .map_err(|_| "invalid request")?
@@ -538,6 +552,29 @@ impl Request {
             }
             "user-resources.cancel-upload" => {
                 Call::CancelUpload(args::<ResourceHandle>(value)?.handle)
+            }
+            "asset-store.begin-upload" => {
+                let a: Upload = args(value)?;
+                if a.expected_size.0 == 0 || a.expected_size.0 > MAX_FILE_BYTES {
+                    return Err("file too large");
+                }
+                Call::BeginAssetUpload {
+                    media_type: a.media_type,
+                    expected_size: a.expected_size.0,
+                }
+            }
+            "asset-store.append-upload" => {
+                let a: Append = args(value)?;
+                Call::AppendAssetUpload {
+                    handle: a.handle,
+                    bytes: decode_bytes(&a.bytes, MAX_CHUNK_BYTES)?,
+                }
+            }
+            "asset-store.finish-upload" => {
+                Call::FinishAssetUpload(args::<ResourceHandle>(value)?.handle)
+            }
+            "asset-store.cancel-upload" => {
+                Call::CancelAssetUpload(args::<ResourceHandle>(value)?.handle)
             }
             "asset-store.open-asset" => Call::OpenAsset(args::<Open>(value)?.reference),
             "asset-store.read-asset" => {
@@ -803,6 +840,42 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn asset_upload_is_bounded_and_uses_its_own_lifecycle() {
+        assert!(matches!(
+            Request::decode(&request(
+                "asset-store.begin-upload",
+                json!({"mediaType":"image/png","name":null,"expectedSize":"100"})
+            ))
+            .unwrap()
+            .call,
+            Call::BeginAssetUpload {
+                expected_size: 100,
+                ..
+            }
+        ));
+        for size in ["0", "33554433"] {
+            assert!(
+                Request::decode(&request(
+                    "asset-store.begin-upload",
+                    json!({"mediaType":"image/png","name":null,"expectedSize":size})
+                ))
+                .is_err()
+            );
+        }
+        assert!(matches!(
+            Request::decode(&request("asset-store.finish-upload", json!({"handle":"4"})))
+                .unwrap()
+                .call,
+            Call::FinishAssetUpload(Handle(4))
+        ));
+        assert!(matches!(
+            Request::decode(&request("asset-store.cancel-upload", json!({"handle":"4"})))
+                .unwrap()
+                .call,
+            Call::CancelAssetUpload(Handle(4))
+        ));
+    }
+    #[test]
     fn handles_are_lossless_strings_and_authority_fields_are_rejected() {
         let decoded = Request::decode(&request(
             "transport.poll-query",
@@ -900,7 +973,7 @@ mod tests {
     #[test]
     fn template_creation_with_permissions_requires_shell_and_object() {
         let method = "world-sessions.create-from-template-with-permissions";
-        let arguments = json!({"request":{"digest":"sha256:exact","title":"story","approveRuntimePermissions":true,"permissions":[]}});
+        let arguments = json!({"request":{"worldId":"00000000-0000-4000-8000-000000000001","digest":"sha256:exact","title":"story","approveRuntimePermissions":true,"permissions":[]}});
         let call = Request::decode(&request(method, arguments)).unwrap().call;
         assert!(call.shell_only());
         assert!(matches!(call, Call::CreateFromTemplateWithPermissions(_)));
@@ -1115,7 +1188,7 @@ mod execution_boundary_tests {
     }
     #[test]
     fn exact_lookup_cannot_supply_another_scope_or_activation() {
-        let valid = serde_json::json!({"id":"rintawa.inference.text","version":1,"instanceId":"ai-secondary","componentId":"backend"});
+        let valid = serde_json::json!({"id":"rintawa.inference.text","version":2,"instanceId":"ai-secondary","componentId":"backend"});
         assert!(matches!(
             Request::decode(&request("runtime-context.resolve-provider", valid.clone()))
                 .unwrap()

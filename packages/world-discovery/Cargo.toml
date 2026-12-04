@@ -1,0 +1,19 @@
+[package]
+name = "rintawa-world-discovery"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+[lib]
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1.26", features = ["serde"] }
+wit-bindgen = "=0.57.1"
+rintawa-execution-contracts = { path = "../../crates/execution-contracts" }
+rintawa-domain-operations = { path = "../../crates/domain-operations" }
+
+rintawa-discovery-contracts = { path = "../../crates/discovery-contracts" }

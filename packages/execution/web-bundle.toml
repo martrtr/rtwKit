@@ -1,0 +1,6 @@
+entry = "web/index.html"
+title = "Execution"
+launchable = false
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"id":"execution","title":"Execution","order":25}'

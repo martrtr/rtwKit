@@ -5,7 +5,7 @@ const provider={instanceId:'owner',componentId:'backend',activation:'7'};
 const descriptor={actionPoint:'owner/action/v1',actions:[{id:'inspect',label:'Inspect',order:0}]};
 const reply=(value,source=provider)=>({provider:source,payload:new TextEncoder().encode(JSON.stringify(value))});
 const envelope=value=>[new TextEncoder().encode(JSON.stringify({ok:true,value}))];
-const context={conversationId:'00000000-0000-7000-8000-000000000001',messageId:'00000000-0000-7000-8000-000000000002',expectedRevision:'1',entryId:'00000000-0000-7000-8000-000000000003',conversationRevision:'1',sourceFormat:'rintawa.chat.source@1',sourceHeadEntryId:'00000000-0000-7000-8000-000000000003'};
+const context={conversationId:'00000000-0000-7000-8000-000000000001',messageId:'00000000-0000-7000-8000-000000000002',expectedRevision:'1',entryId:'00000000-0000-7000-8000-000000000003',conversationRevision:'1',sourceFormat:'rintawa.chat.source@3',sourceHeadEntryId:'00000000-0000-7000-8000-000000000003'};
 test('backend actions retain only Native source and reject duplicate/malformed descriptors as a whole',async()=>{
  let value=await messageActions({querySourced:async()=>[reply(descriptor)]});assert.deepEqual(value.items[0].provider,provider);assert.equal(value.items[0].point,descriptor.actionPoint);
  for(const replies of [[reply(descriptor),reply(descriptor)],[reply({...descriptor,instanceId:'forged'})],[reply({...descriptor,actionPoint:'other/**'})],[reply({...descriptor,actions:[descriptor.actions[0],descriptor.actions[0]]})],[reply({...descriptor,actions:[{id:'x',label:'x',order:Infinity}]})]]){value=await messageActions({querySourced:async()=>replies});assert.deepEqual(value.items,[]);assert.ok(value.rejected);}

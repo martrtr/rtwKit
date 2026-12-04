@@ -142,7 +142,7 @@ pub fn inspect(g: &impl Graph, subscription: Uuid) -> Result<Value> {
     Ok(json!({"subscriptionId":subscription,"state":state(g,subscription)?}))
 }
 fn set(id: Uuid, key: &str, data: impl Serialize) -> Value {
-    json!({"operation":"set-property","item":id,"key":{"id":key.strip_suffix("@1").unwrap(),"version":1},"data":data})
+    model::set(id, key, data)
 }
 fn active(g: &impl Graph, id: Uuid, expected: &str) -> Result<State> {
     let mut s = state(g, id)?.ok_or("affect-disabled")?;

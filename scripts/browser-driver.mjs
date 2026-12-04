@@ -63,9 +63,12 @@ export class CDP {
         if (!await this.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`, context)) continue;
         // Root owns these iframe elements even when Chromium puts their
         // execution contexts in a separate target (OOPIF).
-        const owner = await this.call('DOM.getFrameOwner', { frameId: context.auxData.frameId });
         let visible = false;
-        try { const box = await this.call('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }); visible = box.model.width > 0 && box.model.height > 0; } catch {}
+        try {
+          const owner = await this.call('DOM.getFrameOwner', { frameId: context.auxData.frameId });
+          const box = await this.call('DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
+          visible = box.model.width > 0 && box.model.height > 0;
+        } catch { /* A nested OOPIF owner may belong to another target; its live context is still usable. */ }
         result.push({ context, visible });
       } catch { /* Detached contexts are not current application panels. */ }
     }

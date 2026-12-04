@@ -14,9 +14,9 @@ use crate::{
 wit_bindgen::generate!({ path:"../../wit",world:"runtime-provider-task-plugin" });
 use exports::rintawa::engine::target_provider::{ComponentDescriptor, Error as TargetError};
 use rintawa::engine::{
-    asset_store, execution_targets, host, network, preferences, registration, runtime_context,
-    runtime_policy, runtime_tasks, secret_administration, secret_prompt, transport, user_resources,
-    world_sessions,
+    asset_store, credentials, execution_targets, host, network, preferences, registration,
+    runtime_context, runtime_policy, runtime_tasks, secret_administration, secret_prompt,
+    transport, user_resources, world_sessions,
 };
 const TARGET: &str = "rintawa.runtime.web-bundle@2";
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -507,6 +507,15 @@ host_errors!(preferences::Error, {
 fn host_result<T, E: Into<Failure>>(value: Result<T, E>) -> Result<T, Failure> {
     value.map_err(Into::into)
 }
+// Transport begin errors dispatch nothing (engine.wit). Only these errors
+// can certify that a query request has not started.
+fn query_admission(value: Result<u64, transport::Error>) -> Result<u64, Failure> {
+    value.map_err(|error| {
+        let mut failure: Failure = error.into();
+        failure.invoked = false;
+        failure
+    })
+}
 fn require(resources: &Resources, kind: Kind, handle: Handle) -> Result<u64, Failure> {
     if resources.owns(kind, handle.0) {
         Ok(handle.0)
@@ -515,9 +524,11 @@ fn require(resources: &Resources, kind: Kind, handle: Handle) -> Result<u64, Fai
             Kind::Query | Kind::Queryable | Kind::Incoming => "invalid-handle",
             Kind::Subscription => "unknown-subscription",
             Kind::Upload => "invalid-resource",
-            Kind::Reader => "invalid-asset",
+            Kind::Reader | Kind::AssetUpload => "invalid-asset",
             Kind::Package => "not-found",
-            Kind::SecretOperation | Kind::SecretPrompt | Kind::WorldCommand => "invalid-handle",
+            Kind::SecretOperation | Kind::SecretPrompt | Kind::Credentials | Kind::WorldCommand => {
+                "invalid-handle"
+            }
         }))
     }
 }
@@ -618,7 +629,8 @@ impl State {
         connection: u64,
     ) -> Result<Value, Failure> {
         self.reconcile_prompts();
-        let prompt = method.starts_with("secret-prompt.");
+        let credential = method.starts_with("credentials.");
+        let prompt = method.starts_with("secret-prompt.") || credential;
         let action = method.rsplit('.').next().unwrap_or("");
         if action == "dismiss" {
             let id = args
@@ -637,6 +649,16 @@ impl State {
         }
         if action == "begin" {
             if prompt {
+                if credential {
+                    if args.get("credential").is_none() {
+                        return Err(Failure::reject("invalid-request"));
+                    }
+                    let text = serde_json::to_string(args)
+                        .map_err(|_| Failure::reject("invalid-request"))?;
+                    let h = host_result(credentials::begin(&text))?;
+                    resources.insert(Kind::Credentials, h, None);
+                    return Ok(json!(Handle(h)));
+                }
                 let shell = self
                     .sessions
                     .channels
@@ -690,7 +712,7 @@ impl State {
             resources.insert(Kind::SecretOperation, h, None);
             return Ok(json!(Handle(h)));
         }
-        let (h, reference) = if prompt {
+        let (h, reference) = if prompt && !credential {
             let id = args
                 .get("reference")
                 .and_then(Value::as_str)
@@ -713,7 +735,9 @@ impl State {
         if args.as_object().is_none_or(|a| a.len() != 1) {
             return Err(Failure::reject("invalid-request"));
         }
-        let kind = if prompt {
+        let kind = if credential {
+            Kind::Credentials
+        } else if prompt {
             Kind::SecretPrompt
         } else {
             Kind::SecretOperation
@@ -721,7 +745,9 @@ impl State {
         require(resources, kind, Handle(h))?;
         match action {
             "status" => {
-                let result = if prompt {
+                let result = if credential {
+                    host_result(credentials::status(h))?
+                } else if prompt {
                     host_result(secret_prompt::status(h))?
                 } else {
                     host_result(secret_administration::status(h))?
@@ -729,7 +755,9 @@ impl State {
                 serde_json::from_str(&result).map_err(|_| Failure::reject("protocol-error"))
             }
             "cancel" => {
-                if prompt {
+                if credential {
+                    host_result(credentials::cancel(h))?
+                } else if prompt {
                     host_result(secret_prompt::cancel(h))?
                 } else {
                     host_result(secret_administration::cancel(h))?
@@ -737,7 +765,9 @@ impl State {
                 Ok(Value::Null)
             }
             "release" => {
-                if prompt {
+                if credential {
+                    host_result(credentials::release(h))?
+                } else if prompt {
                     host_result(secret_prompt::release(h))?
                 } else {
                     host_result(secret_administration::release(h))?
@@ -775,12 +805,17 @@ impl State {
                     let _ = secret_prompt::cancel(handle);
                     host_result(secret_prompt::release(handle))
                 }
+                Kind::Credentials => {
+                    let _ = credentials::cancel(handle);
+                    host_result(credentials::release(handle))
+                }
                 Kind::Query => host_result(transport::close_query(handle)),
                 Kind::Queryable => host_result(transport::close_queryable(handle)),
                 Kind::Incoming => host_result(transport::reply_query(handle, None)),
                 Kind::Subscription => host_result(transport::unsubscribe(handle)),
                 Kind::Upload => host_result(user_resources::cancel_upload(handle)),
                 Kind::Reader => host_result(asset_store::close_asset(handle)),
+                Kind::AssetUpload => host_result(asset_store::cancel_upload(handle)),
                 Kind::Package => host_result(world_sessions::close_package_transfer(handle)),
                 Kind::WorldCommand => host_result(world_sessions::close_command(handle)),
             };
@@ -828,14 +863,14 @@ impl State {
             }
             Call::CloseWorldCommand(handle)=>{let h=require(resources,Kind::WorldCommand,*handle)?;host_result(world_sessions::close_command(h))?;resources.remove(Kind::WorldCommand,h);Value::Null}
             Call::Secret{method,args}=>self.secret_call(request,method,args,resources,connection)?,
-            Call::BeginQuery {point,payload}=>{let h=host_result(transport::begin_query(point,payload))?;resources.insert(Kind::Query,h,None);json!(Handle(h))}
+            Call::BeginQuery {point,payload}=>{let h=query_admission(transport::begin_query(point,payload))?;resources.insert(Kind::Query,h,None);json!(Handle(h))}
             Call::BeginQueryTo {point,payload,expected} | Call::BeginQueryPeer {point,payload,expected}=>{
                 let target=runtime_context::Principal {
                     instance_id:expected.instance_id.clone(),
                     component_id:expected.component_id.clone(),
                     activation:expected.activation.0,
                 };
-                let h=host_result(if matches!(request.call, Call::BeginQueryPeer {..}) { transport::begin_query_peer(point,payload,&target) } else { transport::begin_query_to(point,payload,&target) })?;
+                let h=query_admission(if matches!(request.call, Call::BeginQueryPeer {..}) { transport::begin_query_peer(point,payload,&target) } else { transport::begin_query_to(point,payload,&target) })?;
                 resources.insert(Kind::Query,h,None);
                 json!(Handle(h))
             }
@@ -894,6 +929,10 @@ impl State {
                 json!({"id":reference.id,"size":Handle(reference.size),"mediaType":reference.media_type,"name":reference.name})
             }
             Call::CancelUpload(h)=>{let h=require(resources,Kind::Upload,*h)?;host_result(user_resources::cancel_upload(h))?;resources.remove(Kind::Upload,h);Value::Null}
+            Call::BeginAssetUpload{media_type,expected_size}=>{let h=host_result(asset_store::begin_upload(media_type,*expected_size))?;resources.insert(Kind::AssetUpload,h,None);json!(Handle(h))}
+            Call::AppendAssetUpload{handle,bytes}=>{let h=require(resources,Kind::AssetUpload,*handle)?;host_result(asset_store::append_upload(h,bytes))?;Value::Null}
+            Call::FinishAssetUpload(handle)=>{let h=require(resources,Kind::AssetUpload,*handle)?;let reference=host_result(asset_store::finish_upload(h))?;resources.remove(Kind::AssetUpload,h);json!({"digest":reference.digest,"size":reference.size.to_string(),"mediaType":reference.media_type})}
+            Call::CancelAssetUpload(handle)=>{let h=require(resources,Kind::AssetUpload,*handle)?;host_result(asset_store::cancel_upload(h))?;resources.remove(Kind::AssetUpload,h);Value::Null}
             Call::OpenAsset(reference)=> {let h=host_result(asset_store::open_asset(&asset(reference.clone())))?;resources.insert(Kind::Reader,h,None);json!(Handle(h))}
             Call::ReadAsset {handle,maximum_bytes}=>{let h=require(resources,Kind::Reader,*handle)?;json!(wire::encode_bytes(&host_result(asset_store::read_asset(h,*maximum_bytes))?))}
             Call::CloseAsset(h)=>{let h=require(resources,Kind::Reader,*h)?;host_result(asset_store::close_asset(h))?;resources.remove(Kind::Reader,h);Value::Null}

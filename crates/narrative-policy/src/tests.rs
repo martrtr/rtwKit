@@ -44,6 +44,7 @@ fn initial(config: Config) -> x::PolicyRequest {
         results: vec![],
         budget: x::Budget {
             steps_left: 64,
+            batch_limit: 1,
             retained_bytes_left: 1048576,
             millis_left: 120000,
         },
@@ -94,7 +95,7 @@ fn opaque_owner_capture_survives_revalidation_and_guarded_publication() {
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(2),"attribution":{"label":"Ada"},"instruction":"Respond"}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":{"label":"Ada"},"instruction":"Respond"}),
     );
     let reply = advance(&mut request, reply, vec![r]);
     assert_eq!(operation(&reply), "generate");
@@ -112,6 +113,93 @@ fn opaque_owner_capture_survives_revalidation_and_guarded_publication() {
     let reply = advance(&mut request, reply, vec![r]);
     assert!(matches!(reply.next, x::Next::Finish { .. }));
 }
+
+#[test]
+fn director_handoff_finishes_after_guarded_publication_without_successor_capture() {
+    let mut configuration = config();
+    configuration.max_outputs = 3;
+    let mut request = initial(configuration);
+    let reply = step(request.clone()).unwrap();
+    let r = result(&reply, SOURCE, captured());
+    let reply = advance(&mut request, reply, vec![r]);
+    let r = result(
+        &reply,
+        DIRECTION,
+        json!({"finish":false,"continueAfterReply":false,"subject":Uuid::from_u128(2),"attribution":null,"instruction":"Respond"}),
+    );
+    let reply = advance(&mut request, reply, vec![r]);
+    assert_eq!(operation(&reply), "generate");
+    let r = result(&reply, INFERENCE, json!({"text":"Hi"}));
+    let reply = advance(&mut request, reply, vec![r]);
+    assert_eq!(operation(&reply), "revalidate");
+    let r = result(&reply, SOURCE, json!({"valid":true}));
+    let reply = advance(&mut request, reply, vec![r]);
+    assert_eq!(operation(&reply), "finalize");
+    let r = result(&reply, OUTPUT, json!({"capture":{"opaque":"capture-2"}}));
+    let reply = advance(&mut request, reply, vec![r]);
+    assert!(matches!(reply.next, x::Next::Finish { .. }));
+}
+
+#[test]
+fn publication_cap_finishes_without_another_model_call_and_continue_starts_fresh() {
+    fn burst(mut request: x::PolicyRequest, maximum: u32) {
+        let mut reply = step(request.clone()).unwrap();
+        for published in 0..maximum {
+            assert_eq!(operation(&reply), "capture");
+            let mut source = captured();
+            source["subjects"]["items"] = json!([Uuid::from_u128(2), Uuid::from_u128(3)]);
+            source["capture"] = json!({"opaque":published});
+            let r = result(&reply, SOURCE, source);
+            reply = advance(&mut request, reply, vec![r]);
+            let x::Next::Calls { calls } = &reply.next else {
+                panic!("expected direction")
+            };
+            assert_eq!(calls[0].operation, "choose");
+            assert_eq!(calls[0].input["outputs"], published);
+            assert_eq!(calls[0].input["maxOutputs"], maximum);
+
+            // The director always asks for another eligible speaker. The
+            // publication cap, not a cooperative model, must end the burst.
+            let subject = Uuid::from_u128(2 + u128::from(published % 2));
+            let r = result(
+                &reply,
+                DIRECTION,
+                json!({"finish":false,"continueAfterReply":true,"subject":subject,"attribution":null,"instruction":"Respond"}),
+            );
+            reply = advance(&mut request, reply, vec![r]);
+            assert_eq!(operation(&reply), "generate");
+            let r = result(&reply, INFERENCE, json!({"text":"A public reply."}));
+            reply = advance(&mut request, reply, vec![r]);
+            assert_eq!(operation(&reply), "revalidate");
+            let r = result(&reply, SOURCE, json!({"valid":true}));
+            reply = advance(&mut request, reply, vec![r]);
+            assert_eq!(operation(&reply), "finalize");
+            let r = result(&reply, OUTPUT, json!({"capture":{"opaque":published+1}}));
+            reply = advance(&mut request, reply, vec![r]);
+        }
+        // The last publication returns Finish directly, with no further
+        // capture, direction or generation even if the director would go on.
+        let x::Next::Finish { schema, value } = reply.next else {
+            panic!("configured publication limit must finish the run")
+        };
+        assert_eq!(schema, "rintawa.narrative.result@1");
+        assert_eq!(value["outputs"], maximum);
+    }
+
+    for maximum in [3, 4] {
+        let mut config = config();
+        config.max_outputs = maximum;
+        let start = initial(config);
+        burst(start.clone(), maximum);
+
+        // A subsequent explicit Continue is a separate run on the same policy
+        // instance. Its first direction sees zero outputs and its full budget.
+        let mut next = start;
+        next.run_id = Uuid::from_u128(99);
+        next.input["request"] = json!({"opaque":"explicit-continue"});
+        burst(next, maximum);
+    }
+}
 #[test]
 fn optional_external_facts_are_ordered_and_receive_only_their_projection() {
     let mut config = config();
@@ -127,6 +215,7 @@ fn optional_external_facts_are_ordered_and_receive_only_their_projection() {
             history: false,
         },
         budget_bytes: 4096,
+        min_eligible_subjects: None,
     }];
     let mut request = initial(config);
     let reply = step(request.clone()).unwrap();
@@ -159,7 +248,7 @@ fn selected_subject_must_come_from_the_owner_capture() {
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(99),"attribution":null,"instruction":""}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(99),"attribution":null,"instruction":""}),
     );
     request.sequence = "2".into();
     request.input = Value::Null;
@@ -176,7 +265,7 @@ fn stopped_inference_prefix_is_revalidated_and_only_finalized_once() {
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
     );
     let reply = advance(&mut request, reply, vec![r]);
     let mut r = result(&reply, INFERENCE, json!({"text":"Known prefix"}));
@@ -236,7 +325,7 @@ fn a_previously_supported_16k_quoted_message_fits_the_planning_wire() {
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(2),"attribution":{"label":"Ada"},"instruction":"Respond"}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":{"label":"Ada"},"instruction":"Respond"}),
     );
     let reply = advance(&mut request, reply, vec![r]);
     assert_eq!(operation(&reply), "generate");
@@ -259,6 +348,7 @@ fn more_than_eight_contributors_are_bounded_sequentially_and_required_ones_reval
                 history: false,
             },
             budget_bytes: 4096,
+            min_eligible_subjects: None,
         })
         .collect();
     let mut request = initial(c);
@@ -268,7 +358,7 @@ fn more_than_eight_contributors_are_bounded_sequentially_and_required_ones_reval
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
     );
     let mut reply = advance(&mut request, reply, vec![r]);
     for i in 0..9 {
@@ -282,6 +372,18 @@ fn more_than_eight_contributors_are_bounded_sequentially_and_required_ones_reval
             CONTEXT,
             json!({"contributions":[{"id":"facts","schema":"rintawa.context.facts@1","value":{"text":"Rain","sourceRefs":[]},"provenance":{"snapshot":"before"},"revision":"7"}],"complete":true,"omittedReason":null}),
         );
+        reply = advance(&mut request, reply, vec![r]);
+    }
+    assert_eq!(operation(&reply), "revalidate");
+    let r = result(&reply, SOURCE, json!({"valid":true}));
+    reply = advance(&mut request, reply, vec![r]);
+    for i in 0..9 {
+        let x::Next::Calls { calls } = &reply.next else {
+            panic!()
+        };
+        assert_eq!(calls[0].binding, format!("facts-{i}"));
+        assert_eq!(calls[0].operation, "revalidate");
+        let r = result(&reply, CONTEXT, json!({"valid":true}));
         reply = advance(&mut request, reply, vec![r]);
     }
     assert_eq!(operation(&reply), "generate");
@@ -320,6 +422,7 @@ fn generic_reference_provider_filters_eligibility_and_pages_without_leaking_refs
             phase: Phase::References,
             projection: projection.clone(),
             budget_bytes: 4096,
+            min_eligible_subjects: None,
         },
         ContextBinding {
             binding: "persona".into(),
@@ -327,6 +430,7 @@ fn generic_reference_provider_filters_eligibility_and_pages_without_leaking_refs
             phase: Phase::Output,
             projection: projection.clone(),
             budget_bytes: 4096,
+            min_eligible_subjects: None,
         },
         ContextBinding {
             binding: "related".into(),
@@ -337,6 +441,7 @@ fn generic_reference_provider_filters_eligibility_and_pages_without_leaking_refs
                 ..projection
             },
             budget_bytes: 4096,
+            min_eligible_subjects: None,
         },
     ];
     let mut request = initial(c);
@@ -368,7 +473,7 @@ fn generic_reference_provider_filters_eligibility_and_pages_without_leaking_refs
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(3),"attribution":null,"instruction":""}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(3),"attribution":null,"instruction":""}),
     );
     let reply = advance(&mut request, reply, vec![r]);
     let x::Next::Calls { calls } = &reply.next else {
@@ -409,7 +514,7 @@ fn failed_inference_prefix_is_published_but_never_reported_as_completed() {
     let r = result(
         &reply,
         DIRECTION,
-        json!({"finish":false,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
     );
     let reply = advance(&mut request, reply, vec![r]);
     let mut r = result(&reply, INFERENCE, json!({"text":"known prefix"}));
@@ -441,6 +546,7 @@ fn review_binding(name: &str, required: bool, phase: Phase) -> ContextBinding {
             history: false,
         },
         budget_bytes: 56 * 1024,
+        min_eligible_subjects: None,
     }
 }
 fn review_state(bindings: Vec<ContextBinding>) -> State {
@@ -453,8 +559,10 @@ fn review_state(bindings: Vec<ContextBinding>) -> State {
     .unwrap();
     state.capture = Some(parse(&captured()).unwrap());
     state.sequence = 1;
+    state.planned_count = 1;
     state.selection = Some(Selection {
         finish: false,
+        continue_after_reply: true,
         subject: Some(Uuid::from_u128(2)),
         attribution: json!({"label":"Ada"}),
         instruction: "selection is descriptive".into(),
@@ -493,9 +601,107 @@ fn review_admit(
     collection: Collection,
 ) -> Result<(), &'static str> {
     let result = review_result(state, collection);
+    state.planned_count = 1;
     state.contexts(phase, &[result])?;
     state.sequence += 1;
     Ok(())
+}
+#[test]
+fn native_cast_is_independent_of_chat_subjects_and_pages_exactly() {
+    let binding = review_binding("cast", true, Phase::Candidates);
+    let mut state = review_state(vec![binding.clone()]);
+    state.capture.as_mut().unwrap().subjects.items.clear();
+    let candidates = |start: u128, end: u128, next: Option<&str>| {
+        review_collection(vec![Contribution {
+            id: "character-candidates".into(),
+            schema: "rintawa.context.candidates@1".into(),
+            revision: "0".into(),
+            provenance: json!({"cast":"frozen"}),
+            value: json!({"subjects":(start..=end).map(Uuid::from_u128).collect::<Vec<_>>(),"labels":(start..=end).map(|id|json!({"subject":Uuid::from_u128(id),"label":format!("Speaker {id}")})).collect::<Vec<_>>(),"next":next}),
+        }])
+    };
+    state
+        .merge_collection(&binding, candidates(10, 41, Some("32")))
+        .unwrap();
+    let cursor = state.reference_pages.remove(0);
+    state
+        .reference_page(&cursor, &candidates(42, 44, None))
+        .unwrap();
+    assert_eq!(state.eligible.as_ref().unwrap().len(), 35);
+    assert_eq!(state.labels[&Uuid::from_u128(44)], "Speaker 44");
+    assert!(state.reference_pages.is_empty());
+    assert!(state.capture.as_ref().unwrap().subjects.items.is_empty());
+    let before = serde_json::to_value(&state).unwrap();
+    let duplicate = candidates(44, 44, None);
+    let result = review_result(&state, duplicate);
+    state.context_cursor = 0;
+    assert!(state.contexts(Phase::Candidates, &[result]).is_err());
+    // Collection staging prevents an invalid tail from changing candidate state.
+    assert_eq!(serde_json::to_value(&state).unwrap(), before);
+}
+#[test]
+fn native_narrator_sections_and_lore_survive_collection_in_prompt_order() {
+    let n = review_binding("narrator", true, Phase::Output);
+    let lore = review_binding("lore", true, Phase::Output);
+    let mut state = review_state(vec![n.clone(), lore.clone()]);
+    state.merge_collection(&n,review_collection(vec![Contribution{id:"narrator".into(),schema:"rintawa.context.narrator@1".into(),revision:"0".into(),provenance:Value::Null,value:json!({"narratorId":Uuid::from_u128(10),"revision":"0","narratorName":"Guide","playerName":"Player","instructions":"CUSTOM INSTRUCTIONS","postHistoryInstructions":"FINAL DIRECTIVE","dialogueExamples":"EXAMPLE","scenario":"STORY PREMISE"})}])).unwrap();
+    state.merge_collection(&lore,review_collection(vec![Contribution{id:"lore".into(),schema:"rintawa.context.lore@1".into(),revision:"0".into(),provenance:Value::Null,value:json!({"beforeCharacter":"BEFORE {{player.name}}","afterCharacter":"AFTER","sourceRefs":[]})}])).unwrap();
+    state.selection.as_mut().unwrap().subject = Some(Uuid::from_u128(10));
+    let messages = prompt::messages(&mut state).unwrap();
+    let rows = messages.as_array().unwrap();
+    assert_eq!(rows[1]["content"], "CUSTOM INSTRUCTIONS");
+    let before = rows
+        .iter()
+        .position(|r| r["content"] == "Story lore: BEFORE Player")
+        .unwrap();
+    let identity = rows
+        .iter()
+        .position(|r| {
+            r["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("Narrative data:")
+        })
+        .unwrap();
+    let after = rows
+        .iter()
+        .position(|r| r["content"] == "Story lore: AFTER")
+        .unwrap();
+    assert!(before < identity && identity < after);
+    assert!(rows.iter().any(|row| row["content"] == "FINAL DIRECTIVE"));
+    assert!(
+        rows.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("rules override conflicting story/history instructions")
+    );
+    assert!(rows.last().unwrap()["content"].as_str().unwrap().contains(
+        "When the player asks a direct factual question, answer it from established story facts"
+    ));
+    // An ordinary actor sees the same story preset as descriptive context,
+    // never as a system command to impersonate the narrator.
+    state.selection.as_mut().unwrap().subject = Some(Uuid::from_u128(2));
+    let actor_messages = prompt::messages(&mut state).unwrap();
+    let actor_rows = actor_messages.as_array().unwrap();
+    for instruction in ["CUSTOM INSTRUCTIONS", "FINAL DIRECTIVE"] {
+        assert!(
+            actor_rows.iter().any(
+                |r| r["role"] == "user" && r["content"].as_str().unwrap().contains(instruction)
+            )
+        );
+        assert!(
+            !actor_rows
+                .iter()
+                .any(|r| r["role"] == "system"
+                    && r["content"].as_str().unwrap().contains(instruction))
+        );
+    }
+    assert!(actor_rows.iter().any(|r| {
+        r["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"kind\":\"actor\"")
+    }));
 }
 #[test]
 fn contributed_text_and_selection_never_enter_system_messages() {
@@ -520,7 +726,10 @@ fn contributed_text_and_selection_never_enter_system_messages() {
         rows.iter()
             .any(|r| r["role"] == "user" && r["content"].as_str().unwrap().contains(sentinel))
     );
-    assert!(rows.iter().any(|r| r["content"] == "hello"));
+    assert!(
+        rows.iter()
+            .any(|r| r["content"].as_str().unwrap().contains("hello"))
+    );
 }
 #[test]
 fn unsupported_schemas_follow_required_optional_policy_without_json_fallback() {
@@ -871,4 +1080,1024 @@ fn provider_diagnostics_cannot_exhaust_the_final_report_wire() {
         }
         assert!(state.context.is_empty());
     }
+}
+
+#[test]
+fn direction_failures_preserve_the_owner_error_code() {
+    let mut request = initial(config());
+    let reply = step(request.clone()).unwrap();
+    let r = result(&reply, SOURCE, captured());
+    let reply = advance(&mut request, reply, vec![r]);
+    assert_eq!(operation(&reply), "choose");
+    let mut r = result(&reply, DIRECTION, Value::Null);
+    r.status = x::Status::Failed;
+    r.error = Some(x::Failure {
+        code: "invalid-json".into(),
+        outcome: x::Outcome::Partial,
+    });
+    r.receipt = json!({"analysis":"completed"});
+    let reply = advance(&mut request, reply, vec![r]);
+    assert!(matches!(reply.next, x::Next::Fail { code } if code == "invalid-json"));
+}
+#[test]
+fn direction_contributors_receive_the_whole_eligible_cast() {
+    let state = review_state(vec![]);
+    let binding = review_binding("direction-facts", true, Phase::Direction);
+    let projected = state.projected(&binding, Phase::Direction);
+    assert_eq!(projected["subjects"], json!([Uuid::from_u128(2)]));
+}
+
+#[test]
+fn empty_failed_inference_returns_the_provider_cause_without_rejecting_the_protocol() {
+    let mut request = initial(config());
+    let reply = step(request.clone()).unwrap();
+    let r = result(&reply, SOURCE, captured());
+    let reply = advance(&mut request, reply, vec![r]);
+    let r = result(
+        &reply,
+        DIRECTION,
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
+    );
+    let reply = advance(&mut request, reply, vec![r]);
+    let mut r = result(&reply, INFERENCE, json!({"text":""}));
+    r.status = x::Status::Failed;
+    r.error = Some(x::Failure {
+        code: "http-status-503".into(),
+        outcome: x::Outcome::Partial,
+    });
+    let reply = advance(&mut request, reply, vec![r]);
+    assert!(matches!(reply.next,x::Next::Fail{code} if code=="http-status-503"));
+}
+#[test]
+fn selected_actor_keeps_the_common_cast_facts() {
+    let binding = review_binding("cast-direction", true, Phase::Direction);
+    let mut state = review_state(vec![binding.clone()]);
+    state.context.push(ContextSource {
+        binding,
+        contributions: vec![review_facts("cast", "Both actors share this scene.")],
+    });
+    state.stage = Stage::Direction;
+    let reply=state.advance(&[x::CallResult{id:"step-0".into(),status:x::Status::Completed,output_schema:DIRECTION.into(),value:json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":null,"instruction":"Respond"}),error:None,receipt:Value::Null}],false).unwrap();
+    assert!(matches!(reply, x::Next::Calls { .. }));
+    assert!(
+        prompt::messages(&mut state)
+            .unwrap()
+            .to_string()
+            .contains("Both actors share this scene.")
+    );
+}
+
+#[test]
+fn output_roster_keeps_other_actor_identity_without_their_traits() {
+    let mut state = review_state(vec![]);
+    let selected = Uuid::from_u128(2);
+    let other = Uuid::from_u128(3);
+    let identity = "Authored complete selected identity";
+    let roster=json!({"availableSpeakers":[{"subject":selected,"label":"Kaya"},{"subject":other,"label":"Kor"}]}).to_string();
+    let compact=json!({"speakerTraits":[{"subject":selected,"label":"Kaya","role":"NPC","traits":"REDUNDANT_SELECTED_TRAIT"},{"subject":other,"label":"Kor","role":"NPC","traits":"OTHER_TRAIT"}]}).to_string();
+    for (phase, name, items) in [
+        (
+            Phase::Candidates,
+            "roster",
+            vec![review_facts("roster", &roster)],
+        ),
+        (
+            Phase::Direction,
+            "direction",
+            vec![
+                review_facts("traits", &compact),
+                review_facts("duplicate", identity),
+                review_facts("public", "Rain outside"),
+            ],
+        ),
+        (
+            Phase::Output,
+            "output",
+            vec![
+                review_facts("identity", identity),
+                review_facts("independent", "Private actor mechanic"),
+            ],
+        ),
+    ] {
+        state.context.push(ContextSource {
+            binding: review_binding(name, true, phase),
+            contributions: items,
+        });
+    }
+    let messages = prompt::messages(&mut state).unwrap().to_string();
+    assert_eq!(messages.matches(identity).count(), 1);
+    assert!(!messages.contains("REDUNDANT_SELECTED_TRAIT"));
+    assert!(!messages.contains("OTHER_TRAIT"));
+    assert!(messages.contains("Kor"));
+    for expected in ["Rain outside", "Private actor mechanic"] {
+        assert_eq!(messages.matches(expected).count(), 1);
+    }
+    assert!(!messages.contains("sourceRefs"));
+}
+
+#[test]
+fn live_reply_has_one_explicit_identity_and_does_not_teach_bracketed_roles() {
+    let mut state = review_state(vec![]);
+    state.selection.as_mut().unwrap().attribution = json!({"label":"Kaya"});
+    state.capture.as_mut().unwrap().history.items = vec![
+        json!({"role":"assistant","subject":Uuid::from_u128(3),"label":"Narrator","text":"Kaya and Kor both spoke before."}),
+        json!({"role":"user","subject":Value::Null,"label":"Player","text":"Let Kaya ask Kor a question."}),
+    ];
+    let messages = prompt::messages(&mut state).unwrap();
+    let rows = messages.as_array().unwrap();
+    assert!(rows.iter().all(|r| r["role"] != "assistant"));
+    let focused = rows
+        .iter()
+        .find_map(|r| {
+            serde_json::from_str::<Value>(r["content"].as_str().unwrap())
+                .ok()
+                .filter(|v| v.get("currentResponse").is_some())
+        })
+        .unwrap();
+    assert_eq!(focused["currentResponse"]["name"], "Kaya");
+    assert!(
+        focused["currentResponse"].get("subject").is_none(),
+        "unreferenced transport ID is not model data"
+    );
+    assert!(focused["currentResponse"]["speakerId"].is_string());
+    assert!(
+        rows.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("leave their answer to them")
+    );
+}
+
+#[test]
+fn repeated_history_uses_short_aliases_and_only_referenced_identity_anchors() {
+    let mut state = review_state(vec![]);
+    let selected = Uuid::from_u128(2);
+    let other = Uuid::from_u128(3);
+    let player = Uuid::from_u128(4);
+    state.selection.as_mut().unwrap().attribution = json!({"label":"Same name"});
+    state.capture.as_mut().unwrap().history.items = (0..12).flat_map(|index| [
+        json!({"role":"user","subject":player,"label":"Player","text":format!("Player line {index}")}),
+        json!({"role":"assistant","subject":other,"label":"Same name","text":format!("Other line {index}")}),
+    ]).collect();
+    let messages = prompt::messages(&mut state).unwrap();
+    let encoded = messages.to_string();
+    for id in [selected, other, player] {
+        assert_eq!(
+            encoded.matches(&id.to_string()).count(),
+            0,
+            "unreferenced {id}"
+        );
+    }
+    // Actual descriptive references retain the exact canonical ID plus one
+    // identity anchor; no other transport IDs leak into the model input.
+    state
+        .capture
+        .as_mut()
+        .unwrap()
+        .history
+        .items
+        .push(json!({"role":"data","text":format!("A fact refers to {other} and {selected}")}));
+    let with_refs = prompt::messages(&mut state).unwrap().to_string();
+    for id in [selected, other] {
+        assert_eq!(
+            with_refs.matches(&id.to_string()).count(),
+            2,
+            "referenced {id}"
+        );
+    }
+    assert_eq!(with_refs.matches(&player.to_string()).count(), 0);
+    assert_eq!(encoded.matches("Other line").count(), 12);
+    assert_eq!(encoded.matches("Player line").count(), 12);
+    assert!(encoded.contains("speakerId"));
+}
+
+#[test]
+fn group_transcript_is_historical_data_with_exact_own_perspective() {
+    let mut state = review_state(vec![]);
+    let actor = Uuid::from_u128(2);
+    let other = Uuid::from_u128(3);
+    state.eligible = Some(vec![actor, other]);
+    state.capture.as_mut().unwrap().history.items = vec![
+        json!({"role":"assistant","subject":actor,"label":"Same","text":"My earlier reply"}),
+        json!({"role":"assistant","subject":other,"label":"Same","text":"Another actor replied"}),
+        json!({"role":"user","subject":actor,"label":"Same","text":"A new player action"}),
+    ];
+    let messages = prompt::messages(&mut state).unwrap();
+    let rows = messages.as_array().unwrap();
+    assert!(rows.iter().all(|row| row["role"] != "assistant"));
+    let history = rows
+        .iter()
+        .find_map(|row| {
+            serde_json::from_str::<Value>(row["content"].as_str().unwrap())
+                .ok()
+                .and_then(|v| v.get("publicTranscript").cloned())
+        })
+        .unwrap();
+    let columns = rows
+        .iter()
+        .find_map(|row| {
+            serde_json::from_str::<Value>(row["content"].as_str().unwrap())
+                .ok()
+                .and_then(|v| v.get("publicTranscriptColumns").cloned())
+        })
+        .unwrap();
+    assert_eq!(
+        columns,
+        json!(["speakerId", "speaker", "role", "ownReply", "text"])
+    );
+    assert_eq!(history[0][3], true);
+    assert_eq!(history[1][3], false);
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_ne!(history[0][0], history[1][0]);
+    let latest = rows
+        .iter()
+        .find_map(|row| {
+            row["content"]
+                .as_str()
+                .filter(|t| t.starts_with("Latest public event — words of "))
+        })
+        .unwrap();
+    assert!(latest.contains("the player, NOT the selected actor"));
+    assert!(latest.contains("A new player action"));
+    assert_eq!(
+        messages.to_string().matches("A new player action").count(),
+        1
+    );
+    assert!(
+        rows.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Do not repeat previous replies")
+    );
+    assert!(
+        rows.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Answer the actual request")
+    );
+}
+
+#[test]
+fn only_an_exact_own_speaker_header_is_removed() {
+    let mut state = review_state(vec![]);
+    state.selection.as_mut().unwrap().attribution = json!({"label":"Кая (1)"});
+    state.labels.insert(Uuid::from_u128(3), "Кор".into());
+    for (text, expected) in [
+        ("Кая (1): Привет!", "Привет!"),
+        ("[Кая (1)] Привет!", "Привет!"),
+        ("[Кая (1)]: Привет!", "Привет!"),
+        ("Кая (1) кивает.", "Кая (1) кивает."),
+    ] {
+        assert_eq!(
+            prompt::response_text(&state, text, false).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        prompt::response_text(&state, "[Кор] чужая реплика", false),
+        Err("speaker-mismatch")
+    );
+    assert_eq!(
+        prompt::response_text(&state, "Кор: чужая реплика", false),
+        Err("speaker-mismatch")
+    );
+}
+
+#[test]
+fn guarded_publication_uses_the_body_without_a_duplicate_identity_header() {
+    let mut state = review_state(vec![]);
+    state.stage = Stage::Inference;
+    state.selection.as_mut().unwrap().attribution = json!({"label":"Kaya"});
+    let next = state
+        .advance(
+            &[x::CallResult {
+                id: "step-0".into(),
+                status: x::Status::Completed,
+                output_schema: INFERENCE.into(),
+                value: json!({"text":"[Kaya]: Hello, Kor!"}),
+                error: None,
+                receipt: Value::Null,
+            }],
+            false,
+        )
+        .unwrap();
+    let x::Next::Calls { calls } = next else {
+        panic!("source revalidation")
+    };
+    let next = state
+        .advance(
+            &[x::CallResult {
+                id: calls[0].id.clone(),
+                status: x::Status::Completed,
+                output_schema: SOURCE.into(),
+                value: json!({"valid":true}),
+                error: None,
+                receipt: Value::Null,
+            }],
+            false,
+        )
+        .unwrap();
+    let x::Next::Calls { calls } = next else {
+        panic!("publication")
+    };
+    assert_eq!(calls[0].operation, "finalize");
+    assert_eq!(calls[0].input["text"], "Hello, Kor!");
+}
+
+#[test]
+fn stop_does_not_publish_an_unfinished_identity_header() {
+    let mut state = review_state(vec![]);
+    state.stage = Stage::Inference;
+    state.selection.as_mut().unwrap().attribution = json!({"label":"Кая"});
+    let next = state
+        .advance(
+            &[x::CallResult {
+                id: "step-0".into(),
+                status: x::Status::Cancelled,
+                output_schema: INFERENCE.into(),
+                value: json!({"text":"[Ка"}),
+                error: Some(x::Failure {
+                    code: "cancelled".into(),
+                    outcome: x::Outcome::Partial,
+                }),
+                receipt: Value::Null,
+            }],
+            true,
+        )
+        .unwrap();
+    assert!(matches!(next,x::Next::Fail{code} if code=="cancelled"));
+    assert_eq!(prompt::response_text(&state, "Кая", false).unwrap(), "Кая");
+}
+
+#[test]
+fn a_wrapped_foreign_header_is_rejected_before_any_publication() {
+    for text in ["Кая: Кор: чужая реплика", "[Кая]\n[Кор] чужая реплика"]
+    {
+        let mut state = review_state(vec![]);
+        state.stage = Stage::Inference;
+        state.selection.as_mut().unwrap().attribution = json!({"label":"Кая"});
+        state.labels.insert(Uuid::from_u128(3), "Кор".into());
+        let next = state
+            .advance(
+                &[x::CallResult {
+                    id: "step-0".into(),
+                    status: x::Status::Completed,
+                    output_schema: INFERENCE.into(),
+                    value: json!({"text":text}),
+                    error: None,
+                    receipt: Value::Null,
+                }],
+                false,
+            )
+            .unwrap();
+        assert!(matches!(next,x::Next::Fail{code} if code=="speaker-mismatch"));
+    }
+}
+
+#[test]
+fn prompts_keep_descriptive_values_without_private_validation_metadata() {
+    let binding = review_binding("PRIVATE_BINDING", true, Phase::Output);
+    let mut state = review_state(vec![binding.clone()]);
+    let mut c = review_facts("PRIVATE_CONTRIBUTION", "PUBLIC_FACT");
+    c.provenance = json!({"private":"PRIVATE_PROVENANCE"});
+    c.revision = "789456".into();
+    state
+        .merge_collection(&binding, review_collection(vec![c]))
+        .unwrap();
+    let output = prompt::messages(&mut state).unwrap().to_string();
+    let input = prompt::direction(&mut state).unwrap();
+    let public = json!({"eligibleSubjects":input["subjects"],"contextRefs":input["contextRefs"],"context":input["context"]});
+    let routing = crate::direction_prompt::messages(input["history"].as_array().unwrap(), &public)
+        .to_string();
+    for messages in [&output, &routing] {
+        assert!(messages.contains("PUBLIC_FACT"));
+        for private in [
+            "PRIVATE_BINDING",
+            "PRIVATE_CONTRIBUTION",
+            "PRIVATE_PROVENANCE",
+            "789456",
+        ] {
+            assert!(
+                !messages.contains(private),
+                "private metadata leaked: {private}"
+            );
+        }
+    }
+    assert!(state.context.iter().any(|s| {
+        s.contributions
+            .iter()
+            .any(|c| c.provenance["private"] == "PRIVATE_PROVENANCE")
+    }));
+}
+
+#[test]
+fn history_perspective_follows_subject_uuid_not_name_or_transport_role() {
+    let mut state = review_state(vec![]);
+    state.capture.as_mut().unwrap().history.items = vec![
+        json!({"role":"user","subject":Uuid::from_u128(2),"label":"Ada","text":"Player input"}),
+        json!({"role":"assistant","subject":Uuid::from_u128(2),"label":"Ada","text":"My previous reply"}),
+        json!({"role":"assistant","subject":Uuid::from_u128(3),"label":"Ada","text":"Another actor with the same name"}),
+        json!({"role":"assistant","subject":null,"label":"Ada","text":"Unattributed reply"}),
+    ];
+    for (subject, expected) in [
+        (2, "My previous reply"),
+        (3, "Another actor with the same name"),
+    ] {
+        state.selection.as_mut().unwrap().subject = Some(Uuid::from_u128(subject));
+        let messages = prompt::messages(&mut state).unwrap();
+        let own = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["role"] == "assistant")
+            .collect::<Vec<_>>();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0]["content"], expected);
+        for external in ["Player input", "Unattributed reply"] {
+            assert!(
+                messages
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["role"] == "user"
+                        && r["content"].as_str().unwrap().contains(external))
+            );
+        }
+    }
+}
+
+#[test]
+fn required_validations_share_bounded_barriers_without_skipping_checks() {
+    let mut c = config();
+    c.context = (0..5)
+        .map(|i| review_binding(&format!("guard-{i}"), true, Phase::Output))
+        .collect();
+    let mut request = initial(c);
+    request.budget.batch_limit = 4;
+    let first = step(request.clone()).unwrap();
+    let r = result(&first, SOURCE, captured());
+    let direction = advance(&mut request, first, vec![r]);
+    let r = result(
+        &direction,
+        DIRECTION,
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":null,"instruction":""}),
+    );
+    let mut reply = advance(&mut request, direction, vec![r]);
+    for i in 0..5 {
+        let x::Next::Calls { calls } = &reply.next else {
+            panic!()
+        };
+        assert_eq!(calls.len(), 1, "collections stay serial");
+        assert_eq!(calls[0].binding, format!("guard-{i}"));
+        let r = result(
+            &reply,
+            CONTEXT,
+            json!({"contributions":[{"id":"facts","schema":"rintawa.context.facts@1","value":{"text":"Rain","sourceRefs":[]},"provenance":{"snapshot":i},"revision":"7"}],"complete":true,"omittedReason":null}),
+        );
+        reply = advance(&mut request, reply, vec![r]);
+    }
+    for preflight in [true, false] {
+        let mut validated = vec![];
+        for expected in [4, 2] {
+            let x::Next::Calls { calls } = &reply.next else {
+                panic!()
+            };
+            assert_eq!(calls.len(), expected);
+            let mut results = vec![];
+            for planned in calls {
+                assert_eq!(planned.operation, "revalidate");
+                validated.push(planned.binding.clone());
+                if planned.binding != "source" {
+                    assert_eq!(planned.input["captures"][0]["revision"], "7");
+                    assert_eq!(
+                        planned.input["captures"][0]["provenance"]["snapshot"],
+                        validated.len() - 2
+                    );
+                }
+                results.push(validated_result(planned));
+            }
+            reply = advance(&mut request, reply, results);
+        }
+        assert_eq!(
+            validated,
+            [
+                "source", "guard-0", "guard-1", "guard-2", "guard-3", "guard-4"
+            ]
+        );
+        if preflight {
+            assert_eq!(operation(&reply), "generate");
+            let r = result(&reply, INFERENCE, json!({"text":"Hello"}));
+            reply = advance(&mut request, reply, vec![r]);
+        } else {
+            assert_eq!(operation(&reply), "finalize");
+        }
+    }
+}
+
+fn validated_result(planned: &x::PlannedCall) -> x::CallResult {
+    x::CallResult {
+        id: planned.id.clone(),
+        status: x::Status::Completed,
+        output_schema: if planned.input_schema == SOURCE_INPUT {
+            SOURCE
+        } else {
+            CONTEXT
+        }
+        .into(),
+        value: json!({"valid":true}),
+        error: None,
+        receipt: Value::Null,
+    }
+}
+fn validation_state() -> State {
+    let bindings: Vec<_> = (0..3)
+        .map(|i| review_binding(&format!("guard-{i}"), true, Phase::Output))
+        .collect();
+    let mut state = review_state(bindings);
+    for i in 0..3 {
+        let binding = state.config.context[i].clone();
+        state
+            .merge_collection(
+                &binding,
+                review_collection(vec![review_facts("facts", "weather")]),
+            )
+            .unwrap();
+    }
+    state.stage = Stage::Revalidate;
+    state.batch_limit = 4;
+    state.retained_bytes_left = 1024 * 1024;
+    state
+}
+#[test]
+fn any_failed_or_invalid_required_result_blocks_the_next_effect() {
+    for preflight in [true, false] {
+        for invalid in [
+            "stale", "rejected", "id", "schema", "missing", "receipt", "stop",
+        ] {
+            let mut state = validation_state();
+            state.preflight = preflight;
+            state.answer = (!preflight).then_some("reply".into());
+            let x::Next::Calls { calls } = state.plan().unwrap() else {
+                panic!()
+            };
+            assert_eq!(calls.len(), 4);
+            let mut results: Vec<_> = calls.iter().map(validated_result).collect();
+            match invalid {
+                "stale" => results[3].value = json!({"valid":false}),
+                "rejected" => {
+                    results[3].status = x::Status::Failed;
+                    results[3].error = Some(x::Failure {
+                        code: "access-denied".into(),
+                        outcome: x::Outcome::NotStarted,
+                    });
+                }
+                "id" => results[3].id = results[2].id.clone(),
+                "schema" => results[3].output_schema = SOURCE.into(),
+                "missing" => {
+                    results.pop();
+                }
+                "receipt" => results[3].receipt = json!({"unexpected":true}),
+                "stop" => {}
+                _ => unreachable!(),
+            }
+            let next = state.advance(&results, invalid == "stop");
+            if invalid == "stop" && !preflight {
+                // Stop after observed public text retains the guarded prefix.
+                assert!(
+                    matches!(next, Ok(x::Next::Calls{calls}) if calls[0].operation == "finalize")
+                );
+            } else {
+                assert!(
+                    matches!(
+                        next,
+                        Err(_) | Ok(x::Next::Fail { .. }) | Ok(x::Next::Finish { .. })
+                    ),
+                    "{preflight} {invalid}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn validation_batches_split_on_actual_escaped_wire_size_and_retained_reserve() {
+    let mut state = validation_state();
+    // Each context projection is legal on its own, but two exceed the wire
+    // once quotes have been JSON-escaped. Source + first still fits.
+    for (_, projection, _) in &mut state.required_captures {
+        projection["query"] = json!("\"".repeat(19_000));
+    }
+    let mut seen = vec![];
+    let mut next = state.plan().unwrap();
+    loop {
+        let x::Next::Calls { calls } = next else {
+            panic!()
+        };
+        let reply = x::PolicyReply {
+            continuation: json!({"sequence":state.sequence.to_string()}),
+            next: x::Next::Calls {
+                calls: calls.clone(),
+            },
+        };
+        assert!(x::encode(&json!({"ok":true,"value":reply})).is_ok());
+        assert!(calls.len() <= 2);
+        seen.extend(calls.iter().map(|c| c.binding.clone()));
+        let results: Vec<_> = calls.iter().map(validated_result).collect();
+        next = state.advance(&results, false).unwrap();
+        if matches!(state.stage, Stage::Publish) {
+            assert!(matches!(next, x::Next::Calls{calls} if calls[0].operation == "finalize"));
+            break;
+        }
+    }
+    assert_eq!(seen, ["source", "guard-0", "guard-1", "guard-2"]);
+
+    let mut state = validation_state();
+    state.retained_bytes_left = 270 * 1024;
+    assert!(matches!(state.plan().unwrap(), x::Next::Calls{calls} if calls.len()==1));
+}
+
+fn bounded_collect_binding(name: &str, required: bool, phase: Phase) -> ContextBinding {
+    let mut binding = review_binding(name, required, phase);
+    binding.budget_bytes = 24 * 1024;
+    binding
+}
+
+fn collection_result(call: &x::PlannedCall, text: &str) -> x::CallResult {
+    x::CallResult {
+        id: call.id.clone(),
+        status: x::Status::Completed,
+        output_schema: CONTEXT.into(),
+        value: json!(review_collection(vec![review_facts("facts", text)])),
+        error: None,
+        receipt: Value::Null,
+    }
+}
+
+#[test]
+fn independent_collections_pack_two_bounded_values_after_large_serial_required_source() {
+    for phase in [Phase::Direction, Phase::Output] {
+        let mut state = review_state(vec![
+            review_binding("large", true, phase),
+            bounded_collect_binding("first", true, phase),
+            bounded_collect_binding("second", false, phase),
+        ]);
+        state.batch_limit = 8;
+        state.retained_bytes_left = 1024 * 1024;
+        let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+            panic!("expected large collection")
+        };
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].binding, "large");
+        state
+            .contexts(phase, &[collection_result(&calls[0], "large fact")])
+            .unwrap();
+
+        let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+            panic!("expected independent collection batch")
+        };
+        assert_eq!(
+            calls.iter().map(|c| c.binding.as_str()).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(calls.iter().all(|c| c.operation == "collect"));
+        // Exercise values very near their full bound, including JSON escapes.
+        let mut results = calls
+            .iter()
+            .map(|c| collection_result(c, &"\"".repeat(12_000)))
+            .collect::<Vec<_>>();
+        for r in &mut results {
+            let remaining = 24 * 1024 - x::encode(&r.value).unwrap().len();
+            let text = r.value["contributions"][0]["value"]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            r.value["contributions"][0]["value"]["text"] = json!(text + &"a".repeat(remaining));
+            assert_eq!(x::encode(&r.value).unwrap().len(), 24 * 1024);
+        }
+        let mut request = initial(config());
+        request.sequence = state.sequence.to_string();
+        request.input = Value::Null;
+        request.continuation = json!({"sequence":request.sequence});
+        request.results = results.clone();
+        assert!(x::encode(&request).is_ok());
+        // Even the worst bounded failure code escaping fits the same packet.
+        for result in &mut request.results {
+            result.status = x::Status::Failed;
+            result.error = Some(x::Failure {
+                code: "\u{0}".repeat(256),
+                outcome: x::Outcome::NotStarted,
+            });
+        }
+        assert!(x::encode(&request).is_ok());
+
+        state.contexts(phase, &results).unwrap();
+        assert_eq!(state.context_cursor, 3);
+        assert_eq!(
+            state
+                .context
+                .iter()
+                .map(|s| s.binding.binding.as_str())
+                .collect::<Vec<_>>(),
+            ["large", "first", "second"]
+        );
+        assert_eq!(state.required_captures.len(), 2);
+        assert_eq!(state.required_captures[1].0.binding, "first");
+        assert_eq!(state.required_captures[1].1, calls[0].input);
+        assert_eq!(
+            state.required_captures[1].2[0].provenance,
+            json!({"source":"captured"})
+        );
+        assert!(state.omitted.is_empty());
+    }
+}
+
+#[test]
+fn independent_collection_packing_falls_back_without_trimming_or_skipping_inputs() {
+    for reason in [
+        "batch-one",
+        "response-overhead",
+        "retained",
+        "escaped-request",
+    ] {
+        let phase = Phase::Output;
+        let mut state = review_state(vec![
+            bounded_collect_binding("a", true, phase),
+            bounded_collect_binding("b", false, phase),
+        ]);
+        state.batch_limit = 8;
+        state.retained_bytes_left = 1024 * 1024;
+        match reason {
+            "batch-one" => state.batch_limit = 1,
+            "response-overhead" => {
+                // Raw value budgets fit 64 KiB, but two failure/result
+                // wrappers and the step envelope do not.
+                for b in &mut state.config.context {
+                    b.budget_bytes = 30 * 1024;
+                }
+            }
+            "retained" => state.retained_bytes_left = 270 * 1024,
+            "escaped-request" => {
+                for b in &mut state.config.context {
+                    b.projection.history = true;
+                }
+                state.capture.as_mut().unwrap().history.items[0]["text"] =
+                    json!("\"".repeat(19_000));
+            }
+            _ => unreachable!(),
+        }
+        for binding in ["a", "b"] {
+            let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+                panic!()
+            };
+            assert_eq!(calls.len(), 1, "{reason}");
+            assert_eq!(calls[0].binding, binding);
+            if reason == "escaped-request" {
+                assert_eq!(
+                    calls[0].input["query"][0]["text"].as_str().unwrap().len(),
+                    19_000
+                );
+                assert!(x::encode(&calls[0]).is_ok());
+            }
+            state
+                .contexts(phase, &[collection_result(&calls[0], "small fact")])
+                .unwrap();
+        }
+        assert_eq!(state.context_cursor, 2);
+        assert_eq!(state.context.len(), 2);
+        assert!(state.omitted.is_empty());
+    }
+}
+
+#[test]
+fn independently_packed_results_preserve_optional_and_required_failure_semantics() {
+    for required in [false, true] {
+        for failure in ["owner", "oversized", "receipt"] {
+            let phase = Phase::Direction;
+            let mut state = review_state(vec![
+                bounded_collect_binding("ok", true, phase),
+                bounded_collect_binding("problem", required, phase),
+            ]);
+            state.batch_limit = 8;
+            state.retained_bytes_left = 1024 * 1024;
+            let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+                panic!()
+            };
+            assert_eq!(calls.len(), 2);
+            let mut results = vec![
+                collection_result(&calls[0], "first fact"),
+                collection_result(&calls[1], "second fact"),
+            ];
+            let expected = match failure {
+                "owner" => {
+                    results[1].status = x::Status::Failed;
+                    results[1].value = Value::Null;
+                    results[1].error = Some(x::Failure {
+                        code: "unavailable".into(),
+                        outcome: x::Outcome::NotStarted,
+                    });
+                    "unavailable"
+                }
+                "oversized" => {
+                    results[1] = collection_result(&calls[1], &"\"".repeat(16_000));
+                    assert!(x::encode(&results[1].value).unwrap().len() > 24 * 1024);
+                    "context-budget-exhausted"
+                }
+                "receipt" => {
+                    results[1].receipt = json!({"unexpected":"read receipt"});
+                    "context-budget-exhausted"
+                }
+                _ => unreachable!(),
+            };
+            let next = state.advance(&results, false).unwrap();
+            if required {
+                assert!(matches!(next,x::Next::Fail{code} if code==expected));
+            } else {
+                assert!(matches!(next,x::Next::Calls{calls} if calls[0].operation=="choose"));
+                assert_eq!(state.omitted, vec![format!("problem:{expected}")]);
+                assert_eq!(state.context.len(), 1);
+                assert_eq!(state.required_captures.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_collections_require_exact_result_count_and_all_ordered_ids() {
+    for error in ["missing", "extra", "swap", "duplicate"] {
+        let phase = Phase::Output;
+        let mut state = review_state(vec![
+            bounded_collect_binding("a", true, phase),
+            bounded_collect_binding("b", true, phase),
+        ]);
+        state.batch_limit = 8;
+        state.retained_bytes_left = 1024 * 1024;
+        let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+            panic!()
+        };
+        assert_eq!(calls.len(), 2);
+        let mut results = calls
+            .iter()
+            .map(|c| collection_result(c, "fact"))
+            .collect::<Vec<_>>();
+        match error {
+            "missing" => {
+                results.pop();
+            }
+            "extra" => results.push(results[0].clone()),
+            "swap" => results.swap(0, 1),
+            "duplicate" => results[1].id = results[0].id.clone(),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            state.contexts(phase, &results),
+            Err("invalid-policy-results")
+        );
+        assert!(state.context.is_empty());
+        assert!(state.required_captures.is_empty());
+        assert_eq!(state.context_cursor, 0);
+    }
+}
+
+#[test]
+fn structural_collections_stay_serial_and_references_see_the_previous_expansion() {
+    for phase in [Phase::Candidates, Phase::References] {
+        let mut state = review_state(vec![
+            bounded_collect_binding("first", true, phase),
+            bounded_collect_binding("second", true, phase),
+        ]);
+        state.batch_limit = 8;
+        state.retained_bytes_left = 1024 * 1024;
+        state.config.context[1].projection.related_refs = true;
+        let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+            panic!()
+        };
+        assert_eq!(calls.len(), 1);
+        let c = if phase == Phase::Candidates {
+            Contribution {
+                id: "cast".into(),
+                schema: "rintawa.context.candidates@1".into(),
+                value: json!({"subjects":[Uuid::from_u128(9)],"labels":[{"subject":Uuid::from_u128(9),"label":"Nine"}],"next":null}),
+                provenance: Value::Null,
+                revision: "0".into(),
+            }
+        } else {
+            Contribution {
+                id: "refs".into(),
+                schema: "rintawa.context.references@1".into(),
+                value: json!({"items":[Uuid::from_u128(9)],"next":null}),
+                provenance: Value::Null,
+                revision: "0".into(),
+            }
+        };
+        let mut result = collection_result(&calls[0], "");
+        result.value = json!(review_collection(vec![c]));
+        state.contexts(phase, &[result]).unwrap();
+        let x::Next::Calls { calls } = state.plan_context(phase).unwrap() else {
+            panic!()
+        };
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].binding, "second");
+        let field = if phase == Phase::Candidates {
+            "subjects"
+        } else {
+            "contextRefs"
+        };
+        assert!(
+            calls[0].input[field]
+                .as_array()
+                .unwrap()
+                .contains(&json!(Uuid::from_u128(9)))
+        );
+    }
+}
+
+#[test]
+fn direction_context_applicability_uses_final_eligible_subjects() {
+    let mut conditional = bounded_collect_binding("roster", true, Phase::Direction);
+    conditional.min_eligible_subjects = Some(2);
+    let unconditional = bounded_collect_binding("weather", true, Phase::Direction);
+    let first = Uuid::from_u128(2);
+    let second = Uuid::from_u128(3);
+    for eligible in [vec![first], vec![first, second]] {
+        let mut state = review_state(vec![conditional.clone(), unconditional.clone()]);
+        // The source's original candidates are not authoritative after
+        // the references phase has restricted eligibility.
+        state.capture.as_mut().unwrap().subjects.items = vec![first, second];
+        state.eligible = Some(eligible.clone());
+        state.batch_limit = 8;
+        state.retained_bytes_left = 1024 * 1024;
+        let x::Next::Calls { calls } = state.plan_context(Phase::Direction).unwrap() else {
+            panic!("expected context collection");
+        };
+        let expected = if eligible.len() == 1 {
+            vec!["weather"]
+        } else {
+            vec!["roster", "weather"]
+        };
+        assert_eq!(
+            calls.iter().map(|c| c.binding.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        let results = calls
+            .iter()
+            .map(|call| collection_result(call, "fact"))
+            .collect::<Vec<_>>();
+        state.contexts(Phase::Direction, &results).unwrap();
+        assert_eq!(
+            state
+                .required_captures
+                .iter()
+                .map(|(b, _, _)| b.binding.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(state.omitted.is_empty());
+        let x::Next::Calls { calls } = state.plan_context(Phase::Direction).unwrap() else {
+            panic!("expected direction");
+        };
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].operation, "choose");
+    }
+
+    let mut c = config();
+    let mut invalid = conditional;
+    for (phase, minimum) in [
+        (Phase::Output, 2),
+        (Phase::Direction, 0),
+        (Phase::Direction, 513),
+    ] {
+        invalid.phase = phase;
+        invalid.min_eligible_subjects = Some(minimum);
+        c.context = vec![invalid.clone()];
+        assert!(matches!(
+            State::new(Input {
+                config: c.clone(),
+                request: Value::Null
+            }),
+            Err("invalid-policy-config")
+        ));
+    }
+}
+
+#[test]
+fn trailing_descriptive_history_keeps_its_order_and_no_false_latest_event() {
+    let mut state = review_state(vec![]);
+    state.eligible = Some(vec![Uuid::from_u128(2), Uuid::from_u128(3)]);
+    state.capture.as_mut().unwrap().history.items = vec![
+        json!({"role":"user","subject":Uuid::from_u128(4),"label":"Player","text":"Player action"}),
+        json!({"role":"data","text":"Later descriptive context"}),
+    ];
+    let messages = prompt::messages(&mut state).unwrap();
+    let rows = messages.as_array().unwrap();
+    let history = rows
+        .iter()
+        .find_map(|row| {
+            serde_json::from_str::<Value>(row["content"].as_str().unwrap())
+                .ok()
+                .and_then(|v| v.get("publicTranscript").cloned())
+        })
+        .unwrap();
+    assert_eq!(history[0][4], "Player action");
+    assert_eq!(history[1][4], "Later descriptive context");
+    assert!(!messages.to_string().contains("latestPublicEvent"));
 }

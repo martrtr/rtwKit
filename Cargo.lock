@@ -600,7 +600,7 @@ name = "rintawa-character"
 version = "0.1.0"
 dependencies = [
  "base64",
- "rintawa-character-library",
+ "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
  "serde",
@@ -608,21 +608,6 @@ dependencies = [
  "sha2",
  "uuid",
  "wit-bindgen",
-]
-
-[[package]]
-name = "rintawa-character-library"
-version = "0.0.3"
-dependencies = [
- "anyhow",
- "base64",
- "crc32fast",
- "flate2",
- "rintawa-artifacts",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
 ]
 
 [[package]]
@@ -639,10 +624,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rintawa-discovery-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "rintawa-domain-operations"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rintawa-execution"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -688,6 +695,7 @@ dependencies = [
  "rintawa-execution-contracts",
  "serde",
  "serde_json",
+ "sha2",
  "uuid",
  "wit-bindgen",
 ]
@@ -765,6 +773,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rintawa-tavern"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rintawa-domain-operations",
+ "rintawa-tavern-format",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "rintawa-tavern-format"
+version = "0.0.3"
+dependencies = [
+ "anyhow",
+ "base64",
+ "crc32fast",
+ "flate2",
+ "rintawa-artifacts",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "rintawa-web-runtime"
 version = "0.1.0"
 dependencies = [
@@ -783,6 +818,21 @@ name = "rintawa-world-atlas"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "rintawa-discovery-contracts",
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "rintawa-world-discovery"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
  "serde",

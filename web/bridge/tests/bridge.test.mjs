@@ -148,3 +148,97 @@ test('slot cleanup retries transient admission failure and shares concurrent clo
     names.forEach((name, index) => { if (previous[index]) Object.defineProperty(globalThis, name, previous[index]); else delete globalThis[name]; });
   }
 });
+
+test('scoped credentials submit once, release handles, and never return input as a result', async () => {
+  const calls = [];
+  const client = new Client(async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'credentials.begin') return '71';
+    if (method === 'credentials.status') return {status: 'completed', result: {id: 'entry', suffix: 'a82f'}};
+  });
+  assert.deepEqual(await client.credential('backend', 'ai.connection_one.api_key', {action: 'create', label: 'OpenAI', value: 'synthetic-a82f', display: {suffixChars: 4}}), {id: 'entry', suffix: 'a82f'});
+  assert.deepEqual(calls.map(([method]) => method), ['credentials.begin', 'credentials.status', 'credentials.release']);
+  assert.deepEqual(calls[0][1], {componentId: 'backend', slot: 'ai.connection_one.api_key', credential: {action: 'create', label: 'OpenAI', value: 'synthetic-a82f', display: {suffixChars: 4}}});
+  client.dispose();
+});
+
+test('unknown credential admission is never retried and oversize input is rejected locally', async () => {
+  let admissions = 0;
+  const client = new Client(async () => { admissions++; throw new BridgeError('unavailable'); });
+  await assert.rejects(client.credential('backend', 'ai.key', {action: 'create', value: 'synthetic'}));
+  assert.equal(admissions, 1);
+  await assert.rejects(client.credential('backend', 'ai.key', {action: 'create', value: 'x'.repeat(65000)}), error => error.code === 'message-too-large' && error.outcome === 'not-started');
+  assert.equal(admissions, 1); client.dispose();
+});
+
+test('credential cancellation releases an admitted native operation without replay', async () => {
+  const stop = new AbortController(), calls = [];
+  const client = new Client(async method => {
+    calls.push(method);
+    if (method === 'credentials.begin') { stop.abort(); return '72'; }
+  });
+  await assert.rejects(client.credential('backend', 'ai.key', {action: 'list', offset: 0}, stop.signal));
+  assert.deepEqual(calls, ['credentials.begin', 'credentials.release']); client.dispose();
+});
+
+test('broadcast and directed queries retry only explicit not-started admission pressure', async () => {
+  const target = {instanceId:'owner',componentId:'backend',activation:'4'};
+  for (const method of ['transport.begin-query','transport.begin-query-to','transport.begin-query-peer']) {
+    const calls = [];
+    const client = new Client(async (actual,args) => {
+      calls.push([actual,args]);
+      if (calls.length === 1) throw new BridgeError('unavailable','not-started');
+      if (calls.length === 2) throw new BridgeError('limit-exceeded','not-started');
+      return '42';
+    });
+    const point = 'owner/mutation';
+    const payload = new Uint8Array([1]);
+    const admitted = method === 'transport.begin-query' ? client.beginQuery(point,payload)
+      : method === 'transport.begin-query-to' ? client.beginQueryTo(point,payload,target)
+      : client.beginQueryPeer(point,payload,target);
+    assert.equal(await admitted,'42');
+    assert.equal(calls.length,3);
+    assert.equal(calls[0][0],method);
+    assert.deepEqual(calls[1],calls[0]);
+    assert.deepEqual(calls[2],calls[0]);
+    client.dispose();
+  }
+});
+
+test('unknown query admission and exhausted known rejections are never replayed beyond their bound', async () => {
+  for (const outcome of ['unknown','not-started']) {
+    let calls = 0;
+    const client = new Client(async () => { calls++; throw new BridgeError('unavailable',outcome); });
+    await assert.rejects(client.query('owner/mutation',new Uint8Array()), error => error.outcome === outcome);
+    assert.equal(calls, outcome === 'unknown' ? 1 : 3);
+    client.dispose();
+  }
+});
+
+test('cancel between known admission rejections never dispatches a retry', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const client = new Client(async () => {
+    calls++; controller.abort();
+    throw new BridgeError('unavailable','not-started');
+  });
+  await assert.rejects(client.query('owner/mutation',new Uint8Array(),controller.signal), error => error.name === 'AbortError');
+  assert.equal(calls,1);
+  client.dispose();
+});
+
+test('root reconnect does not erase saved authentication on transport failure', async () => {
+  const old = Object.fromEntries(['window','location','history','sessionStorage','WebSocket'].map(key=>[key,globalThis[key]]));
+  const session = new Map([['rintawa.session','saved-session']]);
+  class Socket extends EventTarget {
+    constructor() { super(); queueMicrotask(()=>this.dispatchEvent(new Event('error'))); }
+    close() {}
+  }
+  try {
+    const window = {}; window.top=window;
+    Object.assign(globalThis,{window, location:{protocol:'http:',hostname:'127.0.0.1',host:'127.0.0.1:1234',hash:'',pathname:'/',search:''},
+      history:{replaceState(){}},sessionStorage:{getItem:key=>session.get(key),removeItem:key=>session.delete(key)},WebSocket:Socket});
+    await assert.rejects(RootBridge.connect(), error=>error.code==='channel-closed');
+    assert.equal(session.get('rintawa.session'),'saved-session');
+  } finally { Object.assign(globalThis,old); }
+});

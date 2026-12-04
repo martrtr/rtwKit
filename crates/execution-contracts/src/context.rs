@@ -9,8 +9,8 @@ pub const SOURCE: &str = "rintawa.source.result@1";
 pub const CONTEXT_INPUT: &str = "rintawa.context.request@1";
 pub const CONTEXT: &str = "rintawa.context.result@1";
 pub const DIRECTION_INPUT: &str = "rintawa.direction.request@1";
-pub const DIRECTION: &str = "rintawa.direction.selection@1";
-pub const INFERENCE_INPUT: &str = "rintawa.inference.request@1";
+pub const DIRECTION: &str = "rintawa.direction.selection@2";
+pub const INFERENCE_INPUT: &str = "rintawa.inference.request@3";
 pub const INFERENCE: &str = "rintawa.inference.result@1";
 pub const OUTPUT_INPUT: &str = "rintawa.output.request@1";
 pub const OUTPUT: &str = "rintawa.output.receipt@1";
@@ -53,6 +53,7 @@ pub struct Collection {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Selection {
     pub finish: bool,
+    pub continue_after_reply: bool,
     #[serde(deserialize_with = "x::codec::canonical_uuid_option")]
     pub subject: Option<Uuid>,
     pub attribution: Value,
@@ -71,8 +72,7 @@ mod tests {
         assert!(x::decode::<Capture>(&serde_json::to_vec(&source).unwrap()).is_err());
         source["subjects"]["items"][0] = json!(canonical);
         assert!(x::decode::<Capture>(&serde_json::to_vec(&source).unwrap()).is_ok());
-        let mut selection =
-            json!({"finish":false,"subject":alias,"attribution":null,"instruction":""});
+        let mut selection = json!({"finish":false,"continueAfterReply":true,"subject":alias,"attribution":null,"instruction":""});
         assert!(x::decode::<Selection>(&serde_json::to_vec(&selection).unwrap()).is_err());
         selection["subject"] = Value::Null;
         assert!(x::decode::<Selection>(&serde_json::to_vec(&selection).unwrap()).is_ok());

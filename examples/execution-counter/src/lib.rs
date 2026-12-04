@@ -329,7 +329,7 @@ impl State {
             return;
         };
         if self.target.is_none() {
-            self.target = runtime_context::selected_providers("rintawa.execution", 1)
+            self.target = runtime_context::selected_providers("rintawa.execution", 3)
                 .ok()
                 .and_then(|rows| {
                     rows.into_iter()
@@ -409,7 +409,9 @@ impl State {
         let request = match stage {
             0 => json!({"method":"describe"}),
             1 => {
-                json!({"method":"begin","profileId":config["profileId"],"inputSchema":"example.mechanics.input@1","input":{"binding":"mechanics","operation":"increment","inputSchema":"example.counter.action@1","input":{"amount":1}}})
+                let Ok(random)=host::random_bytes(32) else { return; };
+                let operation=URL_SAFE_NO_PAD.encode(random);
+                json!({"method":"begin","operation":operation,"profileId":config["profileId"],"inputSchema":"example.mechanics.input@1","input":{"binding":"mechanics","operation":"increment","inputSchema":"example.counter.action@1","input":{"amount":1}}})
             }
             2 => json!({"method":"status","operation":self.token,"after":null}),
             _ => json!({"method":"release","operation":self.token}),

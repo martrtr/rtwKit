@@ -12,6 +12,9 @@ Requests and replies use the existing `{ok:true,value:...}` / `{ok:false,error:
 already-admitted effect was rolled back.
 
 Policy `method` is exactly `step`. Its sequence is a canonical decimal string.
+Its required budget `batchLimit` is the pinned profile batch maximum (1–8,
+zero in the terminal cleanup step). Step counts are policy round trips, not
+provider calls.
 Provider describe returns `Descriptor`; operation descriptors bind exact schema
 identities, read/effect classification, examples, preconditions and concrete limits.
 A pending provider reply has a nonempty operation token, null error/receipt and an
@@ -45,6 +48,15 @@ Fragments remain retained receipts, not evictable transient progress. The result
 receiptCount counts committed calls, not fragments. Progress is a bounded snapshot;
 an evicted ordinary cursor fails explicitly and null requests the current snapshot.
 
+Describe metadata verified at a pinned target may be memoized within the run
+for exact configured operation, schema and effect matches. Memoization neither
+attests domain state nor grants authority; the provider checks ACL at each invoke
+and the runner still checks live activation and profile revision.
+
+The runner schedules at most one call lifecycle per activated component within a
+batch, including aliases to different binding keys or points; independent owners
+can progress concurrently.
+
 Memory is reserved before owner invocation. The configured batch size is an upper
 bound; a batch can fail admission when its worst-case responses do not fit the
 remaining retained budget. Known tokens are cancelled/released within a reserved
@@ -60,7 +72,7 @@ committed owner effects. Other owners may ignore projection while preserving the
 actual outcome and receipt. Invalid cursors are explicit errors.
 
 A policy may hold bounded private planning state for its original caller activation,
-World and run: 16 sessions, 192 KiB per session, original deadline at most 120 s.
+World and run: 16 sessions, 192 KiB per session, original deadline at most 900 s.
 The continuation is a sequence marker, not copied history. Finish/fail retires the
 session. On abandoned planning, runner uses the existing step with stopRequested
 and zero remaining budget to reconcile state; its calls are never executed. Cleanup
@@ -70,8 +82,13 @@ is bounded by the original deadline and provider TTL, without a durable job tabl
 Source/context result schema identities cover their capture/page/validation union.
 Required contributors expose `revalidate` with their captured provenance/revisions;
 source validation and destination atomic guards remain separate. This is not an
-atomic snapshot across owners. Context reads are sequential and consume the same
-run step/byte budget. Optional omissions are visible.
+atomic snapshot across owners. A successful revalidation returns exactly
+`{"valid":true}` with null receipt. Independent revalidations may share a batch
+within retained and encoded message limits. Direction/output collections may
+share bounded batches when their combined encoded value budgets and envelopes
+fit; structural candidates/references and dependent pages remain sequential.
+Collection replies use null receipt, and their values must fit budgetBytes.
+Optional omissions are visible.
 
 The browser `ExecutionClient` in `web/domain` uses the existing transport and codec,
 requires status cursors, drains terminal receipt pages, and never replays begin.
@@ -84,3 +101,14 @@ For facts, `value` is exactly `{text,sourceRefs:[canonicalUuid]}`.
 opaque revision fingerprints belong in provenance. Reference/eligibility schemas
 use the same contribution envelope. See `examples/execution-weather` for a complete
 independent WASM contributor and template-only binding recipe.
+
+`begin` admission returns `{operation,status:'pending',deadlineMillis}`. The budget
+is captured from the selected profile; the client observes for that budget plus a
+bounded transport allowance. Profiles use `rintawa.execution.profile@2`. The immutable schema permits positive
+u32 durations; operational validation caps runs at 900000 ms. the generic default remains 120000 ms. The stock roleplay composition
+chooses 900000 ms explicitly. Terminal TTL is independent of running-work budgets.
+
+The current runner contract is `rintawa.execution@3` at `rintawa/execution/v3`.
+Begin requires a caller-generated canonical 32-byte base64url operation token.
+Recover is an exact caller-bound read of the retained admission and its original
+deadline; duplicate begin is rejected. No old-service fallback is kept.

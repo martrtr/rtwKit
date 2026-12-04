@@ -24,10 +24,34 @@ const CONTRACT: &str = "rintawa.inference.text";
 const POINT: &str = "rintawa/ai-provider/v1";
 struct Http {
     handle: u64,
+    connection_id: Uuid,
+    rate_limit_delay: Option<u64>,
     decoder: OpenAiStreamDecoder,
     text: String,
     model: String,
     ok: bool,
+    started_at: Option<u64>,
+    first_content_at: Option<u64>,
+}
+impl Http {
+    fn log_terminal(&self, result: &ResultValue) {
+        let (label, code) = match result {
+            ResultValue::Completed { .. } => ("completed", None),
+            ResultValue::Failed { reason, .. } => ("failed", Some(reason.as_str())),
+            _ => return,
+        };
+        host::log(
+            host::LogLevel::Info,
+            &format!(
+                "Inference {label}: {}",
+                json!({
+                    "reason":code,"usage":result.usage(),"model":self.model,
+                    "firstContentMillis":self.first_content_at.zip(self.started_at).map(|(end,start)|end.saturating_sub(start)),
+                    "elapsedMillis":host::monotonic_millis().ok().zip(self.started_at).map(|(end,start)|end.saturating_sub(start))
+                })
+            ),
+        );
+    }
 }
 struct Probe {
     handle: u64,
@@ -53,6 +77,7 @@ struct State {
     creation_declaration: Option<u64>,
     execution_declaration: Option<u64>,
     now: u64,
+    rate_limits: crate::generation::RateLimits,
     operations: Operations<Work, Terminal>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
@@ -67,11 +92,13 @@ struct Provider;
 enum Call {
     Describe,
     AddConnection {
+        id: Option<Uuid>,
         label: String,
         template: Template,
         config: Config,
     },
     EditConnection {
+        id: Option<Uuid>,
         expected: Connection,
         label: String,
         template: Template,
@@ -87,6 +114,7 @@ enum Call {
     BeginModels {
         config: Config,
         expected: Option<Connection>,
+        api_key: Option<String>,
     },
     BeginSetInstanceDefault {
         #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
@@ -202,14 +230,24 @@ fn failed(reason: &str) -> ResultValue {
     ResultValue::Failed {
         reason: reason.into(),
         text: None,
+        usage: None,
     }
 }
 impl exports::rintawa::engine::guest::Guest for Provider {
     fn register() {
         instance_policy::register();
-        registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
-            .expect("inference contract");
-        registration::provide_contract(CONTRACT, 1, &[]).expect("provider");
+        registration::define_contract(
+            CONTRACT,
+            rintawa_inference_contracts::INFERENCE_CONTRACT_VERSION,
+            registration::ResolutionPolicy::Single,
+        )
+        .expect("inference contract");
+        registration::provide_contract(
+            CONTRACT,
+            rintawa_inference_contracts::INFERENCE_CONTRACT_VERSION,
+            &[],
+        )
+        .expect("provider");
     }
     fn start() {
         STATE.with_borrow_mut(|s| {
@@ -231,13 +269,28 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
         };
         STATE.with_borrow_mut(|s| {
             s.now=now;
+            s.rate_limits.expire(now);
             s.operations.retain_terminal(|r|r.expires>now);
             if s.task != Some(handle) {
                 return;
             }
             for id in s.operations.pending_ids() {
-                let outcome = poll(s.operations.work_mut(&id).unwrap());
+                let (outcome, cooldown) = {
+                    let work = s.operations.work_mut(&id).unwrap();
+                    let outcome = poll(work);
+                    let cooldown = match (&outcome, work) {
+                        (Some(_), Work::Http(h)) => h.rate_limit_delay.map(|delay| (h.connection_id, delay)),
+                        _ => None,
+                    };
+                    (outcome, cooldown)
+                };
+                if let Some((connection, delay)) = cooldown {
+                    s.rate_limits.note(connection, now, delay);
+                }
                 if let Some(result) = outcome {
+                    if let ResultValue::Failed { reason, .. } = &result {
+                        host::log(host::LogLevel::Warn, &format!("AI provider operation failed: {reason}"));
+                    }
                     let _ = s.operations.finish(&id, Terminal::new(result,now));
                 }
             }
@@ -427,6 +480,7 @@ impl State {
                 Ok(Value::Null)
             }
             Call::AddConnection {
+                id,
                 label,
                 template,
                 config,
@@ -439,7 +493,11 @@ impl State {
                     return Err("limit-exceeded");
                 }
                 let connection = Connection {
-                    id: new_connection_id()?,
+                    id: match id {
+                        Some(id) if !id.is_nil() => id,
+                        Some(_) => return Err("invalid-configuration"),
+                        None => new_connection_id()?,
+                    },
                     label,
                     template,
                     config,
@@ -455,6 +513,7 @@ impl State {
                 Ok(json!(connection))
             }
             Call::EditConnection {
+                id: requested_id,
                 expected,
                 label,
                 template,
@@ -469,11 +528,17 @@ impl State {
                     .iter()
                     .position(|v| v == &expected)
                     .ok_or("configuration-changed")?;
-                let changed_destination = config.canonical_url()?
-                    != expected.config.canonical_url()?
-                    || config.requires_api_key != expected.config.requires_api_key;
+                // Authentication is optional within one provider. Keep its identity
+                // and saved-key collection when enabling or clearing the key; only
+                // a different destination needs a new credential namespace.
+                let changed_destination =
+                    config.canonical_url()? != expected.config.canonical_url()?;
                 let id = if changed_destination {
-                    new_connection_id()?
+                    match requested_id {
+                        Some(id) if !id.is_nil() && id != expected.id => id,
+                        Some(_) => return Err("invalid-configuration"),
+                        None => new_connection_id()?,
+                    }
                 } else {
                     expected.id
                 };
@@ -529,6 +594,7 @@ impl State {
             Call::BeginModels {
                 mut config,
                 expected,
+                api_key: draft_key,
             } => {
                 if !settings {
                     return Err("access-denied");
@@ -547,6 +613,11 @@ impl State {
                     config.model = "discovery".into();
                 }
                 config.validate()?;
+                if let Some(key) = &draft_key
+                    && (!config.requires_api_key || !model::valid_key(key))
+                {
+                    return Err("invalid-api-key");
+                }
                 let saved = if let Some(expected) = expected {
                     if !catalog(context.world_id.is_some())?
                         .connections
@@ -554,14 +625,15 @@ impl State {
                     {
                         return Err("configuration-changed");
                     }
-                    if config.canonical_url()? != expected.config.canonical_url()?
-                        || config.requires_api_key != expected.config.requires_api_key
+                    if draft_key.is_none()
+                        && (config.canonical_url()? != expected.config.canonical_url()?
+                            || config.requires_api_key != expected.config.requires_api_key)
                     {
                         return Err("save-connection-first");
                     }
                     Some(expected)
                 } else {
-                    if config.requires_api_key {
+                    if config.requires_api_key && draft_key.is_none() {
                         return Err("save-connection-first");
                     }
                     None
@@ -571,7 +643,10 @@ impl State {
                     value: "application/json".into(),
                 }];
                 if config.requires_api_key {
-                    let key = api_key(saved.as_ref().ok_or("save-connection-first")?)?;
+                    let key = match draft_key {
+                        Some(key) => key,
+                        None => api_key(saved.as_ref().ok_or("save-connection-first")?)?,
+                    };
                     headers.push(http_request::Header {
                         name: "authorization".into(),
                         value: format!("Bearer {key}"),
@@ -632,6 +707,8 @@ impl State {
         p: &runtime_context::Principal,
         messages: Vec<InferenceMessage>,
         model_choice: Option<Choice>,
+        max_output_tokens: Option<u32>,
+        response_schema: Option<Value>,
     ) -> Result<Value, &'static str> {
         if context.world_id.is_none()
             || !instance_policy::permits(&context.principal, p, "generate")
@@ -642,19 +719,33 @@ impl State {
             return Err("limit-exceeded");
         }
         model::validate_messages(&messages)?;
+        if let Some(schema) = &response_schema {
+            rintawa_inference_contracts::validate_response_schema(schema)
+                .map_err(|_| "invalid-response-schema")?;
+        }
         let (_, default_choice) = instance_policy::own_default(&context.principal)?;
         let selected = crate::generation::resolve(
             &catalog(true)?,
             model_choice.as_ref(),
             default_choice.as_ref(),
         )?;
+        if self.rate_limits.blocked(selected.id, self.now) {
+            // Explicitly not submitted: no queued HTTP request, no secret
+            // read and no automatic replay of the previous generation.
+            return Err("http-status-429");
+        }
+        let connection_id = selected.id;
         let config = selected.config.clone();
         let connection = config.connection();
         let request = InferenceRequest::Generate {
             model: None,
             messages,
-            max_output_tokens: Some(config.max_output_tokens),
+            max_output_tokens: Some(crate::generation::effective_output_limit(
+                config.max_output_tokens,
+                max_output_tokens,
+            )?),
             temperature: Some(config.temperature),
+            response_schema,
         };
         let body = selected.generation_body(&request)?;
         if body.len() > 60 * 1024 {
@@ -688,7 +779,7 @@ impl State {
                     body,
                     max_response_bytes: 256 * 1024,
                 },
-                90_000,
+                config.request_timeout_seconds * 1000,
             )
             .map_err(|e| match e {
                 http_request::Error::PermissionDenied
@@ -697,10 +788,14 @@ impl State {
             })?;
             Ok(Work::Http(Box::new(Http {
                 handle,
+                connection_id,
+                rate_limit_delay: None,
                 decoder: OpenAiStreamDecoder::default(),
                 text: String::new(),
                 model: config.model,
                 ok: false,
+                started_at: host::monotonic_millis().ok(),
+                first_content_at: None,
             })))
         })
     }
@@ -770,12 +865,21 @@ fn poll(work: &mut Work) -> Option<ResultValue> {
             None
         }
         Work::Http(h) => {
+            let mut terminal_usage = None;
             let result = (|| {
                 for _ in 0..4 {
                     match http_request::poll(h.handle, 8192) {
                         Ok(http_request::Event::Pending) => return None,
                         Ok(http_request::Event::Response(head)) => {
                             if head.status != 200 {
+                                if head.status == 429 {
+                                    h.rate_limit_delay =
+                                        Some(crate::generation::retry_after_millis(
+                                            head.headers.iter().map(|header| {
+                                                (header.name.as_str(), header.value.as_str())
+                                            }),
+                                        ));
+                                }
                                 return Some(failed(&format!("http-status-{}", head.status)));
                             }
                             h.ok = true;
@@ -789,6 +893,9 @@ fn poll(work: &mut Work) -> Option<ResultValue> {
                                 Err(_) => return Some(failed("invalid-provider-stream")),
                             };
                             for InferenceChunk::TextDelta { text } in chunks {
+                                if h.first_content_at.is_none() && !text.is_empty() {
+                                    h.first_content_at = host::monotonic_millis().ok();
+                                }
                                 if h.text.len() + text.len() > 16 * 1024 {
                                     return Some(failed("answer-too-large"));
                                 }
@@ -803,15 +910,24 @@ fn poll(work: &mut Work) -> Option<ResultValue> {
                             }
                         }
                         Ok(http_request::Event::Completed) => {
+                            terminal_usage = h.decoder.reported_usage();
                             let finished = std::mem::take(&mut h.decoder).finish(&h.model);
-                            if !h.ok || !finished.is_ok_and(|v| v.finish_reason == "stop") {
-                                return Some(failed("incomplete-provider-stream"));
+                            let finished = match finished {
+                                Ok(value) if h.ok => value,
+                                _ => return Some(failed("incomplete-provider-stream")),
+                            };
+                            h.model = finished.model.clone();
+                            if let Err(code) =
+                                crate::generation::validate_finish(&finished.finish_reason)
+                            {
+                                return Some(failed(code));
                             }
                             if h.text.trim().is_empty() {
                                 return Some(failed("empty-answer"));
                             }
                             let value = ResultValue::Completed {
                                 text: std::mem::take(&mut h.text),
+                                usage: finished.usage,
                             };
                             if serde_json::to_vec(&value).map_or(true, |b| b.len() > 60 * 1024) {
                                 return Some(failed("answer-too-large"));
@@ -829,23 +945,31 @@ fn poll(work: &mut Work) -> Option<ResultValue> {
                 None
             })();
             let result = result.map(|value| {
-                if let ResultValue::Failed { reason, .. } = &value
-                    && h.ok
-                    && !h.text.trim().is_empty()
-                {
+                if let ResultValue::Failed { reason, .. } = value {
+                    let usage = terminal_usage.or_else(|| h.decoder.reported_usage());
                     let retained = ResultValue::Failed {
                         reason: reason.clone(),
-                        text: Some(std::mem::take(&mut h.text)),
+                        text: (h.ok && !h.text.trim().is_empty())
+                            .then(|| std::mem::take(&mut h.text)),
+                        usage,
                     };
                     if serde_json::to_vec(&json!({"ok":true,"value":&retained}))
                         .is_ok_and(|bytes| bytes.len() <= 60 * 1024)
                     {
-                        return retained;
+                        retained
+                    } else {
+                        ResultValue::Failed {
+                            reason,
+                            text: None,
+                            usage,
+                        }
                     }
+                } else {
+                    value
                 }
-                value
             });
-            if result.is_some() {
+            if let Some(result) = &result {
+                h.log_terminal(result);
                 let _ = http_request::close(h.handle);
             }
             result

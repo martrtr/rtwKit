@@ -1,12 +1,13 @@
 //! Pure captured-window assembly. The host supplies tagged, ordered relation facts.
 use crate::{
+    attribution::{Attribution, Kind},
     history::Entry,
     model::{self, Message},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub const FORMAT: &str = "rintawa.chat.source@1";
+pub const FORMAT: &str = "rintawa.chat.source@3";
 pub const MAX_ROWS: usize = 32;
 pub const MAX_REPLY: usize = 64 * 1024;
 
@@ -40,7 +41,7 @@ pub fn window(
     head: Option<Uuid>,
     after: Option<Uuid>,
     entries: &[Entry],
-    mut load_message: impl FnMut(Uuid) -> Result<Message, &'static str>,
+    mut load_message: impl FnMut(Uuid) -> Result<(Message, Option<Attribution>), &'static str>,
 ) -> Result<Value, &'static str> {
     validate_boundary(head, after)?;
     if head == after {
@@ -73,15 +74,27 @@ pub fn window(
     let mut items = Vec::new();
     let mut last = None;
     for entry in &entries[..in_window] {
-        let message = load_message(entry.message_id)?;
+        let (message, attribution) = load_message(entry.message_id)?;
         if !matches!(message.role.as_str(), "user" | "assistant")
             || message.text.trim().is_empty()
+            || message.text.len() > 16 * 1024
             || model::revision(&message.revision).is_err()
         {
             return Err("invalid-stored-data");
         }
+        let attribution = attribution
+            .map(|a| {
+                a.validate().map_err(|_| "invalid-stored-data")?;
+                if (a.kind == Kind::Player) != (message.role == "user") {
+                    return Err("invalid-stored-data");
+                }
+                // Copy the historical snapshot, not the current profile name.
+                Ok(json!({"subject":a.actor_id,"label":a.name,"kind":a.kind}))
+            })
+            .transpose()?;
         items.push(
-            json!({"entryId": entry.entry_id, "messageId": entry.message_id, "message": message}),
+            json!({"entryId": entry.entry_id, "messageId": entry.message_id,
+            "message": message, "attribution": attribution}),
         );
         let candidate = value(
             conversation,
@@ -120,12 +133,81 @@ mod tests {
             })
             .collect()
     }
-    fn body(text: String) -> Message {
-        Message {
-            role: "user".into(),
-            revision: "1".into(),
-            text,
+    fn body(text: String) -> (Message, Option<Attribution>) {
+        (
+            Message {
+                role: "user".into(),
+                revision: "1".into(),
+                text,
+            },
+            None,
+        )
+    }
+    #[test]
+    fn source_retains_snapshot_identity_and_explicit_null() {
+        let page = window(id(99), Some(id(3)), None, &rows(1, 3), |message_id| {
+            let (mut message, _) = body("hello".into());
+            message.role = "assistant".into();
+            let attribution = (message_id != id(103)).then(|| Attribution {
+                kind: Kind::Actor,
+                actor_id: message_id,
+                name: "Same Name".into(),
+                generated_by: None,
+            });
+            Ok((message, attribution))
+        })
+        .unwrap();
+        assert_eq!(page["format"], "rintawa.chat.source@3");
+        assert_eq!(
+            page["items"][0]["attribution"],
+            json!({"subject":id(101),"label":"Same Name","kind":"actor"})
+        );
+        assert_eq!(
+            page["items"][1]["attribution"],
+            json!({"subject":id(102),"label":"Same Name","kind":"actor"})
+        );
+        assert_eq!(page["items"][2].get("attribution"), Some(&Value::Null));
+    }
+    #[test]
+    fn inconsistent_attribution_is_not_treated_as_unknown() {
+        for (kind, name) in [(Kind::Actor, "valid"), (Kind::Player, " ")] {
+            assert_eq!(
+                window(id(99), Some(id(1)), None, &rows(1, 1), |id| {
+                    let (message, _) = body("hello".into());
+                    Ok((
+                        message,
+                        Some(Attribution {
+                            kind: kind.clone(),
+                            actor_id: id,
+                            name: name.into(),
+                            generated_by: None,
+                        }),
+                    ))
+                }),
+                Err("invalid-stored-data")
+            );
         }
+    }
+    #[test]
+    fn attribution_counts_toward_escaped_reply_byte_budget() {
+        let data = rows(1, 1);
+        let text = "\0".repeat(10700);
+        assert!(window(id(99), Some(id(1)), None, &data, |_| Ok(body(text.clone()))).is_ok());
+        assert_eq!(
+            window(id(99), Some(id(1)), None, &data, |id| {
+                let (message, _) = body(text.clone());
+                Ok((
+                    message,
+                    Some(Attribution {
+                        kind: Kind::Player,
+                        actor_id: id,
+                        name: "\0".repeat(512),
+                        generated_by: None,
+                    }),
+                ))
+            }),
+            Err("message-too-large")
+        );
     }
     #[test]
     fn captured_head_is_the_end_even_after_appends() {

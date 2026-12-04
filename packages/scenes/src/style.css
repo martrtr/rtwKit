@@ -1,5 +1,12 @@
+#root { height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr); overflow:hidden; }
+#root > nav { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; border-bottom:1px solid var(--rtw-border); }
+#root > nav [aria-pressed="true"] { border-color:var(--rtw-accent); }
+.scene-selection { min-height:0; overflow:auto; padding:16px; }
+.scene-selection footer { display:flex; flex-wrap:wrap; gap:8px; }
+.scenes[hidden] { display:none; }
 .scenes {
-  height: 100dvh;
+  height: 100%;
+  min-height:0;
   display: grid;
   grid-template-columns: minmax(180px, 26%) minmax(0, 1fr);
   color: var(--rtw-text);
@@ -90,10 +97,19 @@
 }
 @media (max-width: 600px) {
   .scenes {
-    grid-template-columns: minmax(120px, 32%) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .scenes > aside,
-  .scenes > section {
-    padding: 0.7rem;
-  }
+  .scenes > section { padding: 0.8rem; min-height:0; }
+  .scenes > aside { max-height:40dvh; border-right:0; border-bottom:1px solid var(--rtw-border); }
+  .scenes > aside h1 { font-size:1rem; margin:0 0 6px; }
+  .scenes > aside p { margin:0 0 8px; }
+  .scenes > aside nav { margin-top:8px; }
+  .scenes > section h2 { font-size:1.15rem; overflow-wrap:anywhere; }
+  .scene-member { gap:8px; }
+  .scene-member > button { flex-shrink:0; }
+  .scenes label { min-width:0; }
+  .scenes label input, .scenes label textarea { min-width:0; }
+
 }

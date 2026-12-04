@@ -1,12 +1,6 @@
 //! Owner adapter over the SAME HTTP operation pool, keys and native permits.
 use super::*;
 use rintawa_execution_contracts::{self as x, context::INFERENCE};
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Input {
-    messages: Vec<InferenceMessage>,
-    model_choice: Option<Choice>,
-}
 fn descriptor() -> Value {
     json!({"contract":"rintawa.execution-call@1","operations":[{"operation":"generate","inputSchema":x::context::INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["owner ACL generate; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}}]})
 }
@@ -31,12 +25,12 @@ fn reply(
             progress: vec![],
             next: Some(text.len().to_string()),
         },
-        Some(ResultValue::Completed { .. }) => x::ProviderReply::completed(
+        Some(ResultValue::Completed { usage, .. }) => x::ProviderReply::completed(
             INFERENCE,
             value.clone(),
-            json!({"submitted":true,"response":"completed"}),
+            json!({"submitted":true,"response":"completed","usage":usage}),
         ),
-        Some(ResultValue::Failed { reason, .. }) => x::ProviderReply {
+        Some(ResultValue::Failed { reason, usage, .. }) => x::ProviderReply {
             status: if reason == "cancelled" {
                 x::Status::Cancelled
             } else {
@@ -49,7 +43,7 @@ fn reply(
                 code: reason.clone(),
                 outcome: x::Outcome::Partial,
             }),
-            receipt: json!({"submitted":true,"response":"interrupted"}),
+            receipt: json!({"submitted":true,"response":"interrupted","usage":usage}),
             progress: vec![],
             next: None,
         },
@@ -119,8 +113,15 @@ impl State {
                     if operation != "generate" || input_schema != x::context::INFERENCE_INPUT {
                         return Err("unsupported-operation");
                     }
-                    let input: Input = x::decode(&x::encode(&input)?)?;
-                    self.begin_generation(context, p, input.messages, input.model_choice)
+                    let input: crate::generation::GenerationInput = x::decode(&x::encode(&input)?)?;
+                    self.begin_generation(
+                        context,
+                        p,
+                        input.messages,
+                        input.model_choice,
+                        input.max_output_tokens,
+                        input.response_schema,
+                    )
                 })();
                 match result {
                     Ok(v) => self.execution_status(
@@ -161,12 +162,17 @@ impl State {
                     .map_err(|_| "invalid-operation")?
                 {
                     let text = t.result.text().ok_or("invalid-operation")?;
-                    t.result = ResultValue::cancelled(text, after.as_deref())?;
+                    t.result = ResultValue::cancelled(text, after.as_deref(), t.result.usage())?;
                 } else {
                     let Some(Work::Http(h)) = self.operations.work_mut(&operation) else {
                         return Err("invalid-operation");
                     };
-                    let result = ResultValue::cancelled(&h.text, after.as_deref())?;
+                    let result = ResultValue::cancelled(
+                        &h.text,
+                        after.as_deref(),
+                        h.decoder.reported_usage(),
+                    )?;
+                    h.log_terminal(&result);
                     let _ = http_request::close(h.handle);
                     self.operations
                         .finish(&operation, Terminal::new(result, self.now))

@@ -5,7 +5,7 @@ same generic runner without Chat, Character, Scenes, Memory or AI. `build.sh` em
 `build/artifacts/runner.rtw` and `counter.rtw`; build the current runner first:
 
 ```sh
-bash packages/narrator/build.sh
+bash packages/execution/build.sh
 bash examples/execution-counter/build.sh
 ```
 

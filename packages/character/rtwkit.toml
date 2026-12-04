@@ -3,7 +3,7 @@ schema = 2
 id = "rintawa.rtwkit.character"
 name = "Characters"
 version = "0.1.0"
-description = "World Character import from Tavern V2/V3 JSON and PNG"
+description = "Native Character profiles and scene cast for roleplay Worlds"
 license = "GPL-3.0-only"
 authors = ["martrtr"]
 [[package.dependencies]]

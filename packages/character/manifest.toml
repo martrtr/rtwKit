@@ -16,11 +16,3 @@ target = "rintawa.runtime.web-bundle@2"
 entry = "web-bundle.toml"
 [components.permissions]
 runtime = ["background-task", "user-resource-import", "asset-read"]
-
-[[components]]
-id = "story"
-kind = "ui"
-target = "rintawa.runtime.web-bundle@2"
-entry = "story-bundle.toml"
-[components.permissions]
-runtime = ["background-task", "user-resource-import"]

@@ -63,7 +63,7 @@ pub struct Command {
     pub entry_ids: Vec<Uuid>,
 }
 
-/// The sole new command schema; all stored property schemas remain at @1.
+/// Fork only owns Chat history; a workflow may prepare the target item as a Scene.
 pub fn command_schemas() -> Vec<(&'static str, Value)> {
     vec![(
         "rintawa.chat.fork",
@@ -92,7 +92,7 @@ pub fn command_schemas() -> Vec<(&'static str, Value)> {
 }
 
 fn property(id: &str) -> Value {
-    json!({"id":id,"version":1})
+    json!({"id":id,"version":if id=="rintawa.chat.conversation" {2}else{1}})
 }
 
 /// Maximum relation pairs that fit after reserving room for metadata and one body.
@@ -171,6 +171,7 @@ pub fn changes(
     source: &Conversation,
     target: &Message,
     entries: &[Entry],
+    target_item_exists: bool,
     new_items_exist: bool,
 ) -> Result<Value, &'static str> {
     let input = &command.input;
@@ -256,7 +257,11 @@ pub fn changes(
         .transpose()?;
 
     let mut changes = Vec::with_capacity(4 + messages.len() * 2);
-    changes.push(json!({"operation":"create-object","id":input.conversation_id}));
+    // The RP workflow prepares a Scene on this item first. Generic Chat may
+    // create a standalone target when no object exists.
+    if !target_item_exists {
+        changes.push(json!({"operation":"create-object","id":input.conversation_id}));
+    }
     if let Some((id, body)) = replacement {
         changes.push(json!({"operation":"create-object","id":id}));
         changes.push(json!({"operation":"set-property","item":id,"key":property("rintawa.chat.message"),"data":body}));
@@ -267,7 +272,6 @@ pub fn changes(
     }
     let conversation = Conversation {
         title: input.title.clone(),
-        character_id: source.character_id,
         last_entry_id: command.entry_ids.last().copied(),
         revision: "1".into(),
     };
@@ -315,7 +319,6 @@ mod tests {
     fn source(n: usize) -> Conversation {
         Conversation {
             title: "Original".into(),
-            character_id: Some(id(3)),
             last_entry_id: Some(entries(n).last().unwrap().entry_id),
             revision: "7".into(),
         }
@@ -362,6 +365,7 @@ mod tests {
             &target("user"),
             &scanned(Action::Fork, 1, 4),
             false,
+            false,
         )
         .unwrap();
         let rows = changes_of(&tx);
@@ -403,6 +407,7 @@ mod tests {
                 &target("assistant"),
                 &scanned(Action::Edit, at, 3),
                 false,
+                false,
             )
             .unwrap();
             assert_eq!(
@@ -423,7 +428,8 @@ mod tests {
         let mut rows = entries(3);
         rows[1].message_id = rows[0].message_id;
         let command = command(Action::Fork, 2, 3);
-        let transaction = changes(&command, &source(3), &target("user"), &rows, false).unwrap();
+        let transaction =
+            changes(&command, &source(3), &target("user"), &rows, false, false).unwrap();
         let objects: Vec<Value> = changes_of(&transaction)
             .iter()
             .filter(|change| change["operation"] == "create-relation")
@@ -461,6 +467,7 @@ mod tests {
                 &source(4),
                 &target("user"),
                 &scanned(Action::Regenerate, 2, 4),
+                false,
                 false
             ),
             Err("invalid-request")
@@ -471,6 +478,7 @@ mod tests {
                 &source(4),
                 &target("assistant"),
                 &scanned(Action::Regenerate, 2, 4),
+                false,
                 false
             )
             .is_ok()
@@ -482,24 +490,24 @@ mod tests {
         let mut command = command(Action::Fork, 1, 3);
         command.input.target_message_id = id(88);
         assert_eq!(
-            changes(&command, &source(3), &target("user"), &rows, false),
+            changes(&command, &source(3), &target("user"), &rows, false, false),
             Err("not-found")
         );
         command.input.target_message_id = rows[1].message_id;
         command.input.expected_conversation_revision = "6".into();
         assert_eq!(
-            changes(&command, &source(3), &target("user"), &rows, false),
+            changes(&command, &source(3), &target("user"), &rows, false, false),
             Err("stale-context")
         );
         command.input.expected_conversation_revision = "7".into();
         command.entry_ids[0] = rows[0].entry_id;
         assert_eq!(
-            changes(&command, &source(3), &target("user"), &rows, false),
+            changes(&command, &source(3), &target("user"), &rows, false, false),
             Err("item-exists")
         );
         command.entry_ids[0] = id(10_000);
         assert_eq!(
-            changes(&command, &source(3), &target("user"), &rows, true),
+            changes(&command, &source(3), &target("user"), &rows, false, true),
             Err("item-exists")
         );
     }
@@ -517,7 +525,14 @@ mod tests {
         };
         assert_eq!(retained(&command.input, &rows), Err("history-too-large"));
         assert_eq!(
-            changes(&command, &oversized_source, &target("user"), &rows, false),
+            changes(
+                &command,
+                &oversized_source,
+                &target("user"),
+                &rows,
+                false,
+                false
+            ),
             Err("history-too-large")
         );
         let rows = entries(maximum);
@@ -529,7 +544,15 @@ mod tests {
             last_entry_id: command.input.expected_last_entry_id,
             ..source(1)
         };
-        let tx = changes(&command, &bounded_source, &target("user"), &rows, false).unwrap();
+        let tx = changes(
+            &command,
+            &bounded_source,
+            &target("user"),
+            &rows,
+            false,
+            false,
+        )
+        .unwrap();
         assert!(serde_json::to_vec(&tx).unwrap().len() <= MAX_TRANSACTION_BYTES);
     }
     #[test]
@@ -541,6 +564,7 @@ mod tests {
                 &source(4),
                 &target("user"),
                 &scanned(Action::Fork, 1, 4),
+                false,
                 false
             )
             .is_ok()
@@ -551,6 +575,7 @@ mod tests {
                 &source(4),
                 &target("user"),
                 &entries(4),
+                false,
                 false
             ),
             Err("invalid-stored-data")
@@ -562,6 +587,7 @@ mod tests {
                 &source(4),
                 &target("user"),
                 &entries(4),
+                false,
                 false
             )
             .is_ok()
@@ -572,6 +598,7 @@ mod tests {
                 &source(4),
                 &target("user"),
                 &scanned(Action::Delete, 1, 3),
+                false,
                 false
             ),
             Err("invalid-stored-data")

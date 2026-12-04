@@ -13,9 +13,12 @@ pub(super) struct Input {
 #[derive(Clone)]
 pub(super) struct Mode {
     input: Input,
-    expected: Option<Value>,
+    expected: Option<String>,
 }
 impl Mode {
+    pub(super) fn recall_query(&self) -> Result<crate::recall::RecallQuery> {
+        crate::recall::RecallQuery::from_projection(&self.input.query)
+    }
     pub(super) fn finish(&self, result: Value) -> Value {
         let result = (|| -> Result<Value> {
             if result["status"] != "ready" {
@@ -23,16 +26,12 @@ impl Mode {
             }
             let value = &result["value"];
             if let Some(expected) = &self.expected {
-                if value != expected {
+                if crate::context::fingerprint(value)? != *expected {
                     return Err("stale-context");
                 }
                 return Ok(json!({"valid":true}));
             }
-            let output = json!({"contributions":[{"id":"subjective-memory","schema":"rintawa.context.facts@1","value":{"text":format!("Selected observer's subjective memory and psychology. This is neither shared knowledge nor objective truth:\n{}",value),"sourceRefs":self.input.subjects},"provenance":{"context":value},"revision":"0"}],"complete":true,"omittedReason":value["truncated"].as_bool().filter(|v|*v).map(|_|"memory-selection-truncated")});
-            if x::encode(&output)?.len() > self.input.budget_bytes as usize {
-                return Err("context-budget-exhausted");
-            }
-            Ok(output)
+            crate::context::contribution(value, &self.input.subjects, self.input.budget_bytes)
         })();
         let reply = match result {
             Ok(value) => x::ProviderReply::completed(CONTEXT, value, Value::Null),
@@ -93,7 +92,7 @@ impl State {
         };
         match x::decode::<x::ProviderRequest>(bytes)? {
             x::ProviderRequest::Describe => Ok(
-                json!({"contract":"rintawa.execution-call@1","operations":(["collect","revalidate"].map(|operation|json!({"operation":operation,"inputSchema":CONTEXT_INPUT,"outputSchema":CONTEXT,"effect":"read","examples":[],"preconditions":["explicit owner ACL; existing private single-observer source contract"],"limits":{"sharedOperations":16,"contextBytes":8192}})))}),
+                json!({"contract":"rintawa.execution-call@1","operations":(["collect","revalidate"].map(|operation|json!({"operation":operation,"inputSchema":CONTEXT_INPUT,"outputSchema":CONTEXT,"effect":"read","examples":[],"preconditions":["explicit owner ACL; existing private single-observer source contract"],"limits":{"sharedOperations":16,"contextBytes":crate::context::MAX_CONTEXT_BYTES}})))}),
             ),
             x::ProviderRequest::Status { operation, .. } => Ok(self
                 .operations
@@ -113,9 +112,7 @@ impl State {
                     if work.execution.is_none() {
                         return Err("invalid-operation");
                     }
-                    if let Some(q) = work.query.take() {
-                        queries::close(q);
-                    }
+                    work.query.close(queries::close);
                     let _ = self.operations.finish(
                         &operation,
                         Terminal {
@@ -164,12 +161,23 @@ impl State {
                             }
                             (
                                 parse::<Input>(&input["projection"])?,
-                                Some(captures[0]["provenance"]["context"].clone()),
+                                Some(
+                                    captures[0]["provenance"]["contextStamp"]
+                                        .as_str()
+                                        .filter(|s| {
+                                            s.len() == 64
+                                                && s.bytes().all(|b| {
+                                                    b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+                                                })
+                                        })
+                                        .ok_or("invalid-captures")?
+                                        .to_owned(),
+                                ),
                             )
                         }
                         _ => return Err("unsupported-operation"),
                     };
-                    let _ = (&input.capture, &input.query);
+                    let _ = &input.capture;
                     if input.subjects.is_empty() {
                         return Ok(serde_json::to_value(x::ProviderReply::completed(CONTEXT,json!({"contributions":[],"complete":true,"omittedReason":"no-selected-subject"}),Value::Null)).unwrap());
                     }

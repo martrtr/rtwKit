@@ -1,0 +1,21 @@
+[package]
+name = "rintawa-tavern-format"
+version = "0.0.3"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Bounded Tavern V2/V3 JSON and PNG decoder"
+
+[dependencies]
+base64.workspace = true
+crc32fast = "1"
+flate2 = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror = "2"
+rintawa-artifacts.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+anyhow.workspace = true
