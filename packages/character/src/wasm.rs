@@ -691,7 +691,7 @@ impl exports::rintawa::engine::guest::Guest for Character {
         }
     }
     fn start() {
-        let task = runtime_tasks::spawn_periodic(10).expect("Character task");
+        let task = runtime_tasks::spawn_transport_pump(10).expect("Character task");
         STATE.with_borrow_mut(|s| {
             *s = State::default();
             s.task = Some(task)

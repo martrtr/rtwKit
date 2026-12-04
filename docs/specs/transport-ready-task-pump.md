@@ -1,4 +1,4 @@
-# Proposed transport-ready task pump (approval pending)
+# Proposed transport-ready task pump (approved 2026-12-04)
 
 ## Evidence and purpose
 
@@ -58,3 +58,38 @@ it does not distinguish useful work from polling. Direct transport route
 would not remove measured owner/caller scheduling waits and would add
 routing/ACL complexity. This proposed additive mechanism instead removes
 avoidable wait with the same permissions and bounded existing work.
+
+## Measured implementation decision
+
+Frozen49 matched 20+20 browser controls pass: p95 send→public HTTP
+1611→1279ms, median1377→1028ms; owner wait6.242→2.425ms, caller
+wait5.843→2.520ms median. Core tree lower-bound CPU53→55 seconds over
+72→64s, RSS275624→276964KiB p95. Keep optional pump, unchanged periodic
+mode, no new threads. 500ms target is not yet reached. Raw evidence
+`target/test-evidence/product-recovery/iteration-49-pump-{before,after}`.
+
+## Native event-loop wake refinement
+
+After frozen50–53, measured median directed owner/caller scheduling still
+~2.3ms each, while broker transit is ~0.27ms. `run_until_interrupt`
+currently sleeps until the earliest periodic due time (or interrupt),
+so work becoming ready immediately after a sweep cannot wake the Host.
+User's approved generic Core scope permits a native wake hint: expose a
+cloneable coalescing signal (capacity one, no payload) owned by the Engine.
+The existing transport's queued incoming and terminal-ready outgoing
+transitions notify this signal without blocking. The native CLI uses it
+instead of an interrupt-only sleep; Ctrl+C sets a separate atomic stop
+flag and also signals the same wake. No guest API change, thread, direct
+route, new resource permission or delivery guarantee. Old periodic tasks
+still do not run early; exact readiness/activation checks remain in the
+cooperative pump. A redundant wake can cause one empty sweep, never an
+unbounded spin. Timeout fallback remains unchanged. Native tests cover
+coalescence, lost-wake race and real transport readiness; compare the same
+frozen Kit on old/new Core sequentially, including CPU/RSS and p95. Retain
+only for meaningful latency/resource improvement.
+
+**Native wake result:** same frozen53 Kit, old/new Core sequential
+controls: median937→842.5ms, p951059→1063ms, CPU52→55s and RSS276024→286076KiB.
+Both budget gates pass, but reject extra native wake mechanism: no p95
+improvement and more resource/state cost. Retain the earlier cooperative
+transport-ready pump. Recorded evidence `iteration-54-wake-{before,after}`.

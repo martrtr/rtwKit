@@ -70,9 +70,9 @@ Never hold a lease during model inference or ordinary history reads.
 A foreground admission may retry only the explicitly known-not-started
 maintenance-busy condition with a finite wait; no replay of admitted runs.
 Any unknown write outcome remains explicit. Other Worlds unaffected.
-Public contract decision requested from user; implement only after approval.
+Public contract approved by user on 2026-12-04: generic Core/extension changes allowed, no domain-specific scheduler.
 
-Candidate barrier detail (awaiting approval): expose a separate optional
+Approved barrier detail: expose a separate optional
 selected generic Execution-maintenance contract, not a Scene-specific
 switch in Core. The exact World/activated caller acquires only while no
 run is pending, with a short monotonic lease and bounded renewal while
@@ -90,4 +90,21 @@ exit0. Independent Relic owner added to the test composition, schema
 discovered dynamically, three native results and Scene memberships from
 one joint request; source preview, independent NPC reply, deduplication,
 Keep/retire and automatic disable passed. General concurrency race still
-requires the pending admission-barrier decision.
+requires implementation and browser revalidation of the approved admission barrier.
+
+Implementation contract: `rintawa.execution-maintenance@1` /
+`rintawa/execution-maintenance/v1`, hosted by the same selected activation
+as `rintawa.execution@3`. Requests `acquire`, `renew`, `release` carry
+a nonnil UUID token, scoped to the attested caller and current World.
+Acquire returns `held` with an absolute Host monotonic `expires` decimal
+or `busy`; the same caller/token can recover the held lease. Renew returns
+`held` or `lost`; release is idempotent. Admission ACL grants each action
+explicitly. Lease 45s, maximum 60s from admission; the observer requires
+35s remaining before starting a bounded 30s owner operation. Reconciliation
+reads confirm membership before releasing. An unknown outcome does not
+release the gate early or replay the write; expiry prevents permanent
+foreground starvation. Existing publication revalidation remains mandatory
+(including arbitrarily delayed/unknown owner writes and manual edits).
+Foreground Begin returns `maintenance-busy` before admission; client retries
+that exact not-started outcome with the same token for at most 65s and
+checks user stop between attempts. No other failure is replayed.

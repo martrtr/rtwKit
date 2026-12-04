@@ -40,6 +40,8 @@ const rememberedFact='The copper key is inside the blue cup on the windowsill.';
 let realMemoryStarted=false,recallTurn=null;
 const pairedMockTurns=paired?Number(process.env.RTWKIT_MATCH_SOW_MOCK_TURNS??0):0;
 const pairedMockMemory=pairedMockTurns>0&&process.env.RTWKIT_GROUP_MEMORY_DEFAULTS==='1';
+const pairedRealDefaults=paired&&process.env.RTWKIT_RECOVERY_REAL_DEFAULTS==='1';
+const retainedMemoryDefaults=pairedMockMemory||pairedRealDefaults;
 const explicitExchange=pairedMockTurns>0&&process.env.RTWKIT_RECOVERY_EXPLICIT_EXCHANGE==='1';
 assert.ok(Number.isSafeInteger(pairedMockTurns)&&pairedMockTurns>=0);
 assert.ok(!(pairedDry&&pairedMockTurns),'dry setup cannot also generate mock turns');
@@ -47,9 +49,10 @@ const pairFixture=paired?loadPairedFixture():null;
 const pairScene=process.env.RTWKIT_MATCH_SOW_SCENE??'group';
 assert.ok(!paired||Object.hasOwn(pairFixture.SCENES,pairScene),'unknown paired scene');
 assert.ok(!pairedMockTurns||pairScene==='group','mock group fixture requires group scene');
+assert.ok(!pairedRealDefaults||!pairedDry&&!pairedMockTurns&&pairScene==='group','real defaults fixture requires the real group scene');
 const pairActors=paired?pairFixture.SCENES[pairScene][0]:null;
 const modelDetails=(discoveryReal||memoryProbe||paired&&!pairedDry&&!pairedMockTurns)?await verifyModel():null;
-if(paired||memoryProbe)await writeFile(join(root,'fixture.json'),JSON.stringify({fixture:pairFixture,scene:paired?pairScene:null,modelDetails,options:pairedOptions,dry:pairedDry,mockTurns:pairedMockTurns,memoryDefaults:pairedMockMemory,memoryProbe,memoryVisual,memoryStress,memoryFactTurn,rememberedFact:memoryProbe?rememberedFact:null},null,2));
+if(paired||memoryProbe)await writeFile(join(root,'fixture.json'),JSON.stringify({fixture:pairFixture,scene:paired?pairScene:null,modelDetails,options:pairedOptions,dry:pairedDry,mockTurns:pairedMockTurns,memoryDefaults:retainedMemoryDefaults,realDefaults:pairedRealDefaults,memoryProbe,memoryVisual,memoryStress,memoryFactTurn,rememberedFact:memoryProbe?rememberedFact:null},null,2));
 const traceEnabled=process.env.RTWKIT_RECOVERY_TRACE==='1';
 const dropExecutionAck=process.env.RTWKIT_RECOVERY_DROP_EXECUTION_ACK==='1';
 const failTerminalRead=process.env.RTWKIT_RECOVERY_FAIL_TERMINAL_READ==='1';
@@ -82,7 +85,11 @@ const server=createServer(async(req,res)=>{
     record.kind=discovery?'discovery':direction?'direction':analysis?'analysis':'output';
     const realMemoryAnalysis=memoryProbe&&!memoryVisual&&analysis&&!realMemoryStarted&&JSON.stringify(body.messages).includes(rememberedFact);
     if(realMemoryAnalysis)realMemoryStarted=true;
-    if(!discovery&&(paired&&!pairedDry&&!pairedMockTurns||realMemoryAnalysis||memoryProbe&&!analysis&&!direction&&turn===recallTurn)){
+    if(pairedRealDefaults&&analysis){
+      const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nReturn only one JSON object',1)[0]);
+      record.observer=data.observerProfile?.name??null;
+    }
+    if(pairedRealDefaults||!discovery&&(paired&&!pairedDry&&!pairedMockTurns||realMemoryAnalysis||memoryProbe&&!analysis&&!direction&&turn===recallTurn)){
       record.realInference=true;
       await pairedStream(body,res,record);
       await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));return;
@@ -93,7 +100,7 @@ const server=createServer(async(req,res)=>{
       await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));return;
     }
     if(!direction&&!analysis&&!discovery&&['rate-limit','rate-limit-cooldown','unavailable'].includes(mode)){
-      record.status=mode==='unavailable'?503:429;res.writeHead(record.status,{'content-type':'application/json','retry-after':mode==='rate-limit-cooldown'?'8':'1'});
+      record.status=mode==='unavailable'?503:429;record.retryAfterMillis=mode==='rate-limit-cooldown'?8000:1000;res.writeHead(record.status,{'content-type':'application/json','retry-after':String(record.retryAfterMillis/1000)});
       finish('{"error":{"message":"Synthetic fixture refusal"}}');return;
     }
     record.status=200;res.writeHead(200,{'content-type':'text/event-stream'});
@@ -537,7 +544,7 @@ try{
     await eventually(()=>cdp.evaluate('!!document.querySelector(".memory-setup summary")',memory),'scene psychology settings');
     await cdp.evaluate('document.querySelector(".memory-setup").open=true',memory,true);
     await eventually(()=>cdp.evaluate('!!document.querySelector('+JSON.stringify(toggle+':not(:disabled)')+')',memory),'automatic defaults loaded',90000);
-    if(pairedMockMemory){
+    if(retainedMemoryDefaults){
       assert.equal(await cdp.evaluate('document.querySelector('+JSON.stringify(toggle)+').checked',memory),true,'stock automatic psychology defaults enabled');
     }else{
       if(await cdp.evaluate('document.querySelector('+JSON.stringify(toggle)+').checked',memory))await cdp.evaluate('document.querySelector('+JSON.stringify(toggle)+').click()',memory,true);
@@ -549,14 +556,14 @@ try{
     await selectOption('select[aria-label="Conversation"]',title,memory);
     await selectOption('select[aria-label="Character"]',narrator,memory);
     await eventually(()=>cdp.evaluate('!!document.querySelector(".memory .memory-heading")||[...document.querySelectorAll("button")].some(b=>b.textContent==="Set up memory"&&!b.disabled)',memory),'narrator memory loaded',90000);
-    if(!pairedMockMemory&&await cdp.evaluate('!!document.querySelector(".memory-heading")',memory)){
+    if(!retainedMemoryDefaults&&await cdp.evaluate('!!document.querySelector(".memory-heading")',memory)){
       await cdp.evaluate('document.querySelector("details.memory-advanced").open=true',memory,true);
       if(await cdp.evaluate('[...document.querySelectorAll("button")].some(b=>b.textContent==="Pause memory")',memory))await cdp.click('Pause memory',memory);
       await waitText('Memory paused',memory);
     }
     await shot('paired-memory');
-    log(pairedMockMemory?'stock Memory defaults retained; no new actor pair opened manually':'automatic defaults disabled, narrator existing pair paused or absent');
-    if(!pairedMockTurns&&!pairedDry){
+    log(retainedMemoryDefaults?'stock Memory defaults retained; no new actor pair opened manually':'automatic defaults disabled, narrator existing pair paused or absent');
+    if(!pairedMockTurns&&!pairedDry&&!pairedRealDefaults){
       // Matched public-narration comparison must not include an unrelated
       // background observation. Discovery has its own actual lifecycle and
       // usage fixtures; disable it through the real World UI for this run.
@@ -631,12 +638,14 @@ try{
       mark(pairedMockTurns?'paired mock group turns':'paired real turns');
       const transcript=()=>cdp.evaluate('[...document.querySelectorAll("article.message:not(.reply-preview)")].map(r=>({actor:r.querySelector(".message-body strong")?.textContent,role:r.querySelector(".message-avatar")?.classList.contains("user")?"player":"actor",content:r.querySelector(".message-body p")?.textContent}))',chat);
       const sceneActions=pairFixture.SCENES[pairScene][1];
-      const actions=explicitExchange?['А теперь поговорите пожалуйста друг с другом','Кая, Кор, поговорите друг с другом: Кор хочет уйти одна под дождь, а Кая против. Я пока послушаю.',...(pairedMockMemory?['Кая, Кор, поговорите друг с другом: обсудите, что делать дальше.']:[])]:pairedMockTurns?Array.from({length:pairedMockTurns},(_,index)=>sceneActions[index%sceneActions.length]+' (Test '+(index+1)+'.)'):sceneActions;
+      const actions=pairedRealDefaults?[...sceneActions,
+        'Кор, что ты думаешь о решении Каи?',
+        'Кая, спроси Кор, почему она хочет уйти одна?'] : explicitExchange?['А теперь поговорите пожалуйста друг с другом','Кая, Кор, поговорите друг с другом: Кор хочет уйти одна под дождь, а Кая против. Я пока послушаю.',...(pairedMockMemory?['Кая, Кор, поговорите друг с другом: обсудите, что делать дальше.']:[])]:pairedMockTurns?Array.from({length:pairedMockTurns},(_,index)=>sceneActions[index%sceneActions.length]+' (Test '+(index+1)+'.)'):sceneActions;
       for(const action of actions){
         const row=await begin(chat,action);
         const hold=pairScene==='single'&&action===sceneActions[1];
         if(hold)await eventually(()=>cdp.evaluate('!!document.querySelector("[data-testid=reply-live]")',chat),'hold acknowledged',30000);
-        else await eventually(()=>requests.some(r=>r.turn===turn&&r.method==='POST'),'first provider request',90000);
+        else await eventually(()=>requests.some(r=>r.turn===turn&&(r.kind==='output'||r.kind==='direction')),'first public provider request',90000);
         await eventually(async()=>{
           const state=await cdp.evaluate('({preview:document.querySelector("[data-testid=reply-preview] .message-body p")?.textContent,ready:!!document.querySelector(".composer textarea:not(:disabled)"),notice:document.querySelector(".thread-notices")?.innerText})',chat);
           if(state.preview){row.firstVisible=Date.now();return true;}
@@ -680,6 +689,12 @@ try{
             assert.ok(answer.includes('син')&&answer.includes('чаш')&&answer.includes('подоконник'),'first addressed answer recalls the exact key location');
           }
         }
+        if(pairedRealDefaults){
+          const actors=row.publications.map(p=>p.actor);
+          if(turn===1||turn===4)assert.deepEqual(actors,['Кая','Кор'],'explicit exchange has two independently attributed replies with stock background observers');
+          if(turn===2||turn===3)assert.deepEqual(actors,[turn===2?'Кая':'Кор'],'direct address produces only the requested actor reply');
+          assert.ok(row.firstVisible,'nonempty streamed reply must be visible');
+        }
         if(pairedMockTurns){
           assert.deepEqual(row.publications.map(p=>p.actor),['Кая','Кор'],'two independently attributed NPC beats');
           assert.deepEqual(row.publications.map(p=>p.content),['Кая','Кор'].map(actor=>'Fixture '+actor+' reply '+turn+': A separate response to the other actor.'));
@@ -690,15 +705,20 @@ try{
         if(pairedMockMemory)await pause(2000);
       }
       await pause(1500);
-      if(pairedMockMemory){
+      if(pairedRealDefaults){
+        await eventually(()=>['Кая','Кор'].every(actor=>requests.some(r=>r.kind==='analysis'&&r.observer===actor&&r.done))&&requests.some(r=>r.kind==='discovery'&&r.done),'actual private analyses and joint discovery completed',600000);
+        await eventually(()=>requests.filter(r=>r.method==='POST').every(r=>r.done&&!r.error)&&Date.now()-Math.max(...requests.filter(r=>r.method==='POST').map(r=>r.closed??r.started))>=5000,'actual background work drained',600000);
+        assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.realInference&&r.usage),'actual usage receipts for all public and background calls');
+        log('all stock public, private psychology and discovery requests completed with actual local provider usage');
+      }else if(pairedMockMemory){
         await eventually(()=>['Кая','Кор'].every(actor=>requests.some(r=>r.kind==='analysis'&&r.observer===actor&&r.completed)), 'automatic psychology for both newly joined actors',60000);
         log('both new NPCs automatically issued private psychology analysis without opening their Memory pair');
       }else assert.ok(!requests.some(r=>r.kind==='analysis'),'unexpected automatic analysis in disabled memory probe');
-      if(!pairedMockTurns){
+      if(!pairedMockTurns&&!pairedRealDefaults){
         assert.ok(!requests.some(r=>r.kind==='discovery'),'unexpected background discovery in matched public comparison');
         assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.done&&!r.error),'incomplete native request');
       }
-      else assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.status===200&&!r.error&&r.completed),'incomplete mock request');
+      else if(!pairedRealDefaults)assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.status===200&&!r.error&&r.completed),'incomplete mock request');
       log(pairedMockTurns?'mock group actions complete; two distinct NPC beats each':'paired scene actions complete; actual public beats retained');
     }else{
       assert.equal(requests.filter(r=>r.method==='POST').length,0,'dry setup must not generate');
@@ -791,7 +811,7 @@ try{
     await ready(chat);blocked.finished=Date.now();
     assert.ok(blocked.finished<response.closed+8000,'immediate attempt must finish inside cooldown');
     assert.equal(requests.filter(r=>r.turn===blocked.turn&&r.kind==='output').length,0,'cooldown prevents another external request');
-    assert.match(await cdp.evaluate('document.querySelector(".thread-notices")?.innerText??""',chat),/rate limit/i);
+    assert.match(await cdp.evaluate('document.querySelector(".thread-notices")?.innerText??""',chat),/No new request was sent/i);
     assert.equal((await contents(chat)).filter(t=>t===rejected.message).length,1);
     await pause(Math.max(0,response.closed+8500-Date.now()));
     mode='normal';const resumed=await begin(chat);await observe(chat,resumed);
@@ -1024,6 +1044,14 @@ assert any(index>=64 and 'The copper key is inside the blue cup' in json.loads(d
     row.notice=notice;assert.ok(notice,'provider error must be visible for '+errorMode);
     assert.ok((await contents(chat)).includes(row.message),'user message persisted');
     await shot('error-'+errorMode);
+    if(errorMode==='rate-limit'){
+      // Honour the fixture server's explicit Retry-After. The independent
+      // cooldown control tests the deliberately premature Continue. Do not
+      // depend on slow foreground preparation to outlast the pause.
+      const response=requests.find(r=>r.turn===row.turn&&r.kind==='output');
+      assert.ok(response?.retryAfterMillis>0);
+      await pause(Math.max(0,row.finished+response.retryAfterMillis-Date.now()));
+    }
     mode='normal';const retry=await begin(chat);await observe(chat,retry);
     log(errorMode+' error is visible; Continue recovers without repeating user message');
   }
@@ -1082,7 +1110,7 @@ assert any(index>=64 and 'The copper key is inside the blue cup' in json.loads(d
   await stopChild(chrome,'SIGTERM');await stopChild(host,'SIGINT');
   for(const response of live)response.destroy();server.closeAllConnections();await new Promise(r=>server.close(r));
   const metrics=turns.map(t=>{const calls=requests.filter(r=>r.turn===t.turn&&r.method==='POST');const output=calls.find(r=>r.kind==='output');return {turn:t.turn,mode:t.mode,sendToFirstRequestMs:calls.length?calls[0].started-t.started:null,sendToOutputRequestMs:output?output.started-t.started:null,providerFirstChunkMs:output?.firstChunk?output.firstChunk-output.started:null,sendToVisibleMs:t.firstVisible?t.firstVisible-t.started:null,firstChunkToVisibleMs:t.firstVisible&&output?.firstChunk?t.firstVisible-output.firstChunk:null,sendToReadyMs:t.finished?t.finished-t.started:null,postRequests:calls.length,requestBytes:calls.reduce((sum,r)=>sum+r.requestBytes,0),responseBytes:calls.reduce((sum,r)=>sum+r.responseBytes,0),syntheticUsage:calls.reduce((sum,r)=>({prompt_tokens:sum.prompt_tokens+(r.syntheticUsage?.prompt_tokens??0),completion_tokens:sum.completion_tokens+(r.syntheticUsage?.completion_tokens??0),cached_tokens:sum.cached_tokens+(r.syntheticUsage?.prompt_tokens_details?.cached_tokens??0)}),{prompt_tokens:0,completion_tokens:0,cached_tokens:0})};});
-  await writeFile(join(root,'results.json'),JSON.stringify({checks,stages,turns,requests,metrics,samples,bridgeTrace,uiTrace,errors:cdp?.errors,resourceFailures:cdp?.resourceFailures,modelDetails,notes:memoryProbe?'Hybrid memory fixture: native Ollama counts in real requests[].usage, other usage synthetic.':paired&&!pairedDry&&!pairedMockTurns?'Native Ollama usage in requests[].usage; default memory and automatic discovery explicitly disabled for matched public narration. UI public beats may differ from reference.': 'Provider usage is synthetic, actual HTTP body bytes only. ps samples capture parents plus live descendant aggregate RSS and summed lifetime CPU%; RSS may double-count shared pages.'},null,2));
+  await writeFile(join(root,'results.json'),JSON.stringify({checks,stages,turns,requests,metrics,samples,bridgeTrace,uiTrace,errors:cdp?.errors,resourceFailures:cdp?.resourceFailures,modelDetails,notes:pairedRealDefaults?'Actual native Ollama public and stock background inference, not a public-only comparator.':memoryProbe?'Hybrid memory fixture: native Ollama counts in real requests[].usage, other usage synthetic.':paired&&!pairedDry&&!pairedMockTurns?'Native Ollama usage in requests[].usage; default memory and automatic discovery explicitly disabled for matched public narration. UI public beats may differ from reference.': 'Provider usage is synthetic, actual HTTP body bytes only. ps samples capture parents plus live descendant aggregate RSS and summed lifetime CPU%; RSS may double-count shared pages.'},null,2));
   await writeFile(join(root,'host.log'),redact(hostLog));await writeFile(join(root,'chromium.log'),redact(chromeLog));
   console.log('Evidence:',root);
 }

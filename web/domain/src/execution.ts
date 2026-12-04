@@ -47,16 +47,25 @@ export class ExecutionClient {
     if (!/^[A-Za-z0-9_-]{43}$/.test(operation)) throw new DomainError('invalid-operation','not-started');
     return this.admission(await this.domain.request('recover', { operation }),operation);
   }
-  async begin(profileId: string, inputSchema: string, input: unknown): Promise<ExecutionOperation> {
+  async begin(profileId: string, inputSchema: string, input: unknown, shouldStop?: () => boolean): Promise<ExecutionOperation> {
     const operation=operationToken();
-    // Never repeat a mutation. Because the identity is known before admission,
-    // a lost reply can be recovered by an exact owner-scoped read.
-    try {
-      return this.admission(await this.domain.request('begin', { operation,profileId,inputSchema,input }),operation);
-    } catch(error) {
-      if ((error instanceof DomainError || error instanceof BridgeError) && error.outcome==='not-started') throw error;
-      try { return await this.recover(operation); }
-      catch { throw new ExecutionAdmissionUnknown(operation); }
+    const deadline = performance.now() + 65_000;
+    // Retry only the explicit, known-not-started maintenance rejection. A
+    // missing reply remains an unknown admission and gets exact recovery.
+    for (;;) {
+      if (shouldStop?.()) throw new DomainError('generation-stopped','not-started');
+      try {
+        return this.admission(await this.domain.request('begin', { operation,profileId,inputSchema,input }),operation);
+      } catch(error) {
+        if ((error instanceof DomainError || error instanceof BridgeError) && error.outcome==='not-started') {
+          if (error instanceof DomainError && error.code==='maintenance-busy' && performance.now()<deadline) {
+            await pause(); continue;
+          }
+          throw error;
+        }
+        try { return await this.recover(operation); }
+        catch { throw new ExecutionAdmissionUnknown(operation); }
+      }
     }
   }
   async status(operation: ExecutionOperation, after: string | null, signal?: AbortSignal): Promise<ExecutionReport> { return report(await this.domain.request('status', { operation: operation.operation, after }, signal)); }

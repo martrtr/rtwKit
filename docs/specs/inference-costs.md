@@ -27,3 +27,17 @@ Compare original and projected prompts with bounded real-provider probes, record
 HTTP status, quota headers, usage and first-content latency without credentials.
 Verify a synthetic two-speaker exchange through the actual Core and UI bridge.
 Do not modify the user's World or secrets.
+
+### Rate-limit admission and recovery
+
+A genuine HTTP 429 establishes a per-active-provider/per-connection
+monotonic cooldown based on Retry-After delta seconds (1–300s, 5s
+fallback). The original request is never automatically replayed. A
+new invocation during the cooldown is rejected before key access or
+HTTP admission with `provider-cooldown` (known not started), distinct
+from the remote response `http-status-429`. Consumers explain that no
+new request was sent; after expiry an explicit Continue may generate
+from the saved conversation. No account-wide quota or durable retry
+queue implied. Tests deliberately attempt premature continuation and
+then honor the fixture Retry-After; they must not rely on slow local
+preparation for recovery.

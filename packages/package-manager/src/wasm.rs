@@ -139,7 +139,7 @@ impl exports::rintawa::engine::guest::Guest for Manager {
     fn start() {
         STATE.with_borrow_mut(|s| {
             *s = State::default();
-            s.task = Some(runtime_tasks::spawn_periodic(20).expect("background-task"));
+            s.task = Some(runtime_tasks::spawn_transport_pump(20).expect("background-task"));
         });
     }
     fn stop() {

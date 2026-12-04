@@ -68,3 +68,10 @@ definitions; it contains no hard-coded Character/Atlas dispatch, asset
 write permission or model kind enum. Stock owners provide their own CAS
 creation and native validation. Example `examples/discovery-relic` exercises
 adding an unrelated kind. See `docs/specs/discovery-contributors.md`.
+
+Automatic analysis uses the explicitly granted background inference
+operation. After analysis the observer acquires the generic Execution
+maintenance lease before changing context membership, never during model
+inference. Foreground publication guards remain unchanged. See
+[foreground consistency](../../docs/specs/discovery-contributors.md#foreground-consistency)
+and [inference scheduling](../../docs/specs/inference-scheduling.md).

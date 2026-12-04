@@ -240,7 +240,7 @@ function Chat() {
       }
       operation = recovery
         ? await execution.current.recover(recovery)
-        : await execution.current.begin(config.profileId, config.inputSchema, { config: config.config, request: { conversationId: id, trigger: userMessageId ? { kind: 'message', messageId: userMessageId } : { kind: 'continue', expectedRevision: basis!.revision, expectedHead: basis!.lastEntryId } } });
+        : await execution.current.begin(config.profileId, config.inputSchema, { config: config.config, request: { conversationId: id, trigger: userMessageId ? { kind: 'message', messageId: userMessageId } : { kind: 'continue', expectedRevision: basis!.revision, expectedHead: basis!.lastEntryId } } }, () => stopRequested.current);
       if (recovery && mounted.current) { setPendingReply(null); setUnknown(null); }
       activeReply.current = operation;
       if (stopRequested.current) await execution.current.cancel(operation);
@@ -270,7 +270,11 @@ function Chat() {
         setNotice('The reply finished, but the saved conversation could not be refreshed. Reread it before continuing.');
       } else if (mounted.current && selectedRef.current === id && replyEpoch.current === epoch) {
         await refreshThread().catch(() => {});
-        if (mounted.current && selectedRef.current === id && replyEpoch.current === epoch) setError(executionReason(failure));
+        if (mounted.current && selectedRef.current === id && replyEpoch.current === epoch) {
+          if (failure instanceof DomainError && failure.code === 'generation-stopped') setNotice('Reply stopped before generation.');
+          else if (failure instanceof DomainError && failure.code === 'maintenance-busy') setError('The world is still finishing a background update. Your message is saved. Use Continue when ready.');
+          else setError(executionReason(failure));
+        }
       }
     }
     finally {

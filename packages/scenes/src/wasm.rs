@@ -195,7 +195,7 @@ impl exports::rintawa::engine::guest::Guest for Scenes {
         .expect("Scenes command");
     }
     fn start() {
-        let task = runtime_tasks::spawn_periodic(10).expect("Scenes task");
+        let task = runtime_tasks::spawn_transport_pump(10).expect("Scenes task");
         LOCAL.with_borrow_mut(|s| {
             *s = State {
                 task: Some(task),

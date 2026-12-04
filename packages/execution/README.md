@@ -45,3 +45,9 @@ Profiles use `rintawa.execution.profile@2`; the retired schema is not read or
 migrated. Create a new World for this model. Thereafter the pane edits existing
 profiles without recreating scenes or history. The stored duration is positive
 u32; operational validation caps it at the advertised maximum.
+
+The optional `rintawa.execution-maintenance@1` service serializes a short
+independent context mutation with foreground Begin, scoped to the exact
+activated caller. It is not a Scene-specific switch or permission grant.
+The lease is bounded; unknown writes retain their normal reconciliation
+semantics. See [foreground consistency](../../docs/specs/discovery-contributors.md#foreground-consistency).

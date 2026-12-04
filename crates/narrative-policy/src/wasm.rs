@@ -29,7 +29,7 @@ impl exports::rintawa::engine::guest::Guest for Component {
     fn start() {
         SERVICE.with_borrow_mut(|s| {
             *s = Service::default();
-            s.task = Some(runtime_tasks::spawn_periodic(10).expect("policy pump"));
+            s.task = Some(runtime_tasks::spawn_transport_pump(10).expect("policy pump"));
         });
     }
     fn stop() {

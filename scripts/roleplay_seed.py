@@ -91,7 +91,7 @@ def execution_properties(slots):
     chat_ui = ['allocate', 'begin-attributed-append']
     values = [
         ('execution', PROFILE, 'rintawa.execution.profile@2', profile),
-        ('execution', ROOT, 'rintawa.execution.admission@1', acl([rule('chat', ['begin'], 'ui')])),
+        ('execution', ROOT, 'rintawa.execution.admission@1', acl([rule('chat', ['begin'], 'ui')] + ([rule('world-discovery', ['maintenance-acquire', 'maintenance-renew', 'maintenance-release'])] if 'world-discovery' in slots else []))),
         ('chat', ROOT, 'rintawa.chat.execution@1', {'revision': '1', 'profileId': PROFILE,
          'inputSchema': 'rintawa.narrative.request@1', 'config': policy}),
         ('chat', ROOT, 'rintawa.chat.admission@1', acl([
@@ -115,7 +115,7 @@ def execution_properties(slots):
         ('ai-provider', ROOT, 'rintawa.ai-provider.admission@2', acl([
             {'target': subject('ai-provider'), **rule('execution', ['generate'])},
             {'target': subject('ai-provider'), **rule('narrative-direction', ['generate'])}] +
-            ([{'target': subject('ai-provider'), **rule('memory', ['generate'])}] if 'memory' in slots else []))),
+            ([{'target': subject('ai-provider'), **rule('memory', ['generate', 'generate-background'])}] if 'memory' in slots else []))),
         ('scenes', ROOT, 'rintawa.scenes.admission@1', acl([
             rule('execution', ['collect', 'page', 'revalidate']),
             rule('narrator', ['begin-ensure-context']),
@@ -149,7 +149,7 @@ def execution_properties(slots):
             'character': rule('world-discovery',['begin-ensure-discovered']),
             'scenes': rule('world-discovery',['begin-add-member','begin-remove-member']),
             'world-atlas': rule('world-discovery',['begin-ensure-discovered']),
-            'ai-provider': {'target':subject('ai-provider'),**rule('world-discovery',['generate'])},
+            'ai-provider': {'target':subject('ai-provider'),**rule('world-discovery',['generate-background'])},
         }
         for slot, item, key, value in values:
             if slot in grants and '.admission@' in key:

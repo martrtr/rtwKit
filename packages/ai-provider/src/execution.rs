@@ -2,7 +2,8 @@
 use super::*;
 use rintawa_execution_contracts::{self as x, context::INFERENCE};
 fn descriptor() -> Value {
-    json!({"contract":"rintawa.execution-call@1","operations":[{"operation":"generate","inputSchema":x::context::INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["owner ACL generate; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}}]})
+    let operations = [GenerationClass::Interactive,GenerationClass::Background].into_iter().map(|class|json!({"operation":class.operation(),"inputSchema":x::context::INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}})).collect::<Vec<_>>();
+    json!({"contract":"rintawa.execution-call@1","operations":operations})
 }
 fn reply(
     operation: Option<&str>,
@@ -110,18 +111,16 @@ impl State {
                 ..
             } => {
                 let result = (|| {
-                    if operation != "generate" || input_schema != x::context::INFERENCE_INPUT {
+                    let class = match operation.as_str() {
+                        "generate" => GenerationClass::Interactive,
+                        "generate-background" => GenerationClass::Background,
+                        _ => return Err("unsupported-operation"),
+                    };
+                    if input_schema != x::context::INFERENCE_INPUT {
                         return Err("unsupported-operation");
                     }
                     let input: crate::generation::GenerationInput = x::decode(&x::encode(&input)?)?;
-                    self.begin_generation(
-                        context,
-                        p,
-                        input.messages,
-                        input.model_choice,
-                        input.max_output_tokens,
-                        input.response_schema,
-                    )
+                    self.begin_generation(context, p, class, input)
                 })();
                 match result {
                     Ok(v) => self.execution_status(
@@ -174,6 +173,13 @@ impl State {
                     )?;
                     h.log_terminal(&result);
                     let _ = http_request::close(h.handle);
+                    if h.class == GenerationClass::Interactive {
+                        self.schedule.foreground_finished(
+                            h.connection_id,
+                            self.now,
+                            self.now.saturating_sub(h.started_at.unwrap_or(self.now)),
+                        );
+                    }
                     self.operations
                         .finish(&operation, Terminal::new(result, self.now))
                         .map_err(|_| "invalid-operation")?;

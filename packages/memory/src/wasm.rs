@@ -618,7 +618,7 @@ impl exports::rintawa::engine::guest::Guest for Memory {
         }
     }
     fn start() {
-        let task = runtime_tasks::spawn_periodic(10).expect("Memory task");
+        let task = runtime_tasks::spawn_transport_pump(10).expect("Memory task");
         STATE.with_borrow_mut(|s| {
             *s = State {
                 task: Some(task),
@@ -1335,7 +1335,17 @@ impl Work {
                     4096,
                 )
             };
-            self.inference = Some(Inference::with_limit(prompt, limit, None, Some(schema))?);
+            self.inference = Some(Inference::with_limit(
+                prompt,
+                limit,
+                None,
+                Some(schema),
+                if self.auto_key.is_some() {
+                    rintawa_execution_contracts::inference::GenerationClass::Background
+                } else {
+                    rintawa_execution_contracts::inference::GenerationClass::Interactive
+                },
+            )?);
             return Ok(None);
         }
         if self.analysis_text.is_none() {

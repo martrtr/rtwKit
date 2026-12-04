@@ -1430,3 +1430,289 @@ decisions were requested again. No unapproved contract implementation,
 no publication guard relaxation, no user data modification. Actual
 critical discovery overlap remains reproducible; 500ms and matched ST
 combined-cost gates remain unmet.
+
+
+2026-12-04 — User approved generic Core changes and the maintenance
+barrier; checkpoint commits rtwKit `9cb90ff`, Core `979a42a` (no push).
+Kit pre-commit full gate exit0; Core checkpoint test failure isolated to
+`declared_instance_links_rebind_on_export_import_without_rewriting_other_strings`
+(123 host tests passed, one failed). The new reader cache was dropped
+after the writer, preventing final SQLite WAL checkpoint before template
+packing. Reorder fields so idle reader closes before writer; exact test
+rerun exit0 `/tmp/rintawa-template-rebind-after.log` (1 passed).
+
+Frozen48 build exit0 `iteration-48/{build.log,digests.txt,kit}`. Native
+execution32 + discovery6 tests exit0 `/tmp/maintenance-tests.log`; bridge
+86 tests exit0 `/tmp/maintenance-bridge.log`; typecheck exit0, WASM Clippy
+and template checks passed. Selected generic Execution maintenance lease
+serializes automatic Scene mutation with foreground run admission, without
+holding the lease during inference. Existing publication guard unchanged.
+Original overlap browser reproduction rerun unchanged with frozen48:
+`iteration-48-discovery-overlap/browser-run.exit` 0,
+`journey-LtVhSM/results.json` and browser log. Foreground HTTP generation
+commits while analysis overlaps, then native NPC/location attach; NPC
+independent response, dedup, Keep/retire and disable all pass. Prior frozen41
+identical race was exit1/stale-context. Unknown owner write still has explicit
+bounded reconciliation/expiry; final revalidation remains mandatory.
+
+Transport-ready Core candidate frozen49 (same source as frozen48 plus
+SDK opt-in calls and generic SQLite close-order fix). Core build/Clippy
+exit0, 172 Extension Engine unit tests, 124 Host unit tests exit0
+`/tmp/rintawa-pump-all-tests.log`, `/tmp/rintawa-pump-host-tests.log`.
+Real local transport tests cover exact activation/scope, queue check-out,
+terminal reply, contention; scheduler test covers old periodic tasks,
+unchanged edge/no spin, second handle, fallback due time, ACL/quota/stop.
+Frozen artifacts `iteration-49/{core-binary,core-digest.txt,kit,digests.txt}`.
+Sequential 20+20 browser controls, same deterministic fixture and trace
+configuration (`RTWKIT_RECOVERY_HOST_LOG=info,rintawa_runtime_timing=trace,
+rintawa_transport_timing=trace,rintawa_world_data_timing=trace`):
+`iteration-49-pump-before/journey-ehf6OT` (frozen48 old Core),
+`iteration-49-pump-after/journey-do6mA6` (frozen49 new Core), both exit0.
+Budget p95 preHTTP 1611→1279ms (-20.6%), paint201→187ms, ready4063→3660ms;
+median preHTTP1377→1028ms, public bytes unchanged (4952.5 median),
+20/20 public calls, Memory4/4, discovery5/5. Core whole-tree sampled lower
+bound CPU53→55s over 72.002→64s (fraction0.736→0.859), p95 RSS275624→276964KiB;
+coarse one-second resolution, small total cost tradeoff for faster delivery.
+Matched public-window directed routes1308→1265, median owner wait6.242→2.425ms,
+caller wait5.843→2.520ms, full11.859→7.736ms. Raw metrics, budgets,
+core timing and world-data timing saved beside journeys. Candidate retained;
+500ms target remains unmet. Full integrated long/fault and actual quality
+regression outstanding.
+
+Frozen49 complete integrated deterministic 200-turn/fault browser run
+`iteration-49-long/journey-Q4bXFk`, exit0, budgets exit0: 401 historical
+messages exact after reload/pagination, streamed turns without duplicate
+previews, 429/unavailable/malformed/interruption, Stop/Regenerate and
+reload/resume passed. p95 preHTTP1288ms, first chunk→paint187ms, ready3629ms;
+50 memory and 50 discovery automatic calls. Further observed Chat callback
+cost: frozen49 traced 20-turn public windows total Chat WASM callback3841ms.
+Owner-local `page`, `source::window` and `list_conversations` repeatedly
+serialized previously collected rows to check each new row against the
+64KiB bound. Next candidate uses exact once-reserved envelope size plus
+encoded each-row bytes and comma, including full canonical cursor, exact
+recent head, source final true/false byte difference. Reuse already read
+conversation scan data rather than redundant per-row snapshot. No schema,
+wire, contents, cursor or bound changes; native Chat24 tests exit0, including
+exact escaped/Unicode envelope equality and final page at exact byte cap
+(`/tmp/chat-page-budget-tests.log`). Browser before/after pending.
+
+Frozen50 changes only `chat.rtw` and embedding `TextRoleplay.rtw` by
+SHA-256 comparison with frozen49. First WASM check detected ambiguous
+Vec member types; added explicit `Vec<Value>`, final WASM Clippy/build
+exit0. Native Chat24 tests pass. Sequential traced browser 20-turn
+control `iteration-50-page-control/journey-Of9RTl` exit0, same frozen49
+Core and deterministic fixture as `iteration-49-pump-after`. p95 preHTTP
+1279→1026ms, median1028→873.5ms, paint187→145ms, ready3660→3290ms.
+Chat callback sum3841.340→1438.590ms (-62.6%), p9515.479→7.077ms;
+Core tree lower-bound CPU55→52s, RSS276964→276668KiB p95. Median public
+request bytes4952.5 both, same 20 public/4 memory/5 discovery requests.
+Candidate retained; still need latest full long/fault and paired quality
+regressions. Exact metrics saved beside frozen50 journey.
+
+Guard-only prompt candidate diagnostic: eight exact frozen46 public output
+requests replayed on pinned local Qwen, no real user card or external API.
+`guard-only-prompt-replay/{replay.py,report.json,replay.log,exit-status}`
+exit0; input5979→5460, output280→296, total6259→5756 (-8.0%). Candidate
+retains all structured story data but shortens fixed system/actor and
+direction wording. Rejected: continuity first response attributes the
+player's key report to Kor, other weak unsupported premises/pronouns.
+No production prompt change; cost target still open.
+
+Frozen50 third-contributor + overlap combined browser exit0
+`iteration-50-third-contributor/journey-EUlDEQ`; fixture uses exact
+old Relic guest `iteration-41/fixture/kit/relic-fixture.rtw` backend bytes
+(no new pump import), rebuilt embedding only. Old periodic guest works
+with new Core and stock opt-in pumps. Model analysis overlaps foreground
+reply successfully, all three independent native entities and generic
+Scene memberships, source opens attributed Chat message, Mira independent
+reply, dedup/Keep/retire and automatic disable pass. No change to observer
+for third kind. This is the joint real-browser interoperability and
+concurrency control; no private card or real provider call.
+
+Native history-role-only prompt candidate `native-history-only-replay/`:
+all eight exact local calls exit0, unchanged context/guards and current
+response; only historical rows become native own-assistant/other-labelled
+user messages. Input5979→5784, output280→223. Rejected: Kaya claims her
+own key report in continuity; single invents Kor reaction, group direct
+answer repeats addressed-other pattern. No production prompt change.
+Latest exact private Mushoku PNG import-only browser
+`iteration-50-mushoku/journey-42826u` exit0: card import, reviewed
+unsupported metadata, world rail art + narrator portrait, Start story
+without manual setup. No inference or transcript capture.
+
+Frozen50 long journey `iteration-50-long/journey-4DXIFS` exit1 after
+200 streamed turns and exact 401-message reload/pagination passed.
+The first immediate Continue after mock 429 arrived *inside* the 1s
+Retry-After window due to reduced pre-HTTP latency; no second HTTP
+request was sent. This is correct provider cooldown behavior, but the
+old recovery assertion accidentally relied on slow preparation. The
+new local rejection code `provider-cooldown` makes the user-visible
+notice explicitly state no new external request. Fault fixture now
+records the actual Retry-After, waits from terminal observation, while
+the separate deliberate 8s early-Continue test still asserts zero
+request and exact transcript before expiry. Subsequent revalidation
+pending.
+
+Next isolated latency candidate: Execution cached exact encoded bytes
+for each terminal CallResult, aggregate results and progress deque,
+computed at mutation time. Keep all retained/progress bounds, checks
+and serialization semantics; no contract change. Native Execution33
+tests pass, including exact-reference accounting and escaped-byte
+eviction/terminal cleanup `/tmp/execution-retained-cache-tests.log`.
+
+Frozen51 build exit0, digest delta vs50 only AI Provider, Chat,
+Execution and embedding TextRoleplay. WASM Clippy and browser/domain
+86 native JS tests pass. Exact retained accounting test covers completed,
+denied, unknown and cancelled call lifecycles (Execution33). Actual
+8s Retry-After run `iteration-51-cooldown/journey-Wd3yiI` exit0 verifies
+local cooldown notice explicitly says no new request sent, no duplicate
+HTTP/committed user message, explicit post-expiry success. Full short
+fault/race suite `iteration-51-fault-race/journey-7T4RIv` exit0: 429,503,
+malformed/interruption, Stop/Regenerate, reload, double Send and early
+Stop all pass. Latest 200-turn full frozen51 rerun remains needed;
+frozen50 passed 200/history but failed unintentional early 429 retry.
+
+Frozen51 retained-cache 20-turn control exit0 but interim budget exit1
+(`iteration-51-retained-control/journey-SUY0WK`): p95 preHTTP1026→1012,
+median873.5→864.5, ready3290→3180ms, Execution callback sum2268.692→2227.329ms
+(-1.8%, comparable counts), one paint outlier403ms (turn9; next largest189).
+Core CPU52→51s/RSS near unchanged. Too little improvement to justify
+additional manually maintained state; reject retained-cache variant,
+restore runner and runner tests exactly to checkpoint (maintenance
+barrier remains). Raw patch retained at `iteration-51/rejected-retained-cache.patch`.
+Keep cooldown distinction and Retry-After fixture fixes, proven by
+frozen51 short fault/8s controls. Next frozen52 expected delta from50
+only AI Provider/Chat/embedding template.
+
+Frozen52 final retained-cache rejection build exit0; artifact delta from50
+only AI Provider, Chat and template. New real-defaults browser mode runs
+all inference through pinned local Qwen (no private user card).
+`iteration-52-real-defaults/journey-BKDv2A` exit0, four user actions,
+actors Kaya/Kor then Kaya then Kor then Kaya/Kor, all stock observers
+active. Actual public6 calls 5322+224=5546 tokens; joint discovery1
+477+66=543; private psychology3 4343+1239=5582. Public turn HTTP
+preparation824/911/813/1123ms, first visible16.286/25.045/14.474/78.464s,
+ready32.629/29.126/20.451/148.273s. Last two public first-provider-content
+77.135/64.356s overlapped 62.5s narrator and then 49.5s Kor plus16.8s
+Kaya analysis respectively. This is actual user-facing background
+contention, despite zero errors and exact structural actor replies.
+Observed inter-public HTTP gaps602–1653ms. New generic inference
+background admission capability spec `docs/specs/inference-scheduling.md`,
+stock auto observers use explicitly granted `generate-background`,
+manual/public retain `generate`. One background per connection, adaptive
+quiet preference, bounded fairness, reserve interactive slot, exact
+not-started-only deferral retry; no preemption/replay or Core domain
+coupling. Native provider18/execution-contract14, four affected WASM
+Clippy and template tests pass; actual matched browser control pending.
+
+Frozen53 actual stock-background scheduling A/B on the same pinned local
+model and four exact group actions, sequential, both exit0:
+`iteration-52-real-defaults/journey-BKDv2A` →
+`iteration-53-real-defaults/journey-aG932O`; raw `comparison.json` beside
+candidate. All six public outputs **identical text and actor**; public
+5322+224 tokens unchanged. All 3 Memory + 1 discovery calls complete
+(4343+1278 vs4343+1239, 477+66 unchanged). All six public HTTP intervals
+now have zero overlap with background vs three overlapping before.
+Turn4 first visible78.464→15.802s (-79.9%), ready148.273→35.827s (-75.8%);
+turn2 ready29.126→17.446s. Public provider sum223.489→99.432s; raw
+first-content deltas77.135/64.356→14.707/14.849s last exchange. This
+removes local upstream queue contention, not model compute latency or
+public tokens. Other user timing patterns can still overlap one
+already-admitted background request. Retain candidate provisionally
+subject to long memory/200-turn/overlap regressions.
+
+Frozen53 long range Memory stress `iteration-53-memory-stress/journey-vhA2aE`
+exit0: 60 mock turns + actual recall at61, 15 analysis and 15 discovery
+requests, actual extraction at37 (1212+286 tokens) of remembered fact
+turn36, actual later recall1625+14 tokens exact blue cup/windowsill.
+Middle recollection survives public32/recent8/cognition replacement;
+authored archive edit/suppress/no extra public calls pass. Adaptive
+background admission did not reduce required fast-provider observation
+cadence in this fixture. Candidate retained; full latest long/fault
+regression and latest third-owner overlap pending.
+
+Frozen53 final integrated long `iteration-53-long/journey-bYq9Oo`
+exit0 and regression budgets exit0: 200 streamed turns, 401 exact after
+reload/pagination, 429/503/malformed/interruption, Stop/Regenerate, reload,
+double Send and early Stop all pass. p95 preHTTP1012ms, paint177ms,
+ready3189ms; automatic Memory50 + discovery50, zero browser/resource
+errors. Latest joint old-WIT third contributor / background overlap
+`iteration-53-third-contributor/journey-8aovtF` exit0; all native records,
+scene membership, user-visible original source, independent NPC, Keep,
+retire and disable pass. This retains the new background scheduler.
+Nested Rust target outputs are now ignored by Git/source fingerprint
+(`git check-ignore examples/execution-counter/target/debug`), avoiding
+unrelated 420MB generated example build churn on local launcher.
+
+Next latency diagnostic: native coalesced transport-ready wake signal
+(reference `transport-ready-task-pump.md` refinement), same frozen53 Kit
+on old/new Core; no guest API or new thread.
+
+Native coalesced wake candidate Core54: extension-engine174 native tests
+(including actual queue/terminal wake and coalescence) pass; Core Clippy
+and build exit0. Same frozen53 Kit sequential traced 20+20 controls
+`iteration-54-wake-before/journey-pokUW1` vs
+`iteration-54-wake-after/journey-E2UXvx`, both browser/budget exit0.
+Median preHTTP937→842.5ms, p951059→1063ms, paint195→183, ready3332→3284ms;
+Core CPU52→55s, RSS276024→286076KiB; matched median owner/caller2.404/2.419
+→1.999/2.009ms. No meaningful p95 improvement to justify extra native
+API/event-loop state and higher resources. Reject experiment, retain
+Core49 transport pump and SQLite. Exact rollback patch `/tmp/rintawa-reject-native-wake.patch`
+passes `git apply --check`, forward rejected diff retained in
+`iteration-54/rejected-native-wake.patch`. Auto-review rejected applying
+external Core rollback over concern about uncommitted changes; specific
+user approval requested, continue unrelated checks on accepted Core49.
+
+Further exact local quality/cost replays, all diagnostic only (no product
+prompt mutation): explicit trusted player name direct-answer candidate
+3 old + 5 current/reference outputs (`direct-addressee-{name,latest}-replay`)
+failed current group addressee and single pronouns; simple fact wrappers
+only `facts-projection-only-replay` eight outputs 6259→5884 tokens but
+invented Kor trembling/reaction and continuity source concern;
+`current-response-role-replay` ten outputs combining currentResponse with
+final system instruction improved latest group addressee but invented
+Kor reaction in single and incoherent group reference. Reject all;
+retain exact production prompt and public same-model token gate remains open.
+
+Narrator-only preset omission diagnostic ten exact local output requests
+8204→7365 tokens (`narrator-role-context-only-replay`), but generated
+unsupported Kor trembling and wrong key source / recipient, rejected.
+Current frozen53 actual paired public-only rerun all three exit0:
+`iteration-53-paired-single/journey-dgEGUj` (740 /1 call),
+`iteration-53-paired-group/journey-3XkfNv` (2337 /3),
+`iteration-53-paired-continuity/journey-wlQZUi` (3686 /5). All three
+transcript JSON arrays **exactly identical** to frozen46, all interim
+scene budgets pass; prior independent anonymous ratings apply to the
+identical texts without claiming new rater evidence. Combined6763 vs
+ST4784/SoW89115 remains unresolved ST gate. Full Kit scripts/check.sh
+exit0 `iteration-53-full-check/check.log`; WASM discovery separately
+checked. Next small UI optimization parallelizes independent ID
+allocation with exact player role/profile lookup before append. No
+change to conversation guard, profile name authority or execution config.
+
+Frozen55 UI send parallelism matched 20-turn control
+`iteration-55-ui-send-control/journey-4k602h` exit0, all 20 exact visible
+commits. Compared with frozen53 `iteration-54-wake-before/journey-pokUW1`:
+pre-HTTP p95 1059→1006 ms, median 937→927, paint 195→184, ready
+3332→3334, CPU 52→56 s. No material end-to-end improvement; removed
+the experimental parallel allocation and retained sequential authoritative
+player lookup, with maintenance and Stop changes intact.
+
+Frozen53 five-turn browser trace `iteration-56-bridge-trace/journey-Elzmjv`
+exit0. Across five turns 234 begin-query calls, 224 terminal
+ready polls for plain queries plus 8 sourced ready polls and 8 pending
+plain polls (turn boundary attribution includes operations begun in the
+preceding turn). Typical begin and terminal poll round trip 19–22 ms;
+turn 2 append committed before ~261 ms and Execution begin at ~343 ms.
+The proposed separate wait-for-ready RPC would remove only rare pending
+polls; it cannot avoid the mandatory begin/poll pair. Combining admission
+and observation would require a separately specified bounded deferred RPC
+and preserve unknown-effect semantics, not a quick polling tweak. No
+transport protocol change made on this evidence.
+
+Explicit system-role anchor replay `direct-role-system-anchor-replay/report.json`
+ran five pinned local model requests, exit0. It still addresses Kor rather
+than Mart in both group turn-2 cases, adds speculative key/danger prose in
+continuity, and retains wrong pronouns in single. No production change.
+The direct addressee failure is not solved by repeating the selected
+identity or addressee in the system text.

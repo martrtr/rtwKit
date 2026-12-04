@@ -8,6 +8,18 @@ pub use codec::{decode, encode, required_option};
 pub use configuration::*;
 pub use protocol::*;
 
+pub const MAINTENANCE_CONTRACT: &str = "rintawa.execution-maintenance";
+pub const MAINTENANCE: &str = "rintawa/execution-maintenance/v1";
+pub const MAINTENANCE_LEASE_MILLIS: u64 = 45_000;
+pub const MAINTENANCE_MAX_MILLIS: u64 = 60_000;
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "method", rename_all = "lowercase", deny_unknown_fields)]
+pub enum MaintenanceRequest {
+    Acquire { token: uuid::Uuid },
+    Renew { token: uuid::Uuid },
+    Release { token: uuid::Uuid },
+}
 pub const EXECUTION: &str = "rintawa/execution/v3";
 pub const POLICY: &str = "rintawa/execution-policy/v1";
 pub const CALL: &str = "rintawa/execution-call/v1";

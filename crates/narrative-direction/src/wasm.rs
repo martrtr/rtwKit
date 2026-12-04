@@ -123,8 +123,13 @@ impl State {
                     if self.operations.len() >= 16 {
                         return Err("limit-exceeded");
                     }
-                    let inference =
-                        Inference::with_limit(input.messages()?, 2048, Some(256), None)?;
+                    let inference = Inference::with_limit(
+                        input.messages()?,
+                        2048,
+                        Some(256),
+                        None,
+                        rintawa_execution_contracts::inference::GenerationClass::Interactive,
+                    )?;
                     let token =
                         URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
                     self.operations
@@ -162,7 +167,7 @@ impl exports::rintawa::engine::guest::Guest for Component {
     fn start() {
         STATE.with_borrow_mut(|s| {
             *s = State::default();
-            s.task = Some(runtime_tasks::spawn_periodic(10).expect("direction pump"));
+            s.task = Some(runtime_tasks::spawn_transport_pump(10).expect("direction pump"));
         });
     }
     fn stop() {

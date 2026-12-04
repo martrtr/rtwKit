@@ -112,3 +112,20 @@ The current runner contract is `rintawa.execution@3` at `rintawa/execution/v3`.
 Begin requires a caller-generated canonical 32-byte base64url operation token.
 Recover is an exact caller-bound read of the retained admission and its original
 deadline; duplicate begin is rejected. No old-service fallback is kept.
+
+### Independent background work
+
+`inference::GenerationClass` names two operations on the same inference
+call contract: `generate` for interactive work and the explicitly granted
+optional `generate-background` for noncritical automatic work. They use
+the same `rintawa.inference.request@3` input and result lifecycle. A consumer
+requiring background admission does not silently fall back to interactive.
+`inference::background_deferral` recognizes only the exact terminal
+not-started/no-receipt response; it never authorizes replay of an unknown
+admission or submitted inference. See [scheduling semantics and evidence](../../docs/specs/inference-scheduling.md).
+
+`rintawa.execution-maintenance@1` is an optional separate World-scoped
+contract on the same selected Execution activation. Its `acquire`, `renew`
+and `release` accept an exact caller-owned UUID token. A held lease prevents
+new execution admission; it does not grant any foreign write permission.
+See [foreground consistency](../../docs/specs/discovery-contributors.md#foreground-consistency).

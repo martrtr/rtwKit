@@ -29,6 +29,8 @@ struct State {
     replies: replies::Replies,
     task: Option<u64>,
     declaration: Option<u64>,
+    maintenance_declaration: Option<u64>,
+    maintenance: crate::maintenance::Maintenance,
     runs: Operations<Option<Run>, Terminal>,
     settings: settings::Settings,
 }
@@ -164,6 +166,14 @@ impl exports::rintawa::engine::guest::Guest for Backend {
         )
         .expect("execution contract");
         registration::provide_contract("rintawa.execution", 3, &[]).expect("execution provider");
+        registration::define_contract(
+            x::MAINTENANCE_CONTRACT,
+            1,
+            registration::ResolutionPolicy::Single,
+        )
+        .expect("maintenance contract");
+        registration::provide_contract(x::MAINTENANCE_CONTRACT, 1, &[])
+            .expect("maintenance provider");
         admission::register("rintawa.execution");
         world_registration::register_world_schema(
             "rintawa.execution.profile",
@@ -194,7 +204,7 @@ impl exports::rintawa::engine::guest::Guest for Backend {
         PROFILE_VALIDATION.with_borrow_mut(|cache| *cache = Default::default());
         STATE.with_borrow_mut(|s| {
             *s = State::default();
-            s.task = Some(runtime_tasks::spawn_periodic(10).expect("execution pump"));
+            s.task = Some(runtime_tasks::spawn_transport_pump(10).expect("execution pump"));
         });
     }
     fn stop() {
@@ -307,6 +317,23 @@ impl exports::rintawa::engine::task_handler::Guest for Backend {
                     );
                 }
             }
+            if s.maintenance_declaration.is_none() {
+                s.maintenance_declaration = transport::declare_polled(x::MAINTENANCE).ok();
+            }
+            if let Some(declaration) = s.maintenance_declaration {
+                for _ in 0..8 {
+                    if !s.replies.flush() {
+                        break;
+                    }
+                    let Ok(Some(query)) = transport::next_query(declaration) else {
+                        break;
+                    };
+                    let result = s.dispatch_maintenance(&query.caller, &query.payload, now);
+                    if !s.replies.send(query.handle, Some(&response(result))) {
+                        break;
+                    }
+                }
+            }
             if s.declaration.is_none() {
                 s.declaration = transport::declare_polled(x::EXECUTION).ok();
                 return;
@@ -328,6 +355,44 @@ impl exports::rintawa::engine::task_handler::Guest for Backend {
     }
 }
 impl State {
+    fn dispatch_maintenance(
+        &mut self,
+        p: &runtime_context::Principal,
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<Value, &'static str> {
+        let request = x::decode::<x::MaintenanceRequest>(bytes)?;
+        let action = match request {
+            x::MaintenanceRequest::Acquire { .. } => "maintenance-acquire",
+            x::MaintenanceRequest::Renew { .. } => "maintenance-renew",
+            x::MaintenanceRequest::Release { .. } => "maintenance-release",
+        };
+        if !admission::permits("rintawa.execution", p, action) {
+            return Err("access-denied");
+        }
+        let who = caller(p);
+        match request {
+            x::MaintenanceRequest::Acquire { token } => Ok(
+                match self
+                    .maintenance
+                    .acquire(who, token, now, !self.runs.pending_ids().is_empty())
+                {
+                    Some(expires) => json!({"status":"held","expires":expires.to_string()}),
+                    None => json!({"status":"busy"}),
+                },
+            ),
+            x::MaintenanceRequest::Renew { token } => {
+                Ok(match self.maintenance.renew(&who, token, now) {
+                    Some(expires) => json!({"status":"held","expires":expires.to_string()}),
+                    None => json!({"status":"lost"}),
+                })
+            }
+            x::MaintenanceRequest::Release { token } => {
+                self.maintenance.release(&who, token, now);
+                Ok(json!({"status":"released"}))
+            }
+        }
+    }
     fn dispatch(
         &mut self,
         p: &runtime_context::Principal,
@@ -348,6 +413,9 @@ impl State {
             } => {
                 if !admission::permits("rintawa.execution", p, "begin") {
                     return Err("access-denied");
+                }
+                if self.maintenance.busy(now) {
+                    return Err("maintenance-busy");
                 }
                 let decoded = URL_SAFE_NO_PAD
                     .decode(&operation)

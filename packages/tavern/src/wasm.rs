@@ -278,7 +278,7 @@ impl exports::rintawa::engine::guest::Guest for Tavern {
         registration::provide_contract(CONTRACT, 1, &[]).expect("source provider");
     }
     fn start() {
-        let task = runtime_tasks::spawn_periodic(10).expect("background-task permission");
+        let task = runtime_tasks::spawn_transport_pump(10).expect("background-task permission");
         STATE.with_borrow_mut(|s| {
             *s = State::default();
             s.task = Some(task)

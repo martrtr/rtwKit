@@ -38,6 +38,55 @@ impl RateLimits {
     }
 }
 
+/// A bounded, connection-local admission preference for background work.
+/// It never delays an interactive request or preempts an admitted request.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+struct Activity {
+    last_foreground: Option<(u64, u64)>,
+    deferred_since: Option<u64>,
+}
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+pub(crate) struct Schedule(std::collections::BTreeMap<Uuid, Activity>);
+#[cfg(any(target_arch = "wasm32", test))]
+impl Schedule {
+    fn activity(&mut self, connection: Uuid) -> &mut Activity {
+        if self.0.len() >= 32
+            && !self.0.contains_key(&connection)
+            && let Some(id) = self
+                .0
+                .iter()
+                .min_by_key(|(_, row)| {
+                    row.last_foreground
+                        .map_or(0, |(end, _)| end)
+                        .max(row.deferred_since.unwrap_or(0))
+                })
+                .map(|(id, _)| *id)
+        {
+            self.0.remove(&id);
+        }
+        self.0.entry(connection).or_default()
+    }
+    pub(crate) fn foreground_finished(&mut self, connection: Uuid, now: u64, elapsed: u64) {
+        self.activity(connection).last_foreground = Some((now, elapsed));
+    }
+    pub(crate) fn background_ready(&mut self, connection: Uuid, now: u64, active: bool) -> bool {
+        let a = self.activity(connection);
+        let (quiet, wait) = a.last_foreground.map_or((true, 8_000), |(end, duration)| {
+            (
+                now.saturating_sub(end) >= (duration / 8).clamp(250, 2_000),
+                duration.saturating_mul(6).clamp(8_000, 120_000),
+            )
+        });
+        let since = *a.deferred_since.get_or_insert(now);
+        !active && (quiet || now.saturating_sub(since) >= wait)
+    }
+    pub(crate) fn background_admitted(&mut self, connection: Uuid) {
+        self.activity(connection).deferred_since = None;
+    }
+}
+
 /// Retry-After delta seconds are applied on a monotonic clock. The guest
 /// has no wall clock; missing/unsupported dates get a conservative
 /// five-second pause, and a remote service cannot impose an unbounded hold.
@@ -465,5 +514,41 @@ mod finish_tests {
             Err("provider-content-filter")
         );
         assert!(validate_finish("stop").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod scheduling_tests {
+    use super::*;
+    #[test]
+    fn background_admission_reserves_interactive_work_without_starvation() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let mut schedule = Schedule::default();
+        assert!(!schedule.background_ready(a, 1000, true));
+        schedule.foreground_finished(a, 1000, 16_000);
+        assert!(!schedule.background_ready(a, 2999, false));
+        assert!(schedule.background_ready(a, 3000, false));
+        schedule.background_admitted(a);
+        assert!(!schedule.background_ready(a, 3000, true));
+        assert!(schedule.background_ready(b, 3000, false));
+        // Continuous fast foreground traffic still leaves a bounded idle gap
+        // opportunity after eight seconds of waiting, never while active.
+        schedule.foreground_finished(a, 10_999, 500);
+        assert!(!schedule.background_ready(a, 10_999, false));
+        assert!(!schedule.background_ready(a, 11_000, true));
+        assert!(schedule.background_ready(a, 11_000, false));
+        schedule.background_admitted(a);
+        // A slow provider gets a longer interactive preference, capped.
+        schedule.foreground_finished(a, 20_000, 30_000);
+        assert!(!schedule.background_ready(a, 20_001, false));
+        schedule.foreground_finished(a, 120_000, 30_000);
+        assert!(!schedule.background_ready(a, 120_001, false));
+        schedule.foreground_finished(a, 140_000, 30_000);
+        assert!(schedule.background_ready(a, 140_001, false));
+        for n in 3..100 {
+            schedule.foreground_finished(Uuid::from_u128(n), 150_000, 500);
+        }
+        assert!(schedule.0.len() <= 32);
     }
 }

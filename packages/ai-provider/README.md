@@ -77,3 +77,10 @@ background inference share this admission check. During the cooldown a new
 generation is explicitly not submitted, and no automatic retry is scheduled.
 Other connections remain independent. This ephemeral state is not a global
 cross-World rate limiter or a durable quota counter.
+
+Automatic consumers may use the separately granted `generate-background`
+operation. The stock provider limits concurrent background generation per
+saved connection and gives recent interactive work a bounded preference.
+No preemption or automatic replay of submitted HTTP calls is implied;
+`background-deferred` and `provider-cooldown` are explicit zero-admission
+outcomes. See [inference scheduling](../../docs/specs/inference-scheduling.md).

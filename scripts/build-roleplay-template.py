@@ -116,7 +116,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
             {"contractId": CONTRACTS[slug], "contractVersion": 3 if slug == "execution" else 2 if slug in ("scenes", "character", "ai-provider") else 1,
              "provider": {"slot": slug, "componentId": "backend"}}
             for slug in domains if slug != "tavern"
-        ] + [{"contractId":"rintawa.roleplay.workflow","contractVersion":2,
+        ] + [{"contractId":"rintawa.execution-maintenance","contractVersion":1,"provider":{"slot":"execution","componentId":"backend"}}, {"contractId":"rintawa.roleplay.workflow","contractVersion":2,
               "provider":{"slot":"narrator","componentId":"backend"}},
              {"contractId":"rintawa.ui.settings.renderer","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"settings"}},
              {"contractId":"rintawa.ui.appearance","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"appearance"}}],
@@ -124,7 +124,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
             {"point": POINTS[slug],
              "provider": {"slot": slug, "componentId": "backend"}}
             for slug in domains if slug in POINTS
-        ] + [{"point":"rintawa/roleplay/v2", "provider":{"slot":"narrator","componentId":"backend"}}],
+        ] + [{"point":"rintawa/execution-maintenance/v1","provider":{"slot":"execution","componentId":"backend"}}, {"point":"rintawa/roleplay/v2", "provider":{"slot":"narrator","componentId":"backend"}}],
         "requestedGrants": grants,
     }
     files["seed.sqlite"] = make_seed(core, packages)

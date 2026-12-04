@@ -124,6 +124,133 @@ impl Lane {
     }
 }
 
+// Maintenance is an optional generic Execution contract, but automatic context
+// mutations must fail closed when the selected Execution has no compatible gate.
+const EXECUTION: Endpoint = (
+    "rintawa.execution",
+    3,
+    rintawa_execution_contracts::EXECUTION,
+);
+const MAINTENANCE: Endpoint = (
+    rintawa_execution_contracts::MAINTENANCE_CONTRACT,
+    1,
+    rintawa_execution_contracts::MAINTENANCE,
+);
+#[derive(Default)]
+struct Maintenance {
+    lane: Lane,
+    owner: Option<runtime_context::Principal>,
+    token: Option<Uuid>,
+    expires: Option<u64>,
+    retry_at: u64,
+}
+impl Maintenance {
+    fn acquire(&mut self, now: u64) -> Result<bool> {
+        if now < self.retry_at {
+            return Ok(false);
+        }
+        if self.expires.is_some() {
+            return Err("maintenance-already-held");
+        }
+        if self.owner.is_none() {
+            let owner = selected(MAINTENANCE)?;
+            let execution = selected(EXECUTION)?;
+            if caller(&owner) != caller(&execution) {
+                return Err("maintenance-provider-mismatch");
+            }
+            self.owner = Some(owner);
+            self.token = Some(
+                world_data::new_item_ids(1).map_err(|_| "unavailable")?[0]
+                    .parse()
+                    .map_err(|_| "unavailable")?,
+            );
+        }
+        let Some(value) = self.lane.step(
+            self.owner.as_ref().unwrap(),
+            MAINTENANCE.2,
+            json!({"method":"acquire","token":self.token}),
+            now,
+        )?
+        else {
+            return Ok(false);
+        };
+        if value["status"] == "busy" {
+            self.retry_at = now.saturating_add(250);
+            return Ok(false);
+        }
+        if value["status"] != "held" {
+            return Err("invalid-maintenance-response");
+        }
+        self.expires = Some(
+            value["expires"]
+                .as_str()
+                .and_then(rintawa_execution_contracts::decimal)
+                .filter(|&t| t > now)
+                .ok_or("maintenance-expired")?,
+        );
+        Ok(true)
+    }
+    fn valid(&self, now: u64) -> Result<()> {
+        if !self.expires.is_some_and(|t| t > now) {
+            return Err("maintenance-expired");
+        }
+        Ok(())
+    }
+    fn prepare_write(&mut self, now: u64) -> Result<bool> {
+        self.valid(now)?;
+        let owner = self.owner.as_ref().ok_or("maintenance-expired")?;
+        if caller(owner) != caller(&selected(EXECUTION)?)
+            || caller(owner) != caller(&selected(MAINTENANCE)?)
+        {
+            return Err("maintenance-provider-mismatch");
+        }
+        // OwnerOp's entire 30s budget fits before lease expiry. Keep enough
+        // margin for the immediate authoritative reconciliation.
+        if self.expires.unwrap().saturating_sub(now) >= 35_000 {
+            return Ok(true);
+        }
+        let Some(v) = self.lane.step(
+            self.owner.as_ref().unwrap(),
+            MAINTENANCE.2,
+            json!({"method":"renew","token":self.token}),
+            now,
+        )?
+        else {
+            return Ok(false);
+        };
+        if v["status"] != "held" {
+            return Err("maintenance-expired");
+        }
+        self.expires = Some(
+            v["expires"]
+                .as_str()
+                .and_then(rintawa_execution_contracts::decimal)
+                .filter(|t| t.saturating_sub(now) >= 35_000)
+                .ok_or("maintenance-budget-exhausted")?,
+        );
+        Ok(true)
+    }
+    fn release(&mut self, now: u64) -> Result<bool> {
+        if self.expires.is_none() {
+            return Ok(true);
+        }
+        let Some(v) = self.lane.step(
+            self.owner.as_ref().unwrap(),
+            MAINTENANCE.2,
+            json!({"method":"release","token":self.token}),
+            now,
+        )?
+        else {
+            return Ok(false);
+        };
+        if v["status"] != "released" {
+            return Err("invalid-maintenance-response");
+        }
+        *self = Self::default();
+        Ok(true)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Recent,
@@ -136,11 +263,13 @@ enum Step {
     Create,
     CreateRead,
     Mark,
+    AcquireJoin,
     Members,
     MembersPage,
     Join,
     JoinRead,
     JoinReadPage,
+    ReleaseJoin,
 }
 struct Checkpoint {
     ticket: u64,
@@ -213,6 +342,7 @@ struct Job {
     id: Uuid,
     step: Step,
     lane: Lane,
+    maintenance: Maintenance,
     current: Option<Journal>,
     checkpoint: Option<Checkpoint>,
     rows: Vec<Evidence>,
@@ -254,6 +384,7 @@ impl Job {
             id,
             step,
             lane: Lane::default(),
+            maintenance: Maintenance::default(),
             current,
             checkpoint: None,
             rows: vec![],
@@ -317,6 +448,7 @@ impl Job {
         self.last_error = Some(code.to_owned());
         self.lane = Lane::default();
         self.op = None;
+        self.maintenance = Maintenance::default();
         self.stage(Stage::Failed, Step::Apply)
     }
     fn definitions(&self) -> Vec<Descriptor> {
@@ -521,10 +653,10 @@ impl Job {
                 {
                     Ok(None) => return Ok(false),
                     Ok(Some(value)) => {
-                        if let Ok(definition) = decode::<Descriptor>(value) {
-                            if definition.valid() {
-                                self.contributors.push(Contributor { owner, definition });
-                            }
+                        if let Ok(definition) = decode::<Descriptor>(value)
+                            && definition.valid()
+                        {
+                            self.contributors.push(Contributor { owner, definition });
                         }
                     }
                     Err(_) => {
@@ -594,6 +726,7 @@ impl Job {
                         8192,
                         Some(512),
                         Some(response_schema(self.rows.len(), &self.definitions())),
+                        rintawa_execution_contracts::inference::GenerationClass::Background,
                     )?);
                     return Ok(false);
                 }
@@ -713,7 +846,7 @@ impl Job {
                         let _ = world_data::close(ticket);
                     }
                     if intent.attach_to_scene {
-                        self.step = Step::Members;
+                        self.step = Step::AcquireJoin;
                     } else {
                         self.stage(Stage::Done, Step::Apply)?;
                     }
@@ -729,7 +862,7 @@ impl Job {
                                 self.failure("provenance-write-unconfirmed")?
                             } else {
                                 if intent.attach_to_scene {
-                                    self.step = Step::Members;
+                                    self.step = Step::AcquireJoin;
                                 } else {
                                     self.stage(Stage::Done, Step::Apply)?;
                                 }
@@ -751,6 +884,16 @@ impl Job {
                         )
                         .map_err(|_| "provenance-write-failed")?,
                     );
+                }
+            }
+            Step::AcquireJoin => {
+                if self.maintenance.acquire(now)? {
+                    self.step = Step::Members;
+                }
+            }
+            Step::ReleaseJoin => {
+                if self.maintenance.release(now)? {
+                    self.step = Step::Apply;
                 }
             }
             Step::Members | Step::JoinRead => {
@@ -776,18 +919,24 @@ impl Job {
                 let Some(v)=self.lane.read(SCENES,json!({"method":"list-members","sceneId":self.id,"expectedRevision":self.scene_revision,"after":self.after}),now)?else{return Ok(false)};
                 let ids = v["items"].as_array().ok_or("invalid-owner-response")?;
                 if ids.iter().any(|row| row["itemId"] == json!(intent.item_id)) {
-                    self.stage(Stage::Done, Step::Apply)?
+                    self.stage(Stage::Done, Step::ReleaseJoin)?
                 } else if !v["next"].is_null() {
                     self.after = v["next"].clone();
                 } else if self.step == Step::JoinReadPage {
                     self.failure("scene-membership-unconfirmed")?
                 } else {
-                    self.stage(Stage::Joining, Step::Join)?
+                    if self.maintenance.prepare_write(now)? {
+                        self.stage(Stage::Joining, Step::Join)?;
+                    }
                 }
             }
             Step::Join => {
+                self.maintenance.valid(now)?;
                 let intent = self.intent()?;
                 if self.op.is_none() {
+                    if !self.maintenance.prepare_write(now)? {
+                        return Ok(false);
+                    }
                     self.op = Some(OwnerOp::new(
                         SCENES,
                         json!({"method":"begin-add-member","sceneId":self.id,"expectedRevision":self.scene_revision,"itemId":intent.item_id}),
@@ -845,6 +994,8 @@ fn caller(p: &runtime_context::Principal) -> Caller {
 }
 enum ReviewStep {
     Write,
+    Acquire,
+    Release,
     Scene,
     Remove,
     CheckScene,
@@ -852,6 +1003,7 @@ enum ReviewStep {
     Mark,
 }
 struct Review {
+    maintenance: Maintenance,
     ticket: Option<u64>,
     provenance: Option<Provenance>,
     step: ReviewStep,
@@ -872,6 +1024,7 @@ impl Review {
     fn write(schema: &str, payload: Value, now: u64) -> Result<Self> {
         let t = world_data::submit(schema, &payload.to_string()).map_err(|_| "write-failed")?;
         Ok(Self {
+            maintenance: Maintenance::default(),
             ticket: Some(t),
             provenance: None,
             step: ReviewStep::Write,
@@ -884,9 +1037,10 @@ impl Review {
     }
     fn retire(p: Provenance, now: u64) -> Self {
         Self {
+            maintenance: Maintenance::default(),
             ticket: None,
             provenance: Some(p),
-            step: ReviewStep::Scene,
+            step: ReviewStep::Acquire,
             lane: Lane::default(),
             op: None,
             revision: String::new(),
@@ -918,6 +1072,22 @@ impl Review {
             }));
         }
         match self.step {
+            ReviewStep::Acquire => {
+                if self.maintenance.acquire(now)? {
+                    self.step = ReviewStep::Scene;
+                }
+            }
+            ReviewStep::Release => {
+                if !self.maintenance.release(now)? {
+                    return Ok(None);
+                }
+                let p = self.provenance.as_ref().ok_or("invalid-operation")?;
+                self.ticket = Some(
+                    world_data::submit(MARK, &Self::mark(p, Disposition::Retired)?.to_string())
+                        .map_err(|_| "write-failed")?,
+                );
+                self.step = ReviewStep::Mark;
+            }
             ReviewStep::Write | ReviewStep::Mark => {
                 let Some(t) = self.ticket else {
                     return Err("invalid-operation");
@@ -969,8 +1139,12 @@ impl Review {
                 }
             }
             ReviewStep::Remove => {
+                self.maintenance.valid(now)?;
                 let p = self.provenance.as_ref().ok_or("invalid-operation")?;
                 if self.op.is_none() {
+                    if !self.maintenance.prepare_write(now)? {
+                        return Ok(None);
+                    }
                     self.op = Some(OwnerOp::new(
                         SCENES,
                         json!({"method":"begin-remove-member","sceneId":p.conversation_id,"expectedRevision":self.revision,"itemId":p.intent.item_id}),
@@ -1002,11 +1176,7 @@ impl Review {
                     self.after = v["next"].clone();
                     return Ok(None);
                 }
-                self.ticket = Some(
-                    world_data::submit(MARK, &Self::mark(p, Disposition::Retired)?.to_string())
-                        .map_err(|_| "write-failed")?,
-                );
-                self.step = ReviewStep::Mark;
+                self.step = ReviewStep::Release;
             }
         }
         Ok(None)
@@ -1040,20 +1210,17 @@ impl State {
             match transport::poll(handle) {
                 Ok(samples) => {
                     for bytes in samples {
-                        if let Ok(value) = rintawa_execution_contracts::decode::<Value>(&bytes) {
-                            if value["v"] == 1 {
-                                if let Some(id) = value["resource"]
-                                    .as_str()
-                                    .and_then(|s| Uuid::parse_str(s).ok())
-                                {
-                                    if !self.dirty.contains(&id) {
-                                        if self.dirty.len() >= 32 {
-                                            self.next_scan = now;
-                                        } else {
-                                            self.dirty.push_back(id);
-                                        }
-                                    }
-                                }
+                        if let Ok(value) = rintawa_execution_contracts::decode::<Value>(&bytes)
+                            && value["v"] == 1
+                            && let Some(id) = value["resource"]
+                                .as_str()
+                                .and_then(|s| Uuid::parse_str(s).ok())
+                            && !self.dirty.contains(&id)
+                        {
+                            if self.dirty.len() >= 32 {
+                                self.next_scan = now;
+                            } else {
+                                self.dirty.push_back(id);
                             }
                         }
                     }
@@ -1285,7 +1452,7 @@ impl exports::rintawa::engine::guest::Guest for Component {
     fn start() {
         STATE.with_borrow_mut(|s| {
             *s = State::default();
-            s.task = Some(runtime_tasks::spawn_periodic(40).expect("discovery task"));
+            s.task = Some(runtime_tasks::spawn_transport_pump(40).expect("discovery task"));
         });
     }
     fn stop() {

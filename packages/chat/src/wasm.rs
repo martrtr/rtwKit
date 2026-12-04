@@ -235,7 +235,7 @@ impl exports::rintawa::engine::guest::Guest for Chat {
         }
     }
     fn start() {
-        let task = runtime_tasks::spawn_periodic(10).expect("Chat background task");
+        let task = runtime_tasks::spawn_transport_pump(10).expect("Chat background task");
         STATE.with_borrow_mut(|s| {
             *s = State::default();
             s.task = Some(task);
@@ -764,26 +764,26 @@ fn list_conversations(after: Option<Uuid>) -> Result<Value, &'static str> {
     let cursor = after.map(|id| id.to_string());
     let rows =
         world_data::find_properties(CONVERSATION, cursor.as_deref(), 32).map_err(world_error)?;
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     let mut next = None;
+    let mut budget = crate::page_budget::PageBudget::new(json!({"items":[],"next":Uuid::nil()}))?;
     for (index, row) in rows.iter().enumerate() {
         let record: Value = serde_json::from_str(row).map_err(|_| "invalid-stored-data")?;
         let id = Uuid::parse_str(record["item"].as_str().ok_or("invalid-stored-data")?)
             .map_err(|_| "invalid-stored-data")?;
-        let conversation = read_chat(id)?;
-        items.push(json!({"id":id,"conversation":conversation}));
-        if json!({"ok":true,"value":{"items":items,"next":id}})
-            .to_string()
-            .len()
-            > MAX_REPLY
-        {
-            items.pop();
+        // The property scan already contains the authoritative owner-local
+        // value. Do not open another snapshot for every listed conversation.
+        let conversation: Conversation =
+            serde_json::from_value(record["data"].clone()).map_err(|_| "invalid-stored-data")?;
+        let entry = json!({"id":id,"conversation":conversation});
+        if !budget.try_push(&entry, MAX_REPLY)? {
             if items.is_empty() {
                 return Err("message-too-large");
             }
             next = items.last().map(|row| row["id"].clone());
             break;
         }
+        items.push(entry);
         if index == 31 {
             next = Some(json!(id));
         }
@@ -869,27 +869,32 @@ fn page(conversation: Uuid, cursor: Option<Uuid>, recent: bool) -> Result<Value,
         .iter()
         .map(|row| parse_entry(row, conversation))
         .collect::<Result<Vec<_>, _>>()?;
+    if entries.is_empty() {
+        return Ok(page_value(&metadata, &[], None, recent));
+    }
+    // All canonical UUID cursors are exactly the same encoded length. For
+    // a recent page the head is the first (newest) occurrence, even though
+    // the response array is reversed. Reserve that exact header once.
+    let head = json!(entries[0].entry_id);
+    let mut empty = page_value(&metadata, &[], Some(head.clone()), recent);
+    if recent {
+        empty["head"] = head;
+    }
+    let mut budget = crate::page_budget::PageBudget::new(empty)?;
     let mut reader = MessageReader::new(entries.iter().map(|entry| entry.message_id).collect());
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     let mut next: Option<Value> = None;
     for (index, occurrence) in entries.iter().enumerate() {
         let (message, attribution) = reader.load(occurrence.message_id)?;
         let entry = json!({"entryId":occurrence.entry_id,"messageId":occurrence.message_id,"message":message,"attribution":attribution});
-        items.push(entry);
-        // Reserve the full continuation cursor even if this is the last row.
-        let candidate = page_value(&metadata, &items, Some(json!(occurrence.entry_id)), recent);
-        if serde_json::to_vec(&json!({"ok":true,"value":candidate}))
-            .map_err(|_| "unavailable")?
-            .len()
-            > MAX_REPLY
-        {
-            items.pop();
+        if !budget.try_push(&entry, MAX_REPLY)? {
             if items.is_empty() {
                 return Err("message-too-large");
             }
             next = items.last().map(|row| row["entryId"].clone());
             break;
         }
+        items.push(entry);
         if index == 31 {
             next = Some(json!(occurrence.entry_id));
         }

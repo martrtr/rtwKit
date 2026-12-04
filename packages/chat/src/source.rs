@@ -73,6 +73,8 @@ pub fn window(
     }
     let mut items = Vec::new();
     let mut last = None;
+    let mut budget =
+        crate::page_budget::PageBudget::new(value(conversation, head, &[], Some(head_id), false))?;
     for entry in &entries[..in_window] {
         let (message, attribution) = load_message(entry.message_id)?;
         if !matches!(message.role.as_str(), "user" | "assistant")
@@ -92,28 +94,17 @@ pub fn window(
                 Ok(json!({"subject":a.actor_id,"label":a.name,"kind":a.kind}))
             })
             .transpose()?;
-        items.push(
-            json!({"entryId": entry.entry_id, "messageId": entry.message_id,
-            "message": message, "attribution": attribution}),
-        );
-        let candidate = value(
-            conversation,
-            head,
-            &items,
-            Some(entry.entry_id),
-            entry.entry_id == head_id,
-        );
-        if serde_json::to_vec(&json!({"ok": true, "value": candidate}))
-            .map_err(|_| "unavailable")?
-            .len()
-            > MAX_REPLY
-        {
-            items.pop();
+        let row = json!({"entryId": entry.entry_id, "messageId": entry.message_id,
+                "message": message, "attribution": attribution});
+        // `complete:true` is precisely one byte shorter than `false`.
+        // Count its final row against the same exact original wire bound.
+        if !budget.try_push(&row, MAX_REPLY + usize::from(entry.entry_id == head_id))? {
             if items.is_empty() {
                 return Err("message-too-large");
             }
             break;
         }
+        items.push(row);
         last = Some(entry.entry_id);
     }
     Ok(value(conversation, head, &items, last, last == head))
@@ -263,6 +254,19 @@ mod tests {
             ))),
             Err("message-too-large")
         );
+    }
+    #[test]
+    fn final_complete_page_accepts_exact_wire_limit() {
+        let data = rows(1, 1);
+        let single =
+            |text: String| window(id(99), Some(id(1)), None, &data, |_| Ok(body(text.clone())));
+        let tiny = single("a".into()).unwrap();
+        let overhead = json!({"ok":true,"value":tiny}).to_string().len() - 1;
+        let payload = MAX_REPLY - overhead;
+        let exact = "\0".repeat(payload / 6) + &"a".repeat(payload % 6);
+        let page = single(exact.clone()).unwrap();
+        assert_eq!(json!({"ok":true,"value":page}).to_string().len(), MAX_REPLY);
+        assert_eq!(single(exact + "a"), Err("message-too-large"));
     }
     #[test]
     fn inconsistent_scan_or_invalid_body_is_not_a_successful_partial_page() {

@@ -1,6 +1,7 @@
 export const generationError = (code: string) => {
   if (code === 'stale-context') return 'The scene or conversation changed while the reply was being generated. The unfinished reply was not saved. Your previous messages are safe. Use Continue to reply in the updated scene.';
   if (code === 'deadline-exhausted') return 'The conversation turn reached its time limit. Slower models may need a longer execution budget. Saved replies remain in the chat.';
+  if (code === 'provider-cooldown') return 'The AI provider is still cooling down after a rate limit. No new request was sent. Wait before using Continue. Your messages are saved.';
   if (code === 'http-status-429') return 'AI provider rate limit reached (HTTP 429). Wait before continuing. Saved replies remain in the chat.';
   if (code === 'http-status-401' || code === 'http-status-403') return 'The AI provider rejected access. Check the API key and account permissions in AI Provider settings.';
   if (code === 'output-token-limit') return 'The model reached its output token limit. Increase Max output tokens in AI Provider settings before continuing.';

@@ -45,3 +45,12 @@ test('execution admission validates the exact identity and authoritative deadlin
  const wrong=new ExecutionClient({query:async()=>encoded({status:'pending',operation:token,deadlineMillis:900000})});
  await assert.rejects(wrong.begin('profile','input@1',{}),e=>e instanceof ExecutionAdmissionUnknown);
 });
+test('maintenance busy is the only retried admission and uses the same exact token',async()=>{
+ const calls=[];const client=new ExecutionClient({query:async(_point,bytes)=>{const q=JSON.parse(new TextDecoder().decode(bytes));calls.push(q);if(calls.length===1)return [new TextEncoder().encode('{"ok":false,"error":{"code":"maintenance-busy"}}')];return encoded({status:'pending',operation:q.operation,deadlineMillis:900000});}});
+ const result=await client.begin('profile','input@1',{});
+ assert.equal(calls.length,2);assert.equal(calls[0].operation,calls[1].operation);assert.equal(result.operation,calls[0].operation);
+});
+test('stopping while maintenance is busy does not admit a run',async()=>{
+ let stopped=false,n=0;const client=new ExecutionClient({query:async()=>{n++;stopped=true;return [new TextEncoder().encode('{"ok":false,"error":{"code":"maintenance-busy"}}')];}});
+ await assert.rejects(client.begin('profile','input@1',{},()=>stopped),e=>e.code==='generation-stopped'&&e.outcome==='not-started');assert.equal(n,1);
+});

@@ -297,7 +297,7 @@ impl exports::rintawa::engine::guest::Guest for WorldAtlas {
         }
     }
     fn start() {
-        let task = runtime_tasks::spawn_periodic(10).expect("World Atlas background-task");
+        let task = runtime_tasks::spawn_transport_pump(10).expect("World Atlas background-task");
         STATE.with_borrow_mut(|s| {
             *s = State {
                 task: Some(task),

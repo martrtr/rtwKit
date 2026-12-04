@@ -194,7 +194,8 @@ impl exports::rintawa::engine::guest::Guest for Runtime {
     fn start() {
         execution_targets::register_target(TARGET).expect("publish web target");
         let listener = network::listen_loopback(0).expect("web runtime needs loopback-listen");
-        let task = runtime_tasks::spawn_periodic(10).expect("web runtime needs background-task");
+        let task =
+            runtime_tasks::spawn_transport_pump(10).expect("web runtime needs background-task");
         STATE.with_borrow_mut(|state| {
             state.listener = Some(listener);
             state.root_task = Some(task);
@@ -309,7 +310,7 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
         })
     }
     fn start_component(handle: u64) -> Result<(), TargetError> {
-        let task = runtime_tasks::spawn_periodic(10).map_err(|_| TargetError::Rejected)?;
+        let task = runtime_tasks::spawn_transport_pump(10).map_err(|_| TargetError::Rejected)?;
         STATE.with_borrow_mut(|state| {
             let bundle = state
                 .bundles

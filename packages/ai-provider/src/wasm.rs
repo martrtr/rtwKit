@@ -10,7 +10,7 @@ use rintawa_ai_provider::{
     },
 };
 use rintawa_domain_operations::{Caller, Operations};
-use rintawa_inference_contracts::{InferenceChunk, InferenceMessage, InferenceRequest};
+use rintawa_inference_contracts::{InferenceChunk, InferenceRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -25,6 +25,7 @@ const POINT: &str = "rintawa/ai-provider/v1";
 struct Http {
     handle: u64,
     connection_id: Uuid,
+    class: GenerationClass,
     rate_limit_delay: Option<u64>,
     decoder: OpenAiStreamDecoder,
     text: String,
@@ -65,6 +66,7 @@ enum Work {
     World(u64),
 }
 use crate::generation::{Choice, ResultValue, Terminal};
+use rintawa_execution_contracts::inference::GenerationClass;
 #[path = "execution.rs"]
 mod execution;
 #[path = "instance_policy.rs"]
@@ -78,6 +80,7 @@ struct State {
     execution_declaration: Option<u64>,
     now: u64,
     rate_limits: crate::generation::RateLimits,
+    schedule: crate::generation::Schedule,
     operations: Operations<Work, Terminal>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
@@ -252,7 +255,7 @@ impl exports::rintawa::engine::guest::Guest for Provider {
     fn start() {
         STATE.with_borrow_mut(|s| {
             *s = State::default();
-            s.task = Some(runtime_tasks::spawn_periodic(10).expect("background-task"));
+            s.task = Some(runtime_tasks::spawn_transport_pump(10).expect("background-task"));
         });
     }
     fn stop() {
@@ -275,15 +278,20 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
                 return;
             }
             for id in s.operations.pending_ids() {
-                let (outcome, cooldown) = {
+                let (outcome, cooldown, foreground) = {
                     let work = s.operations.work_mut(&id).unwrap();
                     let outcome = poll(work);
-                    let cooldown = match (&outcome, work) {
+                    let cooldown = match (&outcome, &*work) {
                         (Some(_), Work::Http(h)) => h.rate_limit_delay.map(|delay| (h.connection_id, delay)),
                         _ => None,
                     };
-                    (outcome, cooldown)
+                    let foreground = match (&outcome, &*work) {
+                        (Some(_), Work::Http(h)) if h.class == GenerationClass::Interactive => Some((h.connection_id, now.saturating_sub(h.started_at.unwrap_or(now)))),
+                        _ => None,
+                    };
+                    (outcome, cooldown, foreground)
                 };
+                if let Some((connection, elapsed)) = foreground { s.schedule.foreground_finished(connection, now, elapsed); }
                 if let Some((connection, delay)) = cooldown {
                     s.rate_limits.note(connection, now, delay);
                 }
@@ -442,6 +450,13 @@ impl State {
                 match self.operations.work_mut(&operation) {
                     Some(Work::Http(work)) => {
                         let _ = http_request::close(work.handle);
+                        if work.class == GenerationClass::Interactive {
+                            self.schedule.foreground_finished(
+                                work.connection_id,
+                                self.now,
+                                self.now.saturating_sub(work.started_at.unwrap_or(self.now)),
+                            );
+                        }
                     }
                     Some(Work::Models(work)) => {
                         let _ = http_request::close(work.handle);
@@ -705,15 +720,22 @@ impl State {
         &mut self,
         context: &runtime_context::Context,
         p: &runtime_context::Principal,
-        messages: Vec<InferenceMessage>,
-        model_choice: Option<Choice>,
-        max_output_tokens: Option<u32>,
-        response_schema: Option<Value>,
+        class: GenerationClass,
+        input: crate::generation::GenerationInput,
     ) -> Result<Value, &'static str> {
-        if context.world_id.is_none()
-            || !instance_policy::permits(&context.principal, p, "generate")
+        let crate::generation::GenerationInput {
+            messages,
+            model_choice,
+            max_output_tokens,
+            response_schema,
+        } = input;
+        let operation = class.operation();
+        if context.world_id.is_none() || !instance_policy::permits(&context.principal, p, operation)
         {
             return Err("access-denied");
+        }
+        if class == GenerationClass::Background && self.operations.len() >= 15 {
+            return Err("background-deferred");
         }
         if self.operations.len() >= 16 {
             return Err("limit-exceeded");
@@ -732,9 +754,18 @@ impl State {
         if self.rate_limits.blocked(selected.id, self.now) {
             // Explicitly not submitted: no queued HTTP request, no secret
             // read and no automatic replay of the previous generation.
-            return Err("http-status-429");
+            return Err("provider-cooldown");
         }
         let connection_id = selected.id;
+        if class == GenerationClass::Background {
+            let active = self.operations.pending_ids().into_iter().any(|token| matches!(self.operations.work_mut(&token), Some(Work::Http(h)) if h.connection_id == connection_id));
+            if !self
+                .schedule
+                .background_ready(connection_id, self.now, active)
+            {
+                return Err("background-deferred");
+            }
+        }
         let config = selected.config.clone();
         let connection = config.connection();
         let request = InferenceRequest::Generate {
@@ -768,7 +799,7 @@ impl State {
                 value: format!("Bearer {key}"),
             });
         }
-        self.begin(caller(p), vec![], || {
+        let result = self.begin(caller(p), vec![], || {
             let handle = http_request::start_with_timeout(
                 &http_request::Request {
                     method: "POST".into(),
@@ -789,6 +820,7 @@ impl State {
             Ok(Work::Http(Box::new(Http {
                 handle,
                 connection_id,
+                class,
                 rate_limit_delay: None,
                 decoder: OpenAiStreamDecoder::default(),
                 text: String::new(),
@@ -797,7 +829,11 @@ impl State {
                 started_at: host::monotonic_millis().ok(),
                 first_content_at: None,
             })))
-        })
+        });
+        if result.is_ok() && class == GenerationClass::Background {
+            self.schedule.background_admitted(connection_id);
+        }
+        result
     }
 }
 fn poll(work: &mut Work) -> Option<ResultValue> {
