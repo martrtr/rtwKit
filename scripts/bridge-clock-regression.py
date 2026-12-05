@@ -40,7 +40,7 @@ def main():
         'build-package', str(source), 'web-runtime', str(artifacts),
         'local/test', f'pkg-web-runtime-v{version}', 'clock-unavailable-fixture',
     ], cwd=source, env=build_environment, check=True)
-    for name in ('web-ui.rtw', 'dice.rtw'):
+    for name in ('web-ui.rtw',):
         shutil.copy2(supplied_artifacts / name, artifacts / name)
 
     subprocess.run([

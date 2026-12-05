@@ -92,6 +92,14 @@ entry-id = "synthetic-credential-reference"
         self.assertEqual(local.new_ui_background_components(old, current), ['new'])
         self.assertEqual(local.new_ui_background_components(current, current), [])
 
+    def test_new_shell_read_grant_is_only_for_new_declaration(self):
+        old = {'components': [{'id': 'shell', 'permissions': {'runtime': ['background-task']}}]}
+        new = copy.deepcopy(old)
+        new['components'][0]['permissions']['runtime'].append('composition-read')
+        self.assertTrue(local.new_shell_composition_read(old, new))
+        self.assertFalse(local.new_shell_composition_read(new, new))
+        self.assertFalse(local.new_shell_composition_read(old, old))
+
     def test_superseded_stock_templates_are_archived_without_touching_other_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

@@ -10,3 +10,7 @@ publish = false
 serde.workspace = true
 serde_json.workspace = true
 uuid = { version = "1.26", features = ["serde"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rintawa-guest-sdk = { path = "../guest-sdk" }
+rintawa-domain-operations = { path = "../domain-operations" }

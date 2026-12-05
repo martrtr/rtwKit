@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { Client, ViewState } from '@rintawa/bridge';
 import { observeResource } from '@rintawa/domain';
 import { Button, Status } from '@rintawa/ui';
-import { viewContributions, type ViewContribution } from '../../../web/ui/src/contributions';
+import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 
-import type { MessageContext } from '../../../web/ui/src/actions';
+import type { MessageContext } from '@rintawa/ui/actions';
 export type MessageViewContext = MessageContext;
 type Expansion = { key: string; item: ViewContribution; context: MessageViewContext };
 const identity = (item: ViewContribution) => JSON.stringify([item.id, item.view.activation]);

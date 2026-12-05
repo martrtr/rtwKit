@@ -3,11 +3,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap};
-wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin"});
+wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
 use rintawa::engine::{
-    artifact_store, asset_store, host, registration, runtime_context, runtime_policy,
-    runtime_tasks, scoped_composition, transport, world_sessions,
+    artifact_store, asset_store, registration, runtime_policy, runtime_tasks, scoped_composition,
+    world_sessions,
 };
+use rintawa_guest_sdk::{host, runtime_context, transport};
 const POINT: &str = "rintawa/packages/v1";
 struct Upload {
     owner: runtime_context::Principal,

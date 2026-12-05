@@ -1,28 +1,23 @@
-#[path = "../../../crates/domain-operations/src/guest_read_query.rs"]
-mod owner_reads;
-#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
-pub(crate) mod queries;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::model::{
     self, COMMAND, Graph, Mutation, RECORD, Result, SUBSCRIPTION, SourceState, Subscription, Window,
 };
-use crate::{
-    affect, automatic, cognition, cycle_inference::Inference, cycles, enrollment, extraction,
-};
+use crate::{affect, automatic, cognition, cycles, enrollment, extraction};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{asset_store, registration, runtime_tasks};
+use rintawa_domain_operations::guest_read_query as owner_reads;
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations, ReadFailure, ReadQuery};
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
+use rintawa_inference_contracts::guest_operation::Inference;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    asset_store, host, registration, runtime_context, runtime_tasks, transport, world_data,
-    world_registration, world_system_snapshot,
-};
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
 #[path = "enrollment_runtime.rs"]
 mod enrollment_runtime;
 #[path = "execution.rs"]
@@ -937,7 +932,7 @@ impl State {
         let deadline = host::monotonic_millis()
             .map_err(|_| "unavailable")?
             .saturating_add(if matches!(c, Call::BeginProcess { .. }) {
-                u64::from(rintawa_execution_contracts::inference::MAX_REQUEST_TIMEOUT_MILLIS)
+                u64::from(rintawa_inference_contracts::execution::MAX_REQUEST_TIMEOUT_MILLIS)
                     + 40_000
             } else {
                 150_000
@@ -1341,9 +1336,9 @@ impl Work {
                 None,
                 Some(schema),
                 if self.auto_key.is_some() {
-                    rintawa_execution_contracts::inference::GenerationClass::Background
+                    rintawa_inference_contracts::execution::GenerationClass::Background
                 } else {
-                    rintawa_execution_contracts::inference::GenerationClass::Interactive
+                    rintawa_inference_contracts::execution::GenerationClass::Interactive
                 },
             )?);
             return Ok(None);
@@ -1935,4 +1930,4 @@ impl Work {
         }
     }
 }
-export!(Memory);
+rintawa_guest_sdk::domain::export!(Memory with_types_in rintawa_guest_sdk::domain);

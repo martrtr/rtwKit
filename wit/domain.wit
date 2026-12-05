@@ -6,3 +6,13 @@ world domain-plugin {
     export world-system;
     export task-handler;
 }
+
+/// Shared Rust guest imports; component exports are defined by the authoring world.
+world guest-api {
+    import host;
+    import runtime-context;
+    import transport;
+    import world-data;
+    import world-registration;
+    import world-system-snapshot;
+}

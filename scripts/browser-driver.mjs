@@ -42,6 +42,77 @@ export class CDP {
     const renderer=await eventually(async()=>(await this.panelContexts('.settings-layout'))[0],'selected Settings renderer',30000);
     await this.waitText(title,renderer);await this.click(title,renderer);return renderer;
   }
+  async panelTabPoint(title) {
+    return eventually(()=>this.evaluate(`(()=>{const el=[...document.querySelectorAll('.dock-area .workspace-tab')].find(e=>e.title===${JSON.stringify(title)}&&e.getClientRects().length);if(!el)return false;el.scrollIntoView({block:'nearest',inline:'nearest'});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`),`tab ${title}`);
+  }
+  async openPanel(title) {
+    // During per-World restoration a disabled shelf item can disappear when
+    // its persisted tab mounts. Resolve and act on the current live surface.
+    const target=await eventually(()=>this.evaluate(`(()=>{const title=${JSON.stringify(title)};
+      const tab=[...document.querySelectorAll('.dock-area .workspace-tab')].find(e=>e.title===title&&e.getClientRects().length);
+      if(tab){tab.scrollIntoView({block:'nearest',inline:'nearest'});const r=tab.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};}
+      const available=[...document.querySelectorAll('.workspace-shelf-tab')].find(e=>e.title==='Open '+title&&!e.disabled&&e.getClientRects().length);
+      if(available){available.click();return {opened:true};}return false;
+    })()`,undefined,true),`open or focus panel ${title}`,30000);
+    if(!target.opened){
+      await this.call('Input.dispatchMouseEvent',{type:'mousePressed',...target,button:'left',clickCount:1});
+      await this.call('Input.dispatchMouseEvent',{type:'mouseReleased',...target,button:'left',clickCount:1});
+    }
+    return true;
+  }
+  async panelMenu(title, action) {
+    const point=await this.panelTabPoint(title);
+    await this.call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'right',clickCount:1});
+    await this.call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'right',clickCount:1});
+    return eventually(()=>this.evaluate(`(()=>{const e=[...document.querySelectorAll('.dv-context-menu-item')].find(el=>el.textContent.trim()===${JSON.stringify(action)}&&el.getClientRects().length);if(!e)return false;e.click();return true;})()`,undefined,true),`panel menu ${action}`);
+  }
+  async dragPanel(title, position='right') {
+    // Drive the browser's actual native drag source; the captured DataTransfer
+    // is delivered through Chromium Input.dispatchDragEvent to Dockview.
+    const start=await eventually(()=>this.evaluate(`(()=>{const e=[...document.querySelectorAll('.workspace-shelf-tab')].find(el=>el.title===${JSON.stringify('Open '+title)}&&!el.disabled);if(!e)return false;e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`),`available panel ${title}`);
+    const target=await this.evaluate(`(()=>{const e=document.querySelector('.dock-area .dv-active-group')||document.querySelector('.dock-area .dv-groupview')||document.querySelector('.dock-area');const r=e.getBoundingClientRect(),p=${JSON.stringify(position)};return {x:p==='right'?r.right-28:p==='left'?r.left+28:r.x+r.width/2,y:p==='top'?r.top+70:p==='bottom'?r.bottom-28:r.y+r.height/2};})()`);
+    return this.nativeDrag(start,target);
+  }
+  async dragTabBefore(title,before) {
+    const start=await this.panelTabPoint(title);
+    const target=await this.evaluate(`(()=>{const tab=[...document.querySelectorAll('.dock-area .workspace-tab')].find(e=>e.title===${JSON.stringify(before)});const r=tab.closest('.dv-tab').getBoundingClientRect();return {x:r.left+2,y:r.y+r.height/2};})()`);
+    return this.nativeDrag(start,target);
+  }
+  async middleClosePanel(title) {
+    const point=await this.panelTabPoint(title);
+    await this.call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'middle',clickCount:1});
+    await this.call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'middle',clickCount:1});
+  }
+  async nativeDrag(start,target) {
+    await this.call('Input.setInterceptDrags',{enabled:true});
+    let captured;
+    const listener=e=>{const message=JSON.parse(e.data);if(message.method==='Input.dragIntercepted')captured=message.params.data;};
+    this.socket.addEventListener('message',listener);
+    try{
+      await this.call('Input.dispatchMouseEvent',{type:'mousePressed',...start,button:'left',clickCount:1});
+      await this.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x+12,y:start.y+8,button:'left',buttons:1});
+      const data=await eventually(()=>captured,'native shelf drag intercepted',10000);
+      if(data.items.some(item=>item.mimeType==='application/x-rintawa-workspace-view'))
+        await eventually(()=>this.evaluate(`document.elementFromPoint(${target.x},${target.y})?.classList.contains('workspace-drop-shield')`),'drag surface ready',10000);
+      await this.call('Input.dispatchDragEvent',{type:'dragEnter',...target,data});
+      // Real dragging continuously delivers dragover. Wait for Dockview's
+      // visible native drop indicator before releasing the pointer.
+      await eventually(async()=>{
+        await this.call('Input.dispatchDragEvent',{type:'dragOver',...target,data});
+        return this.evaluate(`[...document.querySelectorAll('.dv-drop-target-selection,.dv-drop-target-anchor,.workspace-drop-preview')].some(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0})`);
+      },'native Dockview drop indicator',10000);
+      await this.call('Input.dispatchDragEvent',{type:'dragOver',...target,data});
+      await pause(80);
+      await this.call('Input.dispatchDragEvent',{type:'drop',...target,data});
+      await this.call('Input.dispatchMouseEvent',{type:'mouseReleased',...target,button:'left',clickCount:1});
+    }finally{this.socket.removeEventListener('message',listener);await this.call('Input.setInterceptDrags',{enabled:false});}
+    await eventually(()=>this.evaluate('!document.querySelector(".workspace-dragging")'),'drag state released',10000);
+    return true;
+  }
+  async splitPanel(title) {
+    const available=await this.evaluate(`[...document.querySelectorAll('.workspace-shelf-tab')].some(e=>e.title===${JSON.stringify('Open '+title)})`);
+    return available?this.dragPanel(title,'right'):this.panelMenu(title,'Duplicate to right');
+  }
   async waitShell() { return eventually(() => this.evaluate('!!document.querySelector(\'button[aria-label="Home"]\')'), 'shell ready'); }
   async setInput(selector, value, context) { return this.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('input unavailable');const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`, context); }
   // Administrative empty-World fixture; story-onboarding-smoke exercises the actual chooser.
@@ -49,7 +120,7 @@ export class CDP {
     await this.evaluate(`(async()=>{const ws=new WebSocket('ws://'+location.host+'/bridge');let channel,n=0;const pending=new Map();await new Promise((resolve,reject)=>{ws.onopen=()=>ws.send(JSON.stringify({v:1,type:'auth',token:sessionStorage.getItem('rintawa.session')}));ws.onerror=()=>reject(Error('fixture auth failed'));ws.onmessage=e=>{const v=JSON.parse(e.data);if(v.type==='ready'){channel=v.channel;resolve();}else{const p=pending.get(v.id);if(p){pending.delete(v.id);clearTimeout(p.timer);v.ok?p.resolve(v.value):p.reject(Error(v.error.code));}}};});const rpc=(method,args={})=>new Promise((resolve,reject)=>{const id=String(++n);const timer=setTimeout(()=>reject(Error('fixture timeout')),5000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({v:1,id,channel,method,args}));});try{const world=await rpc('world-sessions.create');await rpc('world-sessions.set-metadata',{worldId:world.worldId,title:${JSON.stringify(name)},description:null,cover:null});}finally{ws.close();}})()`);
     await this.click('Home'); await this.openWorld(name); await this.waitText('Start World');
   }
-  async openWorld(name) { await this.click(`Open world ${name}`); }
+  async openWorld(name) { const home=await eventually(async()=> (await this.panelContexts(".home-content"))[0],"Home renderer"); await eventually(()=>this.evaluate(`(()=>{const b=[...document.querySelectorAll(".world-card")].find(b=>b.querySelector("h3")?.textContent===${JSON.stringify(name)});if(!b)return false;b.click();return true;})()`,home,true),`world ${name}`); }
   async selectConversation(title, context) {
     await eventually(() => this.evaluate(`(() => { const toggle=document.querySelector('button[aria-label="Toggle conversations"]'); if(!toggle||toggle.disabled)return false; if(toggle.getAttribute('aria-expanded')!=='true'){toggle.click();return false;} const button=[...document.querySelectorAll('.channel-list button')].find(button=>button.textContent.trim()===${JSON.stringify(title)}&&!button.disabled&&button.getClientRects().length); if(!button)return false;button.click();return true; })()`,context,true), `conversation ${title}`,45000);
   }

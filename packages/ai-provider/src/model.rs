@@ -41,7 +41,7 @@ impl Config {
             || url.host_str().is_none()
             || !matches!(url.scheme(), "https" | "http")
             || self.base_url.chars().any(|c| c.is_control() || c == '\\')
-            || !(1..=rintawa_execution_contracts::inference::MAX_REQUEST_TIMEOUT_MILLIS / 1000)
+            || !(1..=rintawa_inference_contracts::execution::MAX_REQUEST_TIMEOUT_MILLIS / 1000)
                 .contains(&self.request_timeout_seconds)
             || !(1..=4096).contains(&self.max_output_tokens)
             || !self.temperature.is_finite()

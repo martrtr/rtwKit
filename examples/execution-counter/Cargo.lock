@@ -191,6 +191,7 @@ dependencies = [
 name = "rintawa-domain-operations"
 version = "0.1.0"
 dependencies = [
+ "rintawa-guest-sdk",
  "serde",
 ]
 
@@ -198,6 +199,8 @@ dependencies = [
 name = "rintawa-execution-contracts"
 version = "0.1.0"
 dependencies = [
+ "rintawa-domain-operations",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "uuid",
@@ -210,7 +213,14 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde_json",
+]
+
+[[package]]
+name = "rintawa-guest-sdk"
+version = "0.1.0"
+dependencies = [
  "wit-bindgen",
 ]
 

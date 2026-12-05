@@ -13,8 +13,9 @@ function restoreKey(value: unknown): value is RestoreKey {
     typeof value.instanceId === 'string' && !!value.instanceId && typeof value.componentId === 'string' && !!value.componentId;
 }
 /** Validate the pinned DockView profile before handing inert data to fromJSON. */
-export function readLayout(value: unknown): SavedLayout | null {
+export function readLayout(value: unknown, worldId: string): SavedLayout | null {
   try {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(worldId)) return null;
     if (!depth(value)) return null;
     const encoded = JSON.stringify(value);
     if (new TextEncoder().encode(encoded).length > 65536) return null;
@@ -24,7 +25,7 @@ export function readLayout(value: unknown): SavedLayout | null {
     if (!record(value) || !keys(value, ['version', 'panels', 'dockview']) || value.version !== 1 || !Array.isArray(value.panels) || value.panels.length > 32 || !depth(value) || new TextEncoder().encode(JSON.stringify(value)).length > 65536) return null;
     const panelIds = new Set<string>();
     for (const panel of value.panels) {
-      if (!record(panel) || !keys(panel, ['panelId', 'restoreKey']) || !id(panel.panelId) || panelIds.has(panel.panelId) || !restoreKey(panel.restoreKey)) return null;
+      if (!record(panel) || !keys(panel, ['panelId', 'restoreKey']) || !id(panel.panelId) || panelIds.has(panel.panelId) || !restoreKey(panel.restoreKey) || panel.restoreKey.worldId !== worldId) return null;
       panelIds.add(panel.panelId);
     }
     const dock = value.dockview;
@@ -32,7 +33,9 @@ export function readLayout(value: unknown): SavedLayout | null {
     if ((dock.floatingGroups !== undefined && (!Array.isArray(dock.floatingGroups) || dock.floatingGroups.length)) || (dock.popoutGroups !== undefined && (!Array.isArray(dock.popoutGroups) || dock.popoutGroups.length)) || (dock.edgeGroups !== undefined && (!record(dock.edgeGroups) || Object.keys(dock.edgeGroups).length))) return null;
     if (Object.keys(dock.panels).length !== panelIds.size) return null;
     for (const [key, panel] of Object.entries(dock.panels)) {
-      if (!panelIds.has(key) || !record(panel) || !keys(panel, ['id', 'contentComponent', 'title', 'renderer', 'params', 'minimumWidth', 'minimumHeight', 'maximumWidth', 'maximumHeight', 'pinned']) || panel.id !== key || panel.contentComponent !== 'extension') return null;
+      if (!panelIds.has(key) || !record(panel) || !keys(panel, ['id', 'contentComponent', 'tabComponent', 'title', 'renderer', 'params', 'minimumWidth', 'minimumHeight', 'maximumWidth', 'maximumHeight', 'pinned']) || panel.id !== key || panel.contentComponent !== 'extension') return null;
+      // Dockview's pinned React adapter serializes the configured default tab renderer.
+      if (panel.tabComponent !== undefined && panel.tabComponent !== 'props.defaultTabComponent') return null;
       if (panel.params !== undefined && (!record(panel.params) || Object.keys(panel.params).length)) return null;
       if (panel.title !== undefined && (typeof panel.title !== 'string' || panel.title.length > 1024)) return null;
       if (panel.renderer !== undefined && !['always', 'onlyWhenVisible'].includes(String(panel.renderer))) return null;

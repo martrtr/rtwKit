@@ -4,7 +4,13 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const LAYOUT_KEY: &str = "rintawa.ui.layout.v1";
+pub fn layout_key(world_id: &str) -> Result<String, &'static str> {
+    let parsed = uuid::Uuid::parse_str(world_id).map_err(|_| "invalid World identity")?;
+    if parsed.hyphenated().to_string() != world_id {
+        return Err("World identity must be canonical");
+    }
+    Ok(format!("rintawa.ui.layout.v2/{world_id}"))
+}
 pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
 pub const MAX_PANELS: usize = 32;
 
@@ -72,6 +78,18 @@ impl Layout {
         Ok(layout)
     }
 
+    pub fn validate_world(&self, world_id: &str) -> Result<(), &'static str> {
+        layout_key(world_id)?;
+        if self
+            .panels
+            .iter()
+            .any(|panel| panel.restore_key.world_id.as_deref() != Some(world_id))
+        {
+            return Err("layout contains a foreign World panel");
+        }
+        Ok(())
+    }
+
     pub fn encode(&self) -> Result<String, &'static str> {
         let bytes = serde_json::to_vec(self).map_err(|_| "invalid layout")?;
         Self::decode(&bytes)?;
@@ -134,6 +152,25 @@ mod tests {
         assert!(unique_match(&key("one"), &[key("one"), key("two")], |k| k).is_some());
         assert!(unique_match(&key("one"), &[key("one"), key("one")], |k| k).is_none());
         assert!(unique_match(&key("new-instance"), &[key("one")], |k| k).is_none());
+    }
+
+    #[test]
+    fn layout_world_keys_and_membership_are_exact() {
+        let a = "00000000-0000-4000-8000-000000000001";
+        let b = "00000000-0000-4000-8000-000000000002";
+        assert_ne!(layout_key(a).unwrap(), layout_key(b).unwrap());
+        assert!(layout_key("arbitrary-key").is_err());
+        let mut restore = key("one");
+        restore.world_id = Some(a.into());
+        let layout = Layout::decode(
+            &serde_json::to_vec(&json!({
+                "version":1,"panels":[{"panelId":"a","restoreKey":restore}],"dockview":{}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(layout.validate_world(a).is_ok());
+        assert!(layout.validate_world(b).is_err());
     }
 
     #[test]

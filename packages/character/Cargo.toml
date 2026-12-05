@@ -10,11 +10,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rintawa-guest-sdk = { path = "../../crates/guest-sdk" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 uuid = { version = "1.26", features = ["serde"] }
-wit-bindgen = "=0.57.1"
 rintawa-domain-operations = { path = "../../crates/domain-operations" }
 rintawa-execution-contracts = { path = "../../crates/execution-contracts" }
 sha2.workspace = true

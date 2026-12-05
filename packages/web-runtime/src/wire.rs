@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::layout::{Layout, ascii_id};
+use crate::layout::{Layout, ascii_id, layout_key};
 
 pub const MAX_REQUEST_BYTES: usize = 96 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 768 * 1024;
@@ -182,9 +182,13 @@ pub enum Call {
     ListUi,
     Mount(String),
     Unmount(String),
-    GetLayout,
-    SetLayout(Layout),
-    ResetLayout,
+    GetLayout(String),
+    PanelIcons {
+        world_id: String,
+        instance_ids: Vec<String>,
+    },
+    SetLayout(String, Layout),
+    ResetLayout(String),
     CloseSession,
 }
 impl Call {
@@ -208,9 +212,10 @@ impl Call {
                 | Self::ListUi
                 | Self::Mount(_)
                 | Self::Unmount(_)
-                | Self::GetLayout
-                | Self::SetLayout(_)
-                | Self::ResetLayout
+                | Self::GetLayout(_)
+                | Self::PanelIcons { .. }
+                | Self::SetLayout(_, _)
+                | Self::ResetLayout(_)
                 | Self::CloseSession
         )
     }
@@ -327,8 +332,9 @@ struct Unmount {
     channel: String,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LayoutArgs {
+    world_id: String,
     layout: Value,
 }
 
@@ -797,19 +803,38 @@ impl Request {
             }
             "ui.mount" => Call::Mount(args::<Mount>(value)?.id),
             "ui.unmount" => Call::Unmount(args::<Unmount>(value)?.channel),
-            "ui.layout.get" => {
-                empty(value)?;
-                Call::GetLayout
+            "ui.panel-icons" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct PanelIcons {
+                    world_id: String,
+                    instance_ids: Vec<String>,
+                }
+                let a: PanelIcons = args(value)?;
+                layout_key(&a.world_id)?;
+                if a.instance_ids.len() > 32 || a.instance_ids.iter().any(|id| !ascii_id(id)) {
+                    return Err("invalid panel identities");
+                }
+                Call::PanelIcons {
+                    world_id: a.world_id,
+                    instance_ids: a.instance_ids,
+                }
+            }
+            "ui.layout.get" | "ui.layout.reset" => {
+                let world = args::<World>(value)?.world_id;
+                layout_key(&world)?;
+                if request.method == "ui.layout.get" {
+                    Call::GetLayout(world)
+                } else {
+                    Call::ResetLayout(world)
+                }
             }
             "ui.layout.set" => {
                 let a: LayoutArgs = args(value)?;
-                Call::SetLayout(Layout::decode(
-                    &serde_json::to_vec(&a.layout).map_err(|_| "invalid layout")?,
-                )?)
-            }
-            "ui.layout.reset" => {
-                empty(value)?;
-                Call::ResetLayout
+                let layout =
+                    Layout::decode(&serde_json::to_vec(&a.layout).map_err(|_| "invalid layout")?)?;
+                layout.validate_world(&a.world_id)?;
+                Call::SetLayout(a.world_id, layout)
             }
             "session.close" => {
                 empty(value)?;
@@ -986,12 +1011,34 @@ mod tests {
         }
     }
     #[test]
-    fn methods_preserve_bounds_and_shell_authority() {
+    fn panel_icon_metadata_is_shell_only_and_bounded() {
+        let world = "00000000-0000-4000-8000-000000000001";
+        let method = "ui.panel-icons";
+        let valid = json!({"worldId":world,"instanceIds":["one"]});
         assert!(
-            Request::decode(&request("ui.layout.get", json!({})))
+            Request::decode(&request(method, valid))
                 .unwrap()
                 .call
                 .shell_only()
+        );
+        for invalid in [
+            json!({"worldId":"foreign","instanceIds":["one"]}),
+            json!({"worldId":world,"instanceIds":vec!["one";33]}),
+            json!({"worldId":world,"instanceIds":[""],"path":"arbitrary"}),
+        ] {
+            assert!(Request::decode(&request(method, invalid)).is_err());
+        }
+    }
+    #[test]
+    fn methods_preserve_bounds_and_shell_authority() {
+        assert!(
+            Request::decode(&request(
+                "ui.layout.get",
+                json!({"worldId":"00000000-0000-4000-8000-000000000001"})
+            ))
+            .unwrap()
+            .call
+            .shell_only()
         );
         assert!(Request::decode(&request("ui.layout.get", json!({"key":"other"}))).is_err());
         assert!(Request::decode(&request("host.random-bytes", json!({"count":32}))).is_err());

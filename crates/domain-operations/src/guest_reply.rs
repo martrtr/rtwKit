@@ -1,6 +1,6 @@
-//! Included by guests; native handoff is retried, the request body is never replayed.
-use super::{host, transport};
-use rintawa_domain_operations::{ReplyDelivery, ReplySlot};
+//! Guest reply delivery; native handoff is retried, the request body is never replayed.
+use crate::{ReplyDelivery, ReplySlot};
+use rintawa_guest_sdk::{host, transport};
 #[derive(Default)]
 pub struct Replies {
     slot: ReplySlot,

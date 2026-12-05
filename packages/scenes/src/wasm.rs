@@ -1,23 +1,20 @@
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
-#[path = "../../../crates/execution-contracts/src/guest_context.rs"]
-mod callable_context;
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_execution_contracts::guest_context as callable_context;
 #[path = "execution.rs"]
 mod execution;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::model::{self, CONTEXT, EDIT, Graph, MEMBER, Mutation, Result};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{registration, runtime_tasks};
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations, Outcome};
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
-};
 const POINT: &str = "rintawa/scenes/v2";
 struct Scenes;
 struct Work {
@@ -492,7 +489,7 @@ fn relations(id: Uuid, incoming: bool, after: Option<Uuid>) -> Result<(Vec<Value
     }
     Ok((items, next))
 }
-export!(Scenes);
+rintawa_guest_sdk::domain::export!(Scenes with_types_in rintawa_guest_sdk::domain);
 
 fn effective_members(item: Uuid) -> Result<Value> {
     use sha2::{Digest, Sha256};

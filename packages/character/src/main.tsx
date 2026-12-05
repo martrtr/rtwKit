@@ -12,7 +12,8 @@ function App() {
   const [client, setClient] = useState<Client | null>(null);
   const [items, setItems] = useState<Character[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [editing, setEditing] = useState<Character | null | undefined>(undefined);
+  const [creating, setCreating] = useState(false);
+  const [editorBusy, setEditorBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -46,27 +47,33 @@ function App() {
     try { await observer.current?.refresh(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
+  const saved = (character: Character) => {
+    setCreating(false); setSelectedId(null);
+    setItems(rows=>rows.some(item=>item.id===character.id)?rows.map(item=>item.id===character.id?character:item):[...rows,character]);
+    void refresh();
+  };
+  const deleted = (id: string) => {setSelectedId(null);setItems(rows=>rows.filter(item=>item.id!==id));void refresh();};
+  const startCreate = () => {setSelectedId(null);setCreating(true);};
   return <main className="characters">
-    <header className="character-header"><div className="character-heading"><h1>Characters</h1><span className="character-count">{items.length}{cursor ? '+' : ''}</span></div><div className="character-actions"><Button disabled={busy || !client} onClick={() => setEditing(null)}>Add Character</Button></div></header>
+    <header className="character-header"><div className="character-heading"><h1>Characters</h1><span className="character-count">{items.length}{cursor ? '+' : ''}</span></div><div className="character-actions"><Button disabled={busy || editorBusy || !client || creating} onClick={startCreate}>Add Character</Button></div></header>
     <div className="character-body">
       {error && <Status error>{error}</Status>}
       {!client && !error && <Status>Connecting…</Status>}
-      {client && editing !== undefined && <ProfileEditor client={client} selected={editing} onCancel={() => setEditing(undefined)} onSaved={character => { setEditing(undefined); setSelectedId(character.id); void refresh(); }} />}
-      {client && editing === undefined && <>
-        {items.length === 0 && <div className="character-empty"><h2>No characters yet</h2><p>Create a Character to use in a scene.</p><Button onClick={() => setEditing(null)}>Create Character</Button></div>}
-        {items.length > 0 && <div className="character-grid" aria-label="Characters">{items.map(item => {
-          const expanded = selectedId === item.id;
-          return <article key={item.id} className={`character-card${expanded ? ' selected' : ''}`}>
-            <button type="button" className="character-card-toggle" aria-expanded={expanded} aria-controls={`character-actions-${item.id}`} onClick={() => setSelectedId(expanded ? null : item.id)}>
-              <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" className="character-portrait" fallback={item.profile.name.slice(0, 1).toUpperCase()} /></span>
-              <span className="character-card-text"><strong>{item.profile.name}</strong></span>
-              <span className="character-chevron"><Icon name="chevron" size={18} /></span>
-            </button>
-            <div id={`character-actions-${item.id}`} className="character-card-actions" hidden={!expanded}><Button onClick={() => setEditing(item)}><Icon name="edit" size={16} /> Edit</Button></div>
-          </article>;
-        })}</div>}
-        {cursor && <Button disabled={busy} onClick={() => { pages.current++; void refresh(); }}>More characters</Button>}
-      </>}
+      {client && creating && <ProfileEditor client={client} selected={null} onBusyChange={setEditorBusy} onCancel={() => setCreating(false)} onSaved={saved} onDeleted={deleted} />}
+      {client && !creating && items.length === 0 && <div className="character-empty"><h2>No characters yet</h2><p>Create a Character to use in a scene.</p><Button onClick={startCreate}>Create Character</Button></div>}
+      {client && items.length > 0 && <div className="character-grid" aria-label="Characters">{items.map(item => {
+        const expanded = !creating && selectedId === item.id;
+        return <article key={item.id} className={`character-card${expanded ? ' selected' : ''}`}>
+          <button type="button" className="character-card-toggle" disabled={editorBusy} aria-expanded={expanded} aria-controls={`character-editor-${item.id}`} onClick={() => {setCreating(false);setSelectedId(expanded ? null : item.id);}}>
+            <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" className="character-portrait" fallback={item.profile.name.slice(0, 1).toUpperCase()} /></span>
+            <span className="character-card-text"><strong>{item.profile.name}</strong></span>
+            <span className="character-chevron"><Icon name="chevron" size={18} /></span>
+          </button>
+          {expanded&&<div id={`character-editor-${item.id}`} className="character-card-editor"><ProfileEditor client={client} selected={item}
+            onBusyChange={setEditorBusy} onCancel={()=>setSelectedId(null)} onSaved={saved} onDeleted={deleted}/></div>}
+        </article>;
+      })}</div>}
+      {cursor && <Button disabled={busy || editorBusy} onClick={() => { pages.current++; void refresh(); }}>More characters</Button>}
     </div>
   </main>;
 }

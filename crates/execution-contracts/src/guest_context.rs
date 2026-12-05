@@ -1,8 +1,9 @@
-//! Included by stateless owner guests. Reuses transport, codec and owner ACL;
+//! Stateless owner service. Reuses transport, codec and owner ACL;
 //! no operation token or background job exists for an immediate bounded read.
-use super::replies;
-use super::{admission, runtime_context, transport};
-use rintawa_execution_contracts::{self as x, context::*};
+use crate::guest_admission as admission;
+use crate::{self as x, context::*};
+use rintawa_domain_operations::guest_reply as replies;
+use rintawa_guest_sdk::{runtime_context, transport};
 use serde_json::{Value, json};
 #[derive(Default)]
 pub struct Service {

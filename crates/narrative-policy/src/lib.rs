@@ -1,6 +1,7 @@
 //! Dataflow policy over opaque captures and generic, owner-produced facts.
 //! No domain API calls, domain DTOs, package identities, or persistent state.
 use rintawa_execution_contracts as x;
+use rintawa_inference_contracts::execution::{INFERENCE, INFERENCE_INPUT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

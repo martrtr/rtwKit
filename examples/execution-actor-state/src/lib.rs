@@ -1,18 +1,12 @@
 //! Independently owned fictional actor condition. Context reads are pure.
+use rintawa::engine::{registration, runtime_tasks};
 use rintawa_execution_contracts as x;
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_execution_contracts::guest_context as context;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::{runtime_context, world_data, world_registration, world_system_snapshot};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
-};
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
-#[path = "../../../crates/execution-contracts/src/guest_context.rs"]
-mod context;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 
 const NAMESPACE: &str = "example.actor-state";
 const ROOT: &str = "c0e36869-031b-4340-9ebf-c85078eb5ef3";
@@ -242,7 +236,7 @@ impl exports::rintawa::engine::task_handler::Guest for ActorState {
         });
     }
 }
-export!(ActorState);
+rintawa_guest_sdk::domain::export!(ActorState with_types_in rintawa_guest_sdk::domain);
 
 #[cfg(test)]
 mod tests {

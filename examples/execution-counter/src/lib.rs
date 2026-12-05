@@ -1,20 +1,17 @@
 //! Reproducible non-chat policy, mechanics owner and headless controller.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{registration, runtime_tasks};
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
 use rintawa_execution_contracts as x;
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
-};
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
-#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
-mod queries;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 const ROOT: &str = "1804f8f5-c543-47bc-8037-d600116c1ae4";
 const STATE_KEY: &str = "example.counter.state@1";
 const CONFIG_KEY: &str = "example.counter.config@1";
@@ -409,8 +406,10 @@ impl State {
         let request = match stage {
             0 => json!({"method":"describe"}),
             1 => {
-                let Ok(random)=host::random_bytes(32) else { return; };
-                let operation=URL_SAFE_NO_PAD.encode(random);
+                let Ok(random) = host::random_bytes(32) else {
+                    return;
+                };
+                let operation = URL_SAFE_NO_PAD.encode(random);
                 json!({"method":"begin","operation":operation,"profileId":config["profileId"],"inputSchema":"example.mechanics.input@1","input":{"binding":"mechanics","operation":"increment","inputSchema":"example.counter.action@1","input":{"amount":1}}})
             }
             2 => json!({"method":"status","operation":self.token,"after":null}),
@@ -545,4 +544,4 @@ impl exports::rintawa::engine::task_handler::Guest for Backend {
         });
     }
 }
-export!(Backend);
+rintawa_guest_sdk::domain::export!(Backend with_types_in rintawa_guest_sdk::domain);

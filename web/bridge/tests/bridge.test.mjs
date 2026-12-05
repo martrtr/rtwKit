@@ -70,7 +70,7 @@ test('disposing a channel aborts handlers and releases a non-cooperating query l
   const client = new Client(async (method) => {
     calls.push(method);
     if (method === 'transport.declare-polled') return '1';
-    return { handle: '2', caller: { instanceId: 'caller', componentId: 'dice', activation: '3' }, payload: '' };
+    return { handle: '2', caller: { instanceId: 'caller', componentId: 'probe', activation: '3' }, payload: '' };
   });
   const service = await client.serve('fixture/dispose', (_query, cancellation) => {
     signal = cancellation; entered(); return new Promise(() => {});

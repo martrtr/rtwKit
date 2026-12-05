@@ -14,6 +14,7 @@ const cli=(...args)=>{const r=spawnSync(core,['--home',home,...args],{encoding:'
 const install=(slug,permissions)=>{const output=cli('install',join(artifacts,slug+'.rtw'));const instance=/^instance = (.+)$/m.exec(output)[1];for(const [component,grants]of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',instance,component,grant);return instance;};
 const panel=selector=>eventually(async()=>(await cdp.panelContexts(selector))[0],selector,30000);
 async function upload(file,context){await cdp.call('DOM.enable',{},context.sessionId);const result=await cdp.call('Runtime.evaluate',{expression:'document.querySelector("input[type=file]")',contextId:context.id},context.sessionId);const {node}=await cdp.call('DOM.describeNode',{objectId:result.result.objectId},context.sessionId);await cdp.call('DOM.setFileInputFiles',{backendNodeId:node.backendNodeId,files:[file]},context.sessionId);await cdp.call('Runtime.releaseObject',{objectId:result.result.objectId},context.sessionId);}
+const probePath=join(root,'panel-probe.rtw');const probeBuild=spawnSync('node',['scripts/build-panel-probe.mjs',probePath],{encoding:'utf8'});assert.equal(probeBuild.status,0,probeBuild.stderr);
 try{
  install('web-runtime',{runtime:['background-task','loopback-listen']});
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
@@ -23,19 +24,19 @@ try{
  const originalWorld=await readFile(join(home,'worlds',world,'world.sqlite'));
  // Two valid local versions with the same extension identity, produced from an
  // ordinary package. The publishing catalog is deliberately not involved.
- const version=join(root,'dice-v2.rtw');const py=spawnSync('python3',['-c',`import sys,zipfile
+ const version=join(root,'panel-probe-v2.rtw');const py=spawnSync('python3',['-c',`import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as src,zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED) as dst:
  for name in src.namelist():
   data=src.read(name)
   if name=='manifest.toml': data=data.replace(b'version = "0.1.0"',b'version = "0.2.0"')
   dst.writestr(name,data)
-`,join(artifacts,'dice.rtw'),version],{encoding:'utf8'});assert.equal(py.status,0,py.stderr);
- const sameVersion=join(root,'dice-same-version.rtw');const repacked=spawnSync('python3',['-c',`import sys,zipfile
+`,probePath,version],{encoding:'utf8'});assert.equal(py.status,0,py.stderr);
+ const sameVersion=join(root,'panel-probe-same-version.rtw');const repacked=spawnSync('python3',['-c',`import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as src,zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED) as dst:
  for name in src.namelist(): dst.writestr(name,src.read(name))
  dst.writestr('local-note.txt',b'Distinct local bytes with the same declared version')
-`,join(artifacts,'dice.rtw'),sameVersion],{encoding:'utf8'});assert.equal(repacked.status,0,repacked.stderr);
- const originalDigest='sha256:'+createHash('sha256').update(await readFile(join(artifacts,'dice.rtw'))).digest('hex');
+`,probePath,sameVersion],{encoding:'utf8'});assert.equal(repacked.status,0,repacked.stderr);
+ const originalDigest='sha256:'+createHash('sha256').update(await readFile(probePath)).digest('hex');
  host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});for(const stream of[host.stdout,host.stderr])stream.on('data',b=>hostOutput+=b);
  const launch=await eventually(()=>{if(host.exitCode!==null)throw Error('Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostOutput)?.[0];},'Host launch',30000);
  chrome=spawn('/usr/bin/chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${join(root,'chromium')}`,'about:blank'],{stdio:['ignore','ignore','pipe']});chrome.stderr.on('data',b=>chromeOutput+=b);
@@ -53,12 +54,12 @@ with zipfile.ZipFile(sys.argv[1]) as src,zipfile.ZipFile(sys.argv[2],'w',zipfile
  const foreign=await cdp.evaluate('window.__packagesTest.foreign({method:"select",scopeId:"host",digest:"sha256:"+"a".repeat(64)})');assert.equal(foreign.error.code,'access-denied');
  checks.push('an unrelated Settings component cannot invoke the manager administrative API');
  const imported=async file=>{await upload(file,packages);await cdp.waitText('Imported '+basename(file),packages);await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',packages),'import terminal');};
- await imported(join(artifacts,'dice.rtw'));assert.equal((await call({method:'selections',scopeId:'host'})).value.some(r=>r.subject==='rintawa.rtwkit.dice'),false);
+ await imported(probePath);assert.equal((await call({method:'selections',scopeId:'host'})).value.some(r=>r.subject==='rintawa.test.panel-probe'),false);
  await imported(version);await imported(sameVersion);
- let inventory=await inventoryPage();const versions=inventory.items.filter(r=>r.subject==='rintawa.rtwkit.dice');assert.equal(versions.length,3);assert.deepEqual(versions.map(r=>r.version).sort(),['0.1.0','0.1.0','0.2.0']);assert.notEqual(versions[0].digest,versions[1].digest);
+ let inventory=await inventoryPage();const versions=inventory.items.filter(r=>r.subject==='rintawa.test.panel-probe');assert.equal(versions.length,3);assert.deepEqual(versions.map(r=>r.version).sort(),['0.1.0','0.1.0','0.2.0']);assert.notEqual(versions[0].digest,versions[1].digest);
  const v1=versions.find(v=>v.digest===originalDigest),same=versions.find(v=>v.version==='0.1.0'&&v.digest!==originalDigest),v2=versions.find(v=>v.version==='0.2.0');
  checks.push('bounded UI uploads keep two versions and distinct same-version bytes without selecting or executing any');
- await cdp.setInput('input[aria-label="Search packages"]','Dice',packages);
+ await cdp.setInput('input[aria-label="Search packages"]','Panel Probe',packages);
  assert.equal(await cdp.evaluate('document.querySelectorAll(".package-table tbody tr").length',packages),1);
  await cdp.evaluate("document.querySelector('.package-table tbody tr').click()",packages,true);
  await eventually(()=>cdp.evaluate(`document.querySelectorAll('select[aria-label="Package version"] option').length===3`,packages),'all cached builds offered');
@@ -81,13 +82,13 @@ with zipfile.ZipFile(sys.argv[1]) as src,zipfile.ZipFile(sys.argv[2],'w',zipfile
  await scope('world:'+world);await choose(v1);let selected=(await call({method:'selections',scopeId:'world:'+world})).value;assert.equal(selected.length,1);const instance=selected[0].instanceId;assert.equal(selected[0].digest,v1.digest);
  await choose(same);selected=(await call({method:'selections',scopeId:'world:'+world})).value;assert.equal(selected[0].digest,same.digest);assert.equal(selected[0].instanceId,instance);
  await choose(v2);selected=(await call({method:'selections',scopeId:'world:'+world})).value;assert.equal(selected[0].digest,v2.digest);assert.equal(selected[0].instanceId,instance);
- assert.equal((await call({method:'selections',scopeId:'host'})).value.some(r=>r.subject==='rintawa.rtwkit.dice'),false);
+ assert.equal((await call({method:'selections',scopeId:'host'})).value.some(r=>r.subject==='rintawa.test.panel-probe'),false);
  checks.push('a stopped World switches exact versions while preserving its instance identity and leaving Home unchanged');
  await writeFile(join(root,'launcher-installed.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
  await cdp.click('Disable',packages);await idle();await eventually(async()=>!(await call({method:'selections',scopeId:'world:'+world})).value[0].enabled,'disabled persisted');
  await cdp.click('Enable',packages);await idle();await eventually(async()=>(await call({method:'selections',scopeId:'world:'+world})).value[0].enabled,'enabled persisted');
  await cdp.click('Remove from scope',packages);await idle();await eventually(async()=>(await call({method:'selections',scopeId:'world:'+world})).value.length===0,'removed persisted');
- inventory=await inventoryPage();assert.equal(inventory.items.filter(r=>r.subject==='rintawa.rtwkit.dice').length,3);assert.deepEqual(await readFile(join(home,'worlds',world,'world.sqlite')),originalWorld);
+ inventory=await inventoryPage();assert.equal(inventory.items.filter(r=>r.subject==='rintawa.test.panel-probe').length,3);assert.deepEqual(await readFile(join(home,'worlds',world,'world.sqlite')),originalWorld);
  checks.push('disable/enable/remove persist independently; scope uninstall preserves all archives and the World database');
  await scope('default-world');await choose(v1);assert.equal((await call({method:'selections',scopeId:'default-world'})).value[0].digest,v1.digest);assert.equal((await call({method:'selections',scopeId:'world:'+world})).value.length,0);
  checks.push('new-World defaults are independent of existing Worlds');
@@ -112,9 +113,9 @@ with zipfile.ZipFile(sys.argv[1]) as src,zipfile.ZipFile(sys.argv[2],'w',zipfile
  await writeFile(join(home,'artifacts','sha256','unexpected-file'),'bad');
  await writeFile(join(home,'artifacts','sha256','f'.repeat(64)+'.rtw'),'broken archive');
  await cdp.click('Refresh',packages);await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',packages),'catalog with damaged entries');
- const damaged=await inventoryPage();assert.equal(damaged.items.filter(row=>row.error).length,2);assert.ok(damaged.items.some(row=>row.subject==='rintawa.rtwkit.dice'));
+ const damaged=await inventoryPage();assert.equal(damaged.items.filter(row=>row.error).length,2);assert.ok(damaged.items.some(row=>row.subject==='rintawa.test.panel-probe'));
  checks.push('malformed filename and unreadable archive remain error rows; valid entries and import remain available');
- await writeFile(join(root,'invalid.rtw'),'not a package');await upload(join(root,'invalid.rtw'),packages);await cdp.waitText('Import was not confirmed.',packages);assert.equal((await inventoryPage()).items.filter(r=>r.subject==='rintawa.rtwkit.dice').length,3);
+ await writeFile(join(root,'invalid.rtw'),'not a package');await upload(join(root,'invalid.rtw'),packages);await cdp.waitText('Import was not confirmed.',packages);assert.equal((await inventoryPage()).items.filter(r=>r.subject==='rintawa.test.panel-probe').length,3);
  for(const width of [1280,400]){await cdp.call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});assert.equal(await cdp.evaluate('document.documentElement.scrollWidth<=innerWidth',packages),true);await writeFile(join(root,`packages-${width}.png`),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));}
  checks.push('invalid archive is rejected without selecting anything; desktop/mobile layout stays within its view');
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});

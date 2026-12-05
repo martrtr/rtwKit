@@ -18,11 +18,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = {
     'web-runtime': {'runtime': ['background-task', 'loopback-listen']},
-    'web-ui': {'shell': ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read']},
+    'web-ui': {'shell': ['background-task', 'world-session-read', 'composition-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
     'package-manager': {'ui': ['background-task'], 'backend': ['background-task']},
     'ai-provider': {'backend': ['background-task'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
-    'dice': {'dice': ['background-task']},
 }
 
 
@@ -212,6 +211,14 @@ def new_ui_background_components(previous, current):
             and 'background-task' in c.get('permissions', {}).get('runtime', [])]
 
 
+def new_shell_composition_read(previous, current):
+    """Only newly declared read access of the trusted stock shell; never re-grant revocations."""
+    def requested(manifest):
+        return any(c['id'] == 'shell' and 'composition-read' in c.get('permissions', {}).get('runtime', [])
+                   for c in manifest.get('components', []))
+    return not requested(previous) and requested(current)
+
+
 def stock_roleplay_template(path):
     """Recognize stock catalog entries only; never load their World seed."""
     try:
@@ -308,8 +315,13 @@ def sync_home(core, home, artifacts):
                 if package is None:
                     continue
                 old = home / 'artifacts/sha256' / (activation['artifact'].removeprefix('sha256:') + '.rtw')
-                for component in new_ui_background_components(package_manifest(old), package[2]):
-                    new_ui_grants.add((activation.get('scope-id', 'host'), activation['instance-id'], component))
+                previous = package_manifest(old)
+                for component in new_ui_background_components(previous, package[2]):
+                    new_ui_grants.add((activation.get('scope-id', 'host'), activation['instance-id'], component, 'background-task'))
+                if (activation.get('scope-id', 'host') == 'host' and activation.get('slot') is None
+                        and activation['subject'] == 'rintawa.rtwkit.web-ui'
+                        and new_shell_composition_read(previous, package[2])):
+                    new_ui_grants.add(('host', activation['instance-id'], 'shell', 'composition-read'))
         baseline = home / 'profiles/baseline.toml'
         existing = tomllib.loads(baseline.read_text()).get('activations', []) if baseline.exists() else []
         installed = {row['subject'] for row in existing}
@@ -336,8 +348,8 @@ def sync_home(core, home, artifacts):
             refresh_profile(path, home, replacements)
         archive_stock_templates(home, artifacts / 'TextRoleplay.rtw')
     # The native CLI acquires profile locks itself, so grant after releasing ours.
-    for scope, instance, component in sorted(new_ui_grants):
-        cli('grant-runtime', instance, component, 'background-task', '--scope', scope)
+    for scope, instance, component, permission in sorted(new_ui_grants):
+        cli('grant-runtime', instance, component, permission, '--scope', scope)
     print(f'rtwKit: {len(packages)} current packages installed in {home}.', flush=True)
 
 

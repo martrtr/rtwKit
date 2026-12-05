@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, BridgeError, type Client } from '../../../web/bridge/src/index.ts';
-import { ExecutionClient, DomainError, type ExecutionOperation } from '../../../web/domain/src/index.ts';
+import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
+import { ExecutionClient, DomainError, type ExecutionOperation } from '@rintawa/domain';
 function Counter() {
  const client=useRef<Client|null>(null),execution=useRef<ExecutionClient|null>(null),operation=useRef<ExecutionOperation|null>(null),alive=useRef(false);
  const [ready,setReady]=useState(false),[busy,setBusy]=useState(false),[canCancel,setCanCancel]=useState(false),[unknown,setUnknown]=useState(false),[amount,setAmount]=useState('1'),[result,setResult]=useState('');

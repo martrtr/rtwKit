@@ -6,10 +6,11 @@ use rintawa_execution_contracts as x;
 use serde_json::{Value,json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{host,registration,runtime_context,runtime_tasks,transport,world_data,world_registration,world_system_snapshot};
-#[path="../../../crates/execution-contracts/src/guest_admission.rs"]mod admission;
-#[path="../../../crates/domain-operations/src/guest_reply.rs"]mod replies;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa::engine::{registration,runtime_tasks};
+use rintawa_guest_sdk::{host,runtime_context,transport,world_data,world_registration,world_system_snapshot};
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_domain_operations::guest_reply as replies;
 const KEY:&str="example.relic.record@1";
 const WRITE:&str="example.relic.create@1";
 const OWNER:&str="example.relic";
@@ -93,4 +94,4 @@ impl exports::rintawa::engine::task_handler::Guest for Backend{
    }
  });}
 }
-export!(Backend);
+rintawa_guest_sdk::domain::export!(Backend with_types_in rintawa_guest_sdk::domain);

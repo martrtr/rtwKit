@@ -1,18 +1,12 @@
 //! Third-party facts owner. No Chat, Character, scene or policy dependency.
+use rintawa::engine::{registration, runtime_tasks};
 use rintawa_execution_contracts as x;
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_execution_contracts::guest_context as context;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::{runtime_context, world_data, world_registration};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
-};
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
-#[path = "../../../crates/execution-contracts/src/guest_context.rs"]
-mod context;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 const ROOT: &str = "c8381011-c26b-47ae-b960-c7df2575857c";
 const KEY: &str = "example.weather.state@1";
 struct Weather;
@@ -111,4 +105,4 @@ impl exports::rintawa::engine::task_handler::Guest for Weather {
         });
     }
 }
-export!(Weather);
+rintawa_guest_sdk::domain::export!(Weather with_types_in rintawa_guest_sdk::domain);

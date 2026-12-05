@@ -3,6 +3,7 @@
 use super::transport;
 use std::{cell::RefCell, collections::BTreeSet};
 thread_local! {static RETIRED:RefCell<BTreeSet<u64>>=const { RefCell::new(BTreeSet::new()) };}
+/// Close an observation; retain the original handle if the Host asks us to retry.
 pub fn close(handle: u64) {
     match transport::close_query(handle) {
         Err(transport::Error::Unavailable | transport::Error::LimitExceeded) => {
@@ -17,6 +18,7 @@ pub fn close(handle: u64) {
         }
     }
 }
+/// Retry pending retirements. New queries can proceed once this returns true.
 pub fn flush() -> bool {
     let handles = RETIRED.with_borrow(|set| set.iter().copied().collect::<Vec<_>>());
     for handle in handles {

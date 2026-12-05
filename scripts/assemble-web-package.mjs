@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const slug = process.argv[2];
-if (!['web-ui', 'dice', 'chat', 'character', 'ai-provider', 'settings-ui', 'package-manager', 'world-atlas', 'memory', 'scenes', 'narrator', 'execution', 'world-discovery'].includes(slug)) throw new Error('Unknown web package');
+if (!['web-ui', 'chat', 'character', 'ai-provider', 'settings-ui', 'package-manager', 'world-atlas', 'memory', 'scenes', 'narrator', 'execution', 'world-discovery'].includes(slug)) throw new Error('Unknown web package');
 const root = resolve(import.meta.dirname, '..');
 const target = resolve(root, 'packages', slug, 'build/rtw');
 await rm(target, { recursive: true, force: true });

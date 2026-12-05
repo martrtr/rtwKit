@@ -271,3 +271,8 @@ mod tests {
         assert!(ops.is_empty());
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub mod guest_read_query;
+#[cfg(target_arch = "wasm32")]
+pub mod guest_reply;

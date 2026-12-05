@@ -594,8 +594,7 @@ impl Input {
     }
 }
 #[cfg(target_arch = "wasm32")]
-#[path = "../../inference-contracts/src/guest_operation.rs"]
-mod inference;
+use rintawa_inference_contracts::guest_operation as inference;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 #[cfg(test)]

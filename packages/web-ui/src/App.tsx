@@ -1,6 +1,6 @@
 import { Secrets } from './Secrets';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps } from 'dockview-react';
+import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps, type IDockviewPanelHeaderProps, type AddPanelPositionOptions } from 'dockview-react';
 import { BridgeError, RootBridge, resolveView, type View, type Theme, type ViewState, type PermissionRequest, type AssetRef } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { AssetImage, uploadImage, Button, Dialog, Icon, Input, Status, userError } from '@rintawa/ui';
@@ -12,11 +12,13 @@ import { createWorldOnce, findCreatedWorld } from './world-creation';
 import { Permissions } from './Permissions';
 import { uploadPackage } from '@rintawa/ui/packages';
 import { readLayout, type SavedPanel, type SavedLayout } from './layout';
+import { PanelLabel } from './PanelLabel';
+import { shelfDrop, type ShelfDrop } from './shelf-drop';
 
 type Template = { digest: string; name: string; description: string; invalidReason: string | null };
 type TemplateInfo = { components: TemplateComponent[]; composition: { requestedGrants: { slot: string; componentId: string; permission: string }[] }; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 type World = { worldId: string; title: string; description?: string | null; cover?: AssetRef | null; active: boolean; pendingActive: boolean | null; lastError: string | null };
-type Workspace = { bridge: RootBridge; entries: Map<string, SavedPanel>; views: View[]; selectedWorld: string | null; initialStates: Map<string, ViewState>; liveWorlds: Set<string> };
+type Workspace = { bridge: RootBridge; entries: Map<string, SavedPanel>; views: View[]; selectedWorld: string | null; initialStates: Map<string, ViewState>; liveWorlds: Set<string>; panelIcons: Map<string, NonNullable<View['icon']>> };
 const Context = createContext<Workspace | null>(null);
 const errorText = (error: unknown) => userError(error);
 async function readHost(bridge: RootBridge, method: string, args: Record<string, unknown> = {}): Promise<unknown> {
@@ -47,6 +49,18 @@ function ExtensionPanel({ api }: IDockviewPanelProps) {
     {!!view && matches && live && <Button onClick={() => setAttempt(value => value + 1)}>Reopen view</Button>}
   </div>}</div>;
 }
+function WorkspaceTab({api,tabLocation}: IDockviewPanelHeaderProps) {
+  const workspace=useContext(Context)!;
+  const entry=workspace.entries.get(api.id);
+  const view=entry?resolveView(entry.restoreKey,workspace.views):null;
+  const title=view?.title ?? api.title ?? 'Panel';
+  return <div className="workspace-tab" data-panel-id={api.id} title={title} aria-label={title}
+    onPointerDown={event=>{if(event.button===1)event.preventDefault();}}
+    onAuxClick={event=>{if(event.button===1){event.preventDefault();event.stopPropagation();api.close();}}}>
+    <PanelLabel title={title} icon={view?.icon ?? (entry&&workspace.panelIcons.get(entry.restoreKey.instanceId))} showTitle={tabLocation==='headerOverflow'}/>
+  </div>;
+}
+const PANEL_DRAG = 'application/x-rintawa-workspace-view';
 const components = { extension: ExtensionPanel };
 export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridge: RootBridge; disconnected: boolean; reconnecting: boolean; onReconnect: () => void }) {
   const bridgeRef = useRef(bridge); bridgeRef.current = bridge;
@@ -56,8 +70,30 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const [templates, setTemplates] = useState<Template[]>([]); const [template, setTemplate] = useState(''); const [templateInfo, setTemplateInfo] = useState<TemplateInfo | null>(null); const [approved, setApproved] = useState(false);
   const [entryByWorld, setEntryByWorld] = useState(new Map<string, { instanceId: string; componentId: string } | null>());
   const [initialStates, setInitialStates] = useState(new Map<string, ViewState>());
-  const openRef = useRef<(view: View, split: boolean, state?: ViewState) => void>(() => {});
-  const selectedRef = useRef(selectedWorld); selectedRef.current = selectedWorld;
+  const openRef = useRef<(view: View, position?: AddPanelPositionOptions, state?: ViewState) => void>(() => {});
+  const viewsRef=useRef(views);viewsRef.current=views;
+  const dragView=useRef<View | null>(null);
+  const [dragging,setDragging]=useState(false);
+  const [dropPreview,setDropPreview]=useState<ShelfDrop['preview']|null>(null);
+  const endDrag=useCallback(()=>{dragView.current=null;setDragging(false);setDropPreview(null);},[]);
+  useEffect(()=>{
+    // Dockview may stop propagation of an internal drop. Retire the drag
+    // after the target's synchronous drop handler, even in that case.
+    let cleanup: ReturnType<typeof setTimeout>|undefined;
+    const dropped=()=>{clearTimeout(cleanup);cleanup=setTimeout(endDrag,0);};
+    const started=(event:DragEvent)=>{
+      if(event.target instanceof Element&&event.target.closest('.dock-area .dv-tabs-and-actions-container'))setDragging(true);
+    };
+    window.addEventListener('dragstart',started,true);
+    window.addEventListener('dragend',endDrag);
+    window.addEventListener('drop',dropped,true);
+    return()=>{clearTimeout(cleanup);window.removeEventListener('dragstart',started,true);window.removeEventListener('dragend',endDrag);window.removeEventListener('drop',dropped,true);};
+  },[endDrag]);
+  const startDrag=(event:React.DragEvent,view:View)=>{
+    if(!ready.current||owner.current!==view.worldId){event.preventDefault();return;}
+    dragView.current=view;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData(PANEL_DRAG,view.id);setDragging(true);
+  };
+  const selectedRef = useRef(selectedWorld);
   const [dockReady, setDockReady] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null); const uploadAbort = useRef<AbortController | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false); const [uploadProgress, setUploadProgress] = useState('');
@@ -83,25 +119,33 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const [homeApp, setHomeApp] = useState<string | null>(null);
   const homeAppRef=useRef(homeApp);homeAppRef.current=homeApp;
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const dock = useRef<DockviewApi | null>(null);
-  const activeByWorld = useRef(new Map<string, string>());
-  const ready = useRef(false); const canSave = useRef(false); const timer = useRef<ReturnType<typeof setTimeout> | null>(null); const [loaded, setLoaded] = useState(false); const saved = useRef<SavedLayout | null>(null); const initialized=useRef(false);
+  const ready = useRef(false); const dirty = useRef(false); const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [loaded, setLoaded] = useState(false); const initialized=useRef(false);
+  const [layoutWorld, setLayoutWorld] = useState<string | null>(null);
+  const [panelIcons,setPanelIcons]=useState(new Map<string,NonNullable<View['icon']>>());
+  const owner = useRef<string | null>(null);
+  const saved = useRef<SavedLayout | null>(null);
+  const layouts = useRef(new Map<string, SavedLayout | null>());
+  const unsavedLayouts = useRef(new Set<string>());
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
+  const [layoutAttempt, setLayoutAttempt] = useState(0);
+  const [layoutFailure, setLayoutFailure] = useState('');
+  const generation = useRef(0);
   const autoOpenedEntries=useRef(new Set<string>());
   const lastActiveWorlds = useRef(new Set<string>()); const catalogRefreshUntil = useRef(0);
   const updateEntries = useCallback((value: Map<string, SavedPanel>) => { entriesRef.current = value; setEntries(value); }, []);
   const catalogWatch=useRef<Observation|null>(null),catalogValue=useRef<{catalog:View[];worlds:World[]}|null>(null);
   useEffect(()=>{
     const watch=observeResource({client:bridge.client,
-      read:async()=>({catalog:await bridge.list(),worlds:await readHost(bridge,'world-sessions.list-worlds') as World[],initialLayout:initialized.current?undefined:await bridge.getLayout()}),
+      read:async()=>({catalog:await bridge.list(),worlds:await readHost(bridge,'world-sessions.list-worlds') as World[],initialState:initialized.current?undefined:await bridge.client.getState()}),
       apply:value=>{
         if(!initialized.current){
-          const layout=value.initialLayout===null?null:readLayout(value.initialLayout as string);
-          saved.current=layout;updateEntries(new Map(layout?.panels.map(panel=>[panel.panelId,panel])));
-          setSelectedWorld(layout?.panels[0]?.restoreKey.worldId??null);
-          if(value.initialLayout!==null&&!layout)setError('Saved layout is unsupported. Reset it to start fresh.');
+          const id=value.initialState?.selectedWorld;
+          const selected=value.worlds.some(world=>world.worldId===id)?id!:null;
+          selectedRef.current=selected;setSelectedWorld(selected);
           initialized.current=true;setLoaded(true);
         }
         if(value.worlds.some(world=>world.active&&!lastActiveWorlds.current.has(world.worldId)))catalogRefreshUntil.current=Date.now()+3000;
-        for(const world of value.worlds)if(world.active&&!lastActiveWorlds.current.has(world.worldId))autoOpenedEntries.current.delete(world.worldId);
         lastActiveWorlds.current=new Set(value.worlds.filter(world=>world.active).map(world=>world.worldId));
         catalogValue.current=value;setViews(value.catalog);setWorlds(value.worlds);setReadError(null);
       },failed:error=>setReadError(error)});
@@ -115,7 +159,6 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     return bridge.onDisconnect(() => {
       setSecretDialog(null);setPermissionRequest(null);consentPending.current=false;
       setViews([]);setReadError(null);
-      if(timer.current){clearTimeout(timer.current);timer.current=null;}
     });
   }, [bridge]);
   useEffect(() => {
@@ -137,43 +180,146 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     timer = setTimeout(() => void poll(), 500);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [worlds, refresh]);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  const scheduleSave = useCallback(() => {
-    if (!ready.current || !canSave.current || !dock.current) return;
-    if (timer.current) clearTimeout(timer.current); setNotice('Saving layout…');
-    timer.current = setTimeout(() => {
-      const api = dock.current; if (!api) return;
-      const panels = api.panels.map(panel => entriesRef.current.get(panel.id)).filter((p): p is SavedPanel => !!p);
-      const value: SavedLayout = { version: 1, panels, dockview: api.toJSON() };
-      if (!readLayout(value)) { setError('Layout could not be validated.'); return; }
-      bridgeRef.current.setLayout(value).then(() => setNotice('Layout saved')).catch(error => { setError(`Layout save failed: ${errorText(error)}`); setNotice(''); });
-    }, 350);
+  // Serialize absolute preference writes; each queued closure captures its own World.
+  const enqueue = useCallback((write: (client: RootBridge) => Promise<unknown>) => {
+    const result = writes.current.then(() => write(bridgeRef.current));
+    writes.current = result.catch(() => {});
+    return result;
   }, []);
+  const flushLayout = useCallback(() => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const api = dock.current, world = owner.current;
+    if (!ready.current || !dirty.current || !api || !world) return;
+    const panels = api.panels.map(panel => entriesRef.current.get(panel.id)).filter((p): p is SavedPanel => !!p);
+    const value = readLayout({ version: 1, panels, dockview: api.toJSON() }, world);
+    if (!value) { setError('Layout could not be validated.'); return; }
+    dirty.current = false;
+    saved.current = value;
+    layouts.current.set(world, value); unsavedLayouts.current.add(world);
+    void enqueue(client => client.setLayout(world, value)).then(() => {
+      if (layouts.current.get(world) !== value) return;
+      unsavedLayouts.current.delete(world);
+      if (owner.current === world && !dirty.current) setNotice('Layout saved');
+    }).catch(error => {
+      if (layouts.current.get(world) !== value) return;
+      setError(`Layout save failed: ${errorText(error)}`); if (owner.current === world) { setNotice(''); dirty.current = true; }
+    });
+  }, [enqueue]);
+  const scheduleSave = useCallback(() => {
+    if (!ready.current || !dock.current || !owner.current) return;
+    dirty.current = true;
+    if (timer.current) clearTimeout(timer.current);
+    setNotice('Saving layout…');
+    timer.current = setTimeout(flushLayout, 350);
+  }, [flushLayout]);
+  useEffect(() => {
+    const leave = () => flushLayout();
+    const hidden = () => { if (document.visibilityState === 'hidden') leave(); };
+    window.addEventListener('pagehide', leave); document.addEventListener('visibilitychange', hidden);
+    return () => { window.removeEventListener('pagehide', leave); document.removeEventListener('visibilitychange', hidden); flushLayout(); };
+  }, [flushLayout]);
+  useEffect(() => { if (!disconnected && dirty.current) scheduleSave(); }, [bridge, disconnected, scheduleSave]);
+  const detachWorkspace = useCallback(() => {
+    // Retire the API before React/Dockview disposes it. Its callbacks become inert.
+    endDrag(); generation.current++; dock.current = null; owner.current = null; ready.current = false; dirty.current = false;
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    setDockReady(false); setLayoutWorld(null); setPanelIcons(new Map()); setLayoutFailure(''); setNotice(''); saved.current = null;
+    updateEntries(new Map()); setInitialStates(new Map());
+  }, [updateEntries,endDrag]);
+  useEffect(() => {
+    if (!selectedWorld || owner.current === selectedWorld) return;
+    const world = selectedWorld, epoch = generation.current;
+    let cancelled = false;
+    const restore = async () => {
+      try {
+        // Reset/delete operations may already be queued. Do not read a pre-reset value.
+        await writes.current;
+        const raw = layouts.current.has(world) ? layouts.current.get(world) : await bridge.getLayout(world);
+        const layout = raw === null ? null : readLayout(raw, world);
+        if (raw !== null && !layout) throw new Error('Saved layout is unsupported. Reset it to start fresh.');
+        if (cancelled || selectedRef.current !== world || generation.current !== epoch) return;
+        layouts.current.set(world, layout); saved.current = layout;
+        updateEntries(new Map(layout?.panels.map(panel=>[panel.panelId,panel])));
+        owner.current = world; setLayoutFailure(''); setLayoutWorld(world);
+      } catch (error) {
+        if (!cancelled && selectedRef.current === world && generation.current === epoch) setLayoutFailure(errorText(error));
+      }
+    };
+    void restore();
+    return () => { cancelled = true; };
+  }, [bridge, selectedWorld, layoutAttempt, updateEntries]);
+  const panelInstances=[...new Set([...entries.values()].map(panel=>panel.restoreKey.instanceId))].sort().join(',');
+  const worldActive=worlds.some(world=>world.worldId===selectedWorld&&world.active);
+  useEffect(()=>{
+    if(!selectedWorld||layoutWorld!==selectedWorld||!panelInstances)return;
+    const world=selectedWorld,epoch=generation.current;
+    let cancelled=false;
+    void bridge.panelIcons(world,panelInstances.split(',')).then(icons=>{
+      if(!cancelled&&selectedRef.current===world&&generation.current===epoch)setPanelIcons(new Map(Object.entries(icons)));
+    }).catch(()=>{ /* Missing presentation never blocks layout restoration. */ });
+    return()=>{cancelled=true;};
+  },[bridge,selectedWorld,layoutWorld,panelInstances,worldActive]);
+  const epoch = generation.current;
   const onReady = useCallback(({ api }: DockviewReadyEvent) => {
+    const world = selectedWorld;
+    if (!world || selectedRef.current !== world || owner.current !== world || generation.current !== epoch) return;
     dock.current = api;
-    if (saved.current) { try { api.fromJSON(saved.current.dockview); } catch { api.clear(); updateEntries(new Map()); setError('Saved layout could not be restored. Reset it to start fresh.'); } }
+    if (saved.current) {
+      try { api.fromJSON(saved.current.dockview); }
+      catch {
+        // Do not replace a corrupt persisted layout with a partial/default layout.
+        dock.current = null; ready.current = false; api.clear();
+        setLayoutFailure('Saved layout could not be restored. Reset it to start fresh.');
+        setDockReady(false); return;
+      }
+    }
     ready.current = true; setDockReady(true);
-    api.onDidActivePanelChange(({ panel }) => { if (panel) { const key = entriesRef.current.get(panel.id)?.restoreKey; if (key?.worldId) activeByWorld.current.set(key.worldId, panel.id); } });
-    api.onDidRemovePanel(panel => { const scope=entriesRef.current.get(panel.id)?.restoreKey.worldId;if(scope)autoOpenedEntries.current.add(scope);for (const [world, id] of activeByWorld.current) if (id === panel.id) activeByWorld.current.delete(world); const entries = new Map(entriesRef.current); entries.delete(panel.id); updateEntries(entries); scheduleSave(); });
-    api.onDidLayoutChange(scheduleSave);
-  }, [scheduleSave, updateEntries]);
-  const open = (view: View, split: boolean, state?: ViewState) => {
-    const api = dock.current; if (!api) return;
-    if (!split) {
+    const current = () => dock.current === api && owner.current === world && generation.current === epoch;
+    api.onDidActivePanelChange(() => { if (current()) scheduleSave(); });
+    api.onDidRemovePanel(panel => {
+      if (!current()) return;
+      autoOpenedEntries.current.add(world);
+      const entries = new Map(entriesRef.current); entries.delete(panel.id); updateEntries(entries); scheduleSave();
+    });
+    api.onDidLayoutChange(() => { if (current()) scheduleSave(); });
+    if (unsavedLayouts.current.has(world)) scheduleSave();
+  }, [selectedWorld, epoch, scheduleSave, updateEntries,endDrag]);
+  const open = (view: View, position?: AddPanelPositionOptions, state?: ViewState, duplicate = false) => {
+    const api = dock.current; if (!api || !ready.current || owner.current !== view.worldId || view.worldId !== selectedRef.current) return;
+    if (!duplicate) {
       const existing = api.panels.find(panel => { const key = entriesRef.current.get(panel.id)?.restoreKey; return key?.worldId === view.restoreKey.worldId && key.instanceId === view.restoreKey.instanceId && key.componentId === view.restoreKey.componentId; });
       if (existing) { if (state) setInitialStates(previous => new Map(previous).set(existing.id, state)); existing.api.setActive(); return; }
     }
     if (api.panels.length >= 32) { setError('The workspace supports up to 32 panels.'); return; }
-    const panelId = crypto.randomUUID(); const entries = new Map(entriesRef.current); entries.set(panelId, { panelId, restoreKey: view.restoreKey }); updateEntries(entries); canSave.current = true;
+    const panelId = crypto.randomUUID(); const entries = new Map(entriesRef.current); entries.set(panelId, { panelId, restoreKey: view.restoreKey }); updateEntries(entries);
     if (state) setInitialStates(previous => new Map(previous).set(panelId, state));
-    api.addPanel({ id: panelId, title: view.title, component: 'extension', renderer: 'always', ...(split && api.activePanel ? { position: { referencePanel: api.activePanel.id, direction: 'right' as const } } : {}) }); scheduleSave();
+    api.addPanel({ id: panelId, title: view.title, component: 'extension', renderer: 'always', ...(position ? {position} : {}) }); scheduleSave();
+  };
+  const shelfSource=(event:React.DragEvent)=>{
+    const source=dragView.current;
+    if(!source||!ready.current||source.worldId!==owner.current||source.worldId!==selectedRef.current||
+      !event.dataTransfer.types.includes(PANEL_DRAG))return null;
+    return viewsRef.current.find(view=>view.id===source.id&&view.activation===source.activation&&view.worldId===source.worldId&&view.launchable)??null;
+  };
+  const overShelfDrop=(event:React.DragEvent<HTMLDivElement>)=>{
+    if(!shelfSource(event)||!dock.current)return;
+    event.preventDefault();event.stopPropagation();event.dataTransfer.dropEffect='move';
+    const result=shelfDrop(dock.current,event.currentTarget,event.clientX,event.clientY);
+    setDropPreview(result?.preview??null);
+  };
+  const commitShelfDrop=(event:React.DragEvent<HTMLDivElement>)=>{
+    const view=shelfSource(event),api=dock.current;
+    if(!view||!api||event.dataTransfer.getData(PANEL_DRAG)!==view.id)return;
+    event.preventDefault();event.stopPropagation();
+    const result=shelfDrop(api,event.currentTarget,event.clientX,event.clientY);
+    endDrag();if(result)open(view,result.position);
   };
   openRef.current = open;
   useEffect(() => bridge.onNavigate((view, state, source) => {
     if (view.worldId !== selectedRef.current) return;
     const current = dock.current?.activePanel;
     const key = current && entriesRef.current.get(current.id)?.restoreKey;
-    openRef.current(view, false, state);
+    openRef.current(view, undefined, state);
     const entry=source.worldId?entryByWorld.get(source.worldId):null;
     if (entry?.instanceId===source.restoreKey.instanceId && entry.componentId===source.restoreKey.componentId && current && key?.worldId === source.worldId && key.instanceId === source.restoreKey.instanceId && key.componentId === source.restoreKey.componentId && source.id !== view.id) dock.current?.removePanel(current);
   }), [bridge, entryByWorld]);
@@ -198,18 +344,20 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     void read(); return () => { cancelled = true; clearTimeout(timer); };
   }, [bridge, selectedWorld]);
   useEffect(() => {
-    if (!dockReady || !selectedWorld || autoOpenedEntries.current.has(selectedWorld) || !worlds.some(world => world.worldId === selectedWorld && world.active) || [...entriesRef.current.values()].some(panel => panel.restoreKey.worldId === selectedWorld)) return;
+    if (!dockReady || owner.current !== selectedWorld || !selectedWorld || saved.current !== null || autoOpenedEntries.current.has(selectedWorld) || !worlds.some(world => world.worldId === selectedWorld && world.active) || [...entriesRef.current.values()].some(panel => panel.restoreKey.worldId === selectedWorld)) return;
     const entry = entryByWorld.get(selectedWorld); if (!entry) return;
     const view = resolveView({ worldId: selectedWorld, ...entry }, views);
-    if (view) { autoOpenedEntries.current.add(selectedWorld);openRef.current(view, false); return; }
+    if (view) { autoOpenedEntries.current.add(selectedWorld);openRef.current(view); return; }
     const timer = setInterval(() => void refresh().catch(error => setReadError(error)), 500);
     return () => clearInterval(timer);
   }, [dockReady, selectedWorld, worlds, views, entryByWorld, refresh]);
   const action = async (work: () => Promise<unknown>) => { setBusy(true); setError(''); try { await work(); await refresh().catch(error => setReadError(error)); } catch (error) { setError(errorText(error)); } finally { setBusy(false); } };
-  const selectWorld = (id: string) => {
-    setSelectedWorld(id);
-    const existing = dock.current?.panels.find(panel => panel.id === activeByWorld.current.get(id)) ?? dock.current?.panels.find(panel => entriesRef.current.get(panel.id)?.restoreKey.worldId === id);
-    existing?.api.setActive();
+  const selectWorld = (id: string | null) => {
+    if (selectedRef.current === id) return;
+    flushLayout();
+    detachWorkspace();
+    selectedRef.current = id; setSelectedWorld(id);
+    void enqueue(client => client.client.setState({ selectedWorld: id ?? '' })).catch(error => setError(`Workspace selection save failed: ${errorText(error)}`));
   };
   const importTemplate = async (file: File) => {
     const abort = new AbortController(); uploadAbort.current = abort; setUploadBusy(true); setError(''); setUploadProgress('Uploading template…');
@@ -225,11 +373,10 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const openCreate = () => { if(chooserPending.current)return;chooserPending.current=true;if(!pendingCreation.current){setApproved(false);setTemplateInfo(null);setAccessReady(false);}setCreateOpen(true); };
   const closeCreate = () => { if (busy) return; uploadAbort.current?.abort(); chooserPending.current=false;setCreateOpen(false); };
   const removeWorldPanels = async (id: string) => {
-    const panels = dock.current?.panels.filter(panel => entriesRef.current.get(panel.id)?.restoreKey.worldId === id) ?? [];
-    for (const panel of panels) dock.current?.removePanel(panel);
-    const next = new Map(entriesRef.current); for (const [key, panel] of next) if (panel.restoreKey.worldId === id) next.delete(key); updateEntries(next);
-    setInitialStates(previous => { const next = new Map(previous); for (const panel of panels) next.delete(panel.id); return next; });
-    activeByWorld.current.delete(id); if (selectedRef.current === id) setSelectedWorld(null);
+    if (selectedRef.current === id) selectWorld(null);
+    autoOpenedEntries.current.delete(id);
+    await enqueue(client => client.resetLayout(id));
+    layouts.current.delete(id); unsavedLayouts.current.delete(id);
     await refresh();
   };
   const readWorlds = async () => await readHost(bridge,'world-sessions.list-worlds') as World[];
@@ -338,20 +485,23 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const entry = selectedWorld ? entryByWorld.get(selectedWorld) : null;
   const workspaceViews = available.filter(view =>
     !(entry && view.restoreKey.instanceId === entry.instanceId && view.restoreKey.componentId === entry.componentId));
-  const navigationViews = workspaceViews.filter(view =>
-    worldPanels.some(panel => panel.restoreKey.instanceId === view.restoreKey.instanceId && panel.restoreKey.componentId === view.restoreKey.componentId));
+  const navigationViews = workspaceViews.filter(view=>!worldPanels.some(panel=>
+    panel.restoreKey.instanceId===view.restoreKey.instanceId&&panel.restoreKey.componentId===view.restoreKey.componentId))
+    .sort((a,b)=>a.title.localeCompare(b.title)||a.restoreKey.instanceId.localeCompare(b.restoreKey.instanceId));
   const controls = <WorldActions canCloseView={worldPanels.length>0} closeView={()=>{
     const api=dock.current;if(!api)return;
     const active=api.activePanel;
     const panel=active&&entriesRef.current.get(active.id)?.restoreKey.worldId===selectedRef.current?active:api.panels.find(p=>entriesRef.current.get(p.id)?.restoreKey.worldId===selectedRef.current);
     if(panel)api.removePanel(panel);
-  }} bridge={bridge} world={home ? null : selected ?? null} views={home ? [] : workspaceViews} settings={() => setSettings({ scope: selectedWorld })} open={view => open(view, true)} refresh={refresh} deleted={removeWorldPanels} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} reset={async () => {
-          if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-          canSave.current = false; if(selectedRef.current)autoOpenedEntries.current.delete(selectedRef.current);await bridge.resetLayout(); saved.current = null; dock.current?.clear(); updateEntries(new Map());if(selectedRef.current)autoOpenedEntries.current.delete(selectedRef.current);setNotice('Layout reset');
+  }} bridge={bridge} world={home ? null : selected ?? null} settings={() => setSettings({ scope: selectedWorld })} refresh={refresh} deleted={removeWorldPanels} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} reset={async () => {
+          const id=selectedRef.current;if(!id)return;
+          flushLayout();detachWorkspace();autoOpenedEntries.current.delete(id);
+          try { await enqueue(client => client.resetLayout(id)); layouts.current.set(id,null);unsavedLayouts.current.delete(id);setNotice('Layout reset'); }
+          finally { if(selectedRef.current===id)setLayoutAttempt(value=>value+1); }
         }} />;
-  return <Context.Provider value={{ bridge, entries, views, selectedWorld, initialStates, liveWorlds: new Set(worlds.filter(world => world.active && world.pendingActive !== false).map(world => world.worldId)) }}><main className="shell">
+  return <Context.Provider value={{ bridge, entries, views, selectedWorld, initialStates, panelIcons, liveWorlds: new Set(worlds.filter(world => world.active && world.pendingActive !== false).map(world => world.worldId)) }}><main className="shell">
     <nav className="world-rail" aria-label="Worlds">
-      <button className={`home-button rail-button${home ? ' selected' : ''}`} aria-label="Home" title="Home" disabled={!loaded} onClick={() => { setSelectedWorld(null); }}><img src={logo} alt="Rintawa" /></button>
+      <button className={`home-button rail-button${home ? ' selected' : ''}`} aria-label="Home" title="Home" disabled={!loaded} onClick={() => selectWorld(null)}><img src={logo} alt="Rintawa" /></button>
       <div className="rail-divider" />
       <div className="rail-worlds">{worlds.map(world => <button key={world.worldId} title={world.title} aria-label={`Open world ${world.title}`} aria-current={selectedWorld === world.worldId ? 'page' : undefined} disabled={!loaded} className={`world-button rail-button${selectedWorld === world.worldId ? ' selected' : ''}`} onClick={() => selectWorld(world.worldId)}><span><AssetImage client={bridge.client} reference={world.cover} alt="" className="world-cover" fallback={initials(world.title) || <Icon name="world" />} /></span>{world.pendingActive!==null ? <i className="active-dot pending" aria-label={world.pendingActive?"Starting":"Stopping"} /> : world.active && <i className="active-dot" aria-label="Active" />}</button>)}</div>
       <button className="rail-button add-world" title="New World" aria-label="New World" disabled={!loaded || busy} onClick={openCreate}><Icon name="plus" size={24} /></button>
@@ -361,11 +511,16 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       {home && <section className="home-page" aria-label="Home"><header className="home-topbar"><nav className="home-apps" aria-label="Home apps"><button aria-current={!activeHomeApp?'page':undefined} onClick={()=>setHomeApp(null)}>Worlds</button>{homeApps.map(view=><button key={view.id} aria-current={activeHomeApp?.id===view.id?'page':undefined} onClick={()=>setHomeApp(view.id)}>{view.title}</button>)}</nav><div className="world-actions">{controls}</div></header>
         <Surface bridge={bridge} view={activeHomeApp ?? selectedView(views,null,'rintawa.ui.home.renderer')} label={activeHomeApp?.title ?? 'Home'}/>
       </section>}
-      <section className={`world-workspace${home ? ' hidden-workspace' : ''}`} aria-hidden={home}>
-        <header className="world-topbar"><div className="world-title"><Icon name="world" size={18} /><strong>{selected?.title ?? 'World unavailable'}</strong></div><nav className="world-apps" aria-label="World apps">{navigationViews.map(view => <button key={view.id} title={`Open ${view.title}`} onClick={() => open(view, false)}>{view.title}</button>)}</nav><div className="world-actions">{selected && <button className={`world-power${selected.active ? ' running' : ''}`} title={selected.active ? 'Stop World; unfinished work may be discarded' : 'Start World'} disabled={busy || selected.pendingActive !== null} onClick={() => void setWorldActive(selected)}><Icon name="power" size={15} />{selected.pendingActive !== null ? 'Working…' : selected.active ? 'Stop World' : 'Start World'}</button>}{!home && controls}</div></header>
+      <section className={`world-workspace${home ? ' hidden-workspace' : ''}${dragging ? ' workspace-dragging' : ''}`} aria-hidden={home}>
+        <header className="world-topbar"><div className="world-title"><Icon name="world" size={18} /><strong>{selected?.title ?? 'World unavailable'}</strong></div><nav className="world-apps" aria-label="Available panels">{navigationViews.map(view => <button className="workspace-shelf-tab" key={view.id} title={`Open ${view.title}`} aria-label={`Open ${view.title}`} disabled={!dockReady} draggable={dockReady} onDragStart={event=>startDrag(event,view)} onDragEnd={endDrag} onClick={() => open(view)}><PanelLabel title={view.title} icon={view.icon}/></button>)}</nav><div className="world-actions">{selected && <button className={`world-power${selected.active ? ' running' : ''}`} title={selected.active ? 'Stop World; unfinished work may be discarded' : 'Start World'} disabled={busy || selected.pendingActive !== null} onClick={() => void setWorldActive(selected)}><Icon name="power" size={15} />{selected.pendingActive !== null ? 'Working…' : selected.active ? 'Stop World' : 'Start World'}</button>}{!home && controls}</div></header>
         {selected?.lastError && <Status error>{selected.lastError}</Status>}
-        <div className={`dock-area${worldPanels.length <= 1 ? ' single-panel' : ''}`}>{loaded && <DockviewReact components={components} onReady={onReady} theme={theme.mode === 'dark' ? themeDark : themeLight} defaultRenderer="always" disableFloatingGroups getTabContextMenuItems={() => ['close', 'closeOthers']} getTabGroupChipContextMenuItems={() => ['close']} />}</div>
-        {!worldPanels.length && !home && <div className="world-welcome"><div className="empty-symbol"><Icon name="world" size={34} /></div><h1>{selected?.title ?? 'World unavailable'}</h1><p>{selected?.pendingActive === true ? 'Starting this World…' : selected?.active ? 'Choose an app to step into this world.' : 'Start this world to open its chats and characters.'}</p>{selected?.active ? <div className="world-launchers">{available.map(view => <Button key={view.id} title={`Open ${view.title}`} onClick={() => open(view, false)}><Icon name="grid" size={18} /> {view.title}<Icon name="arrow" size={16} /></Button>)}{!available.length && <Status>Waiting for World apps…</Status>}</div> : selected && <Button className="primary" disabled={busy || selected.pendingActive !== null} onClick={() => void setWorldActive(selected)}><Icon name="power" size={16} />{selected.pendingActive !== null ? 'Working…' : 'Start World'}</Button>}</div>}
+        <div className="dock-area" data-layout-status={notice==='Layout saved'?'saved':notice==='Saving layout…'?'saving':undefined} onDragOverCapture={overShelfDrop} onDropCapture={commitShelfDrop} onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setDropPreview(null);}}>{loaded && selectedWorld && layoutWorld === selectedWorld && <DockviewReact key={`${selectedWorld}:${epoch}`} components={components} defaultTabComponent={WorkspaceTab} onReady={onReady} theme={theme.mode === 'dark' ? themeDark : themeLight} defaultRenderer="always" disableFloatingGroups getTabContextMenuItems={({panel})=>{
+          const entry=entriesRef.current.get(panel.id);
+          const view=entry?resolveView(entry.restoreKey,viewsRef.current):null;
+          return view?['close',{label:'Duplicate to right',action:()=>open(view,{referencePanel:panel.id,direction:'right'},undefined,true)}]:['close'];
+        }} getTabGroupChipContextMenuItems={() => ['close']} />}{dragging&&dragView.current&&<div className="workspace-drop-shield"/>}{dropPreview&&<div className="workspace-drop-preview" style={dropPreview}/>}</div>
+        {!home && layoutFailure && <div className="world-welcome"><Status error>{layoutFailure}</Status><Button onClick={()=>{detachWorkspace();setLayoutAttempt(value=>value+1);}}>Retry layout</Button></div>}
+        {!home && !layoutFailure && !worldPanels.length && <div className="world-welcome"><div className="empty-symbol"><Icon name="world" size={34} /></div><h1>{selected?.title ?? 'World unavailable'}</h1><p>{selected?.pendingActive === true ? 'Starting this World…' : selected?.active ? (dockReady ? 'Click or drag a panel from the header.' : 'Restoring workspace…') : 'Start this world to open its chats and characters.'}</p>{selected?.active ? (!available.length&&<Status>Waiting for World apps…</Status>) : selected && <Button className="primary" disabled={busy || selected.pendingActive !== null} onClick={() => void setWorldActive(selected)}><Icon name="power" size={16} />{selected.pendingActive !== null ? 'Working…' : 'Start World'}</Button>}</div>}
       </section>
       {(disconnected || reconnecting) ? <div className={reconnecting?"shell-progress":"shell-error"} role={reconnecting?"status":"alert"}><span>{reconnecting ? "Connection closed. Reconnecting…" : "Connection closed. Reconnect to restore saved work."}</span><button disabled={reconnecting} onClick={onReconnect}>{reconnecting?"Reconnecting…":"Reconnect"}</button></div> : error || readError ? (
         ((readError instanceof Error && readError.message==='channel-closed') && (!error || error===userError('channel-closed'))) || (!error && readError instanceof BridgeError && ['unavailable', 'limit-exceeded'].includes(readError.code) && worlds.some(world=>world.pendingActive!==null))

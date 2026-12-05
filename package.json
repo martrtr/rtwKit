@@ -5,7 +5,6 @@
   "workspaces": [
     "web/*",
     "packages/web-ui",
-    "packages/dice",
     "packages/chat",
     "packages/character",
     "packages/ai-provider",
@@ -23,9 +22,9 @@
   },
   "scripts": {
     "test:bridge": "node --test --test-isolation=none web/bridge/tests/*.test.mjs packages/web-ui/tests/*.test.mjs web/domain/tests/*.test.mjs web/ui/tests/*.test.mjs packages/scenes/tests/*.test.mjs packages/narrator/tests/*.test.mjs packages/chat/tests/*.test.mjs packages/memory/tests/*.test.mjs",
-    "build:bridge": "node scripts/build-browser-sdk.mjs",
+    "build:bridge": "npm run build --workspace @rintawa/bridge",
     "typecheck": "tsc --noEmit",
-    "build:web": "npm run build --workspace @rintawa/web-ui && npm run build --workspace @rintawa/dice && npm run build --workspace @rintawa/chat && npm run build --workspace @rintawa/character && npm run build --workspace @rintawa/ai-provider && npm run build --workspace @rintawa/settings-ui && npm run build --workspace @rintawa/package-manager && npm run build --workspace @rintawa/world-atlas && npm run build --workspace @rintawa/memory && npm run build --workspace @rintawa/scenes && npm run build --workspace @rintawa/narrator && npm run build --workspace @rintawa/execution && npm run build --workspace @rintawa/world-discovery"
+    "build:web": "npm run build --workspace @rintawa/web-ui && npm run build --workspace @rintawa/chat && npm run build --workspace @rintawa/character && npm run build --workspace @rintawa/ai-provider && npm run build --workspace @rintawa/settings-ui && npm run build --workspace @rintawa/package-manager && npm run build --workspace @rintawa/world-atlas && npm run build --workspace @rintawa/memory && npm run build --workspace @rintawa/scenes && npm run build --workspace @rintawa/narrator && npm run build --workspace @rintawa/execution && npm run build --workspace @rintawa/world-discovery"
   },
   "devDependencies": {
     "typescript": "7.0.2",

@@ -1,22 +1,19 @@
 //! Owner-backed setup and RP lifecycle. Each foreign write is made through its owner.
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
-#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
-mod queries;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::model::{self, *};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    asset_store, host, registration, runtime_context, runtime_tasks, transport, user_resources,
-    world_data, world_registration, world_system_snapshot,
-};
 #[path = "context.rs"]
 mod context;
 const POINT: &str = "rintawa/narrator/v1";
@@ -1244,4 +1241,4 @@ impl exports::rintawa::engine::world_system::Guest for Narrator {
             .map_err(|e| exports::rintawa::engine::world_system::Error::Rejected(e.into()))
     }
 }
-export!(Narrator);
+rintawa_guest_sdk::domain::export!(Narrator with_types_in rintawa_guest_sdk::domain);

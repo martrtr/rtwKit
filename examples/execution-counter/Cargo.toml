@@ -9,6 +9,6 @@ crate-type=["cdylib"]
 [dependencies]
 serde_json="1"
 base64="0.22"
-wit-bindgen="=0.57.1"
+rintawa-guest-sdk = { path = "../../crates/guest-sdk" }
 rintawa-domain-operations={path="../../crates/domain-operations"}
 rintawa-execution-contracts={path="../../crates/execution-contracts"}

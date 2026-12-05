@@ -2,7 +2,7 @@
 """Build private UI acceptance fixtures from exact local RTWs; no new products."""
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
-import argparse, hashlib, json
+import argparse, hashlib, json, subprocess
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--artifacts',type=Path,required=True)
@@ -45,7 +45,8 @@ fixture.update({
  'world-portability.json': b'{"format":1,"properties":[]}\n',
 })
 write(out/'interface-fixture.rtw', fixture)
-dice = (artifacts/'dice.rtw').read_bytes(); iface = (out/'interface-fixture.rtw').read_bytes(); source = read('TextRoleplay')
+probe_path=out/'panel-probe.rtw'; subprocess.run(['node',str(Path(__file__).with_name('build-panel-probe.mjs')),str(probe_path)],check=True)
+probe = probe_path.read_bytes(); iface = (out/'interface-fixture.rtw').read_bytes(); source = read('TextRoleplay')
 for alternative in (False, True):
     files = dict(source); template = json.loads(files['template.json']); template['name'] = 'Protocol Alternative' if alternative else 'Protocol Defaults'
     def add(slot, package, data, path):
@@ -53,7 +54,7 @@ for alternative in (False, True):
         template['artifacts'].append({'digest': sha, 'path': path})
         template['components'].append({'artifact': sha, 'enabled': True, 'packageId': package, 'slot': slot, 'version': '0.1.0'})
     def grant(slot, component, permission): template['composition']['requestedGrants'].append({'slot':slot,'componentId':component,'permission':permission})
-    add('dice','rintawa.rtwkit.dice',dice,'extensions/dice.rtw'); grant('dice','dice','background-task')
+    add('probe','rintawa.test.panel-probe',probe,'extensions/panel-probe.rtw'); grant('probe','probe','background-task')
     if alternative:
         add('fixture','rintawa.test.interface',iface,'extensions/interface-fixture.rtw')
         for component, permissions in [('settings',['background-task']),('home',['background-task','world-session-read']),('silent',['background-task'])]:
@@ -62,4 +63,4 @@ for alternative in (False, True):
         assert len(choices) == 1; choices[0]['provider'] = {'slot':'fixture','componentId':'settings'}
     files['template.json'] = (json.dumps(template, sort_keys=True, separators=(',',':'))+'\n').encode()
     write(out/('protocol-alternative.rtw' if alternative else 'protocol-default.rtw'),files)
-print('input dice',digest(dice)); print('input TextRoleplay',digest((artifacts/'TextRoleplay.rtw').read_bytes()))
+print('input probe',digest(probe)); print('input TextRoleplay',digest((artifacts/'TextRoleplay.rtw').read_bytes()))

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { observeResource } from '@rintawa/domain';
 import type { Client } from '@rintawa/bridge';
 import { Button, Status } from '@rintawa/ui';
-import { viewContributions, type ViewContribution } from '../../../web/ui/src/contributions';
+import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 export function ComposerActions({client}:{client:Client|null}) {
  const [items,setItems]=useState<ViewContribution[]>([]),[error,setError]=useState('');
  useEffect(()=>{

@@ -83,11 +83,17 @@ pub enum Write {
         expected_revision: String,
         profile: Profile,
     },
+    Delete {
+        item_id: Uuid,
+        expected_revision: String,
+    },
 }
 impl Write {
     pub fn item_id(&self) -> Uuid {
         match self {
-            Self::Ensure { item_id, .. } | Self::Update { item_id, .. } => *item_id,
+            Self::Ensure { item_id, .. }
+            | Self::Update { item_id, .. }
+            | Self::Delete { item_id, .. } => *item_id,
         }
     }
 }
@@ -134,6 +140,19 @@ pub fn changes(
             }
             Ok(json!({"changes":[set(*item_id,profile)]}))
         }
+        Write::Delete {
+            item_id,
+            expected_revision,
+        } => {
+            let current = current.ok_or("not-found")?;
+            revision(expected_revision).ok_or("invalid-revision")?;
+            if current.revision != *expected_revision {
+                return Err("stale-context");
+            }
+            Ok(
+                json!({"changes":[{"operation":"remove-property","item":item_id,"key":{"id":"rintawa.character.profile","version":1}}]}),
+            )
+        }
     }
 }
 fn asset_schema(media_type: &str) -> Value {
@@ -149,7 +168,8 @@ pub fn write_schema() -> Value {
     let profile = profile_schema();
     json!({"oneOf":[
         {"type":"object","properties":{"action":{"const":"ensure"},"itemId":id,"profile":profile},"required":["action","itemId","profile"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"update"},"itemId":id,"expectedRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"profile":profile_schema()},"required":["action","itemId","expectedRevision","profile"],"additionalProperties":false}
+        {"type":"object","properties":{"action":{"const":"update"},"itemId":id,"expectedRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"profile":profile_schema()},"required":["action","itemId","expectedRevision","profile"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"delete"},"itemId":id,"expectedRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"}},"required":["action","itemId","expectedRevision"],"additionalProperties":false}
     ]})
 }
 #[cfg(test)]
@@ -226,6 +246,23 @@ mod tests {
             ),
             Err("conflicting-initialization")
         );
+    }
+    #[test]
+    fn delete_is_revision_guarded_and_removes_only_owned_profile() {
+        let id = Uuid::from_u128(1);
+        let p = profile();
+        let input = Write::Delete {
+            item_id: id,
+            expected_revision: "0".into(),
+        };
+        assert_eq!(
+            changes(&input, true, Some(&p)).unwrap(),
+            json!({"changes":[{"operation":"remove-property","item":id,"key":{"id":"rintawa.character.profile","version":1}}]})
+        );
+        assert_eq!(changes(&input, true, None), Err("not-found"));
+        let mut newer = p;
+        newer.revision = "1".into();
+        assert_eq!(changes(&input, true, Some(&newer)), Err("stale-context"));
     }
     #[test]
     fn profile_rejects_bad_assets_and_revision() {

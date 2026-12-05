@@ -15,8 +15,11 @@ bash scripts/scan-secrets.sh
 
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-tavern -p rintawa-execution -p rintawa-narrative-policy -p rintawa-narrative-direction -p rintawa-inference-provider -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -- -D warnings
+cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-tavern -p rintawa-execution -p rintawa-narrative-policy -p rintawa-narrative-direction -p rintawa-inference-provider -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -p rintawa-world-discovery -- -D warnings
 cargo test --locked --workspace --all-features
+for example in examples/*/Cargo.toml; do
+    cargo check --locked --target wasm32-unknown-unknown --target-dir "$repository_root/target" --manifest-path "$example"
+done
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 cargo run --quiet --locked -p rtwkit-registry-tool -- validate-repository .
 npm run typecheck
@@ -26,7 +29,6 @@ python3 scripts/test-local-run.py
 npm run build:web
 node scripts/assemble-web-package.mjs web-ui
 node scripts/assemble-web-package.mjs settings-ui
-node scripts/assemble-web-package.mjs dice
 
 bash packages/chat/build.sh
 

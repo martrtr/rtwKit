@@ -8,10 +8,11 @@ publish=false
 [lib]
 crate-type=["cdylib","rlib"]
 [dependencies]
+rintawa-inference-contracts = { path = "../inference-contracts" }
+rintawa-guest-sdk = { path = "../guest-sdk" }
 serde.workspace=true
 serde_json.workspace=true
 uuid={version="1.26",features=["serde"]}
 base64.workspace=true
-wit-bindgen="=0.57.1"
 rintawa-execution-contracts={path="../execution-contracts"}
 rintawa-domain-operations={path="../domain-operations"}

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { BridgeError, handle, type RootBridge, type View } from '@rintawa/bridge';
+import { BridgeError, handle, type RootBridge } from '@rintawa/bridge';
 import { Button, Dialog, Icon, Status } from '@rintawa/ui';
 import { checkCancelled, closePackage, packageRead, pause, savePackage, waitPackage, type SavePicker } from '@rintawa/ui/packages';
 type World = { worldId: string; title: string; active: boolean; pendingActive: boolean | null; lastError: string | null };
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Operation unavailable';
 const cancelled = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
-export function WorldActions({closeView, canCloseView, bridge, world, views, open, reset, refresh, deleted, stopping, fail, settings }: {closeView: () => void; canCloseView: boolean;
-  bridge: RootBridge; world: World | null; views: View[];
-  open: (view: View) => void; reset: () => Promise<void>; refresh: () => Promise<unknown>;
+export function WorldActions({closeView, canCloseView, bridge, world, reset, refresh, deleted, stopping, fail, settings }: {closeView: () => void; canCloseView: boolean;
+  bridge: RootBridge; world: World | null;
+  reset: () => Promise<void>; refresh: () => Promise<unknown>;
   settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
   const menu = useRef<HTMLDivElement>(null); const trigger = useRef<HTMLButtonElement>(null);
@@ -107,7 +107,6 @@ export function WorldActions({closeView, canCloseView, bridge, world, views, ope
       <button role="menuitem" disabled={!world} onClick={() => menuAction(() => { setError(''); setJob({ world: world!, phase: 'review' }); })}>Export World…</button>
       <button role="menuitem" className="danger" disabled={!world} onClick={() => menuAction(() => { setError(''); setRemove(world); })}>Delete World…</button>
       <div className="menu-divider" role="separator" />
-      {views.map(view => <button key={view.id} role="menuitem" onClick={() => menuAction(() => open(view))}><Icon name="split" size={15} />Split {view.title}</button>)}
       <button role="menuitem" onClick={() => menuAction(reset)}>Reset layout</button>
       </>}
     </div>

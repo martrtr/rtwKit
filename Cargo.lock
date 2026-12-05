@@ -603,11 +603,11 @@ dependencies = [
  "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "sha2",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -617,10 +617,10 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -636,6 +636,7 @@ dependencies = [
 name = "rintawa-domain-operations"
 version = "0.1.0"
 dependencies = [
+ "rintawa-guest-sdk",
  "serde",
 ]
 
@@ -646,28 +647,40 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
 name = "rintawa-execution-contracts"
 version = "0.1.0"
 dependencies = [
+ "rintawa-domain-operations",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "uuid",
 ]
 
 [[package]]
+name = "rintawa-guest-sdk"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "rintawa-inference-contracts"
 version = "0.0.1"
 dependencies = [
+ "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -678,12 +691,12 @@ dependencies = [
  "rintawa-ai-provider",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "rintawa-inference-contracts",
  "serde",
  "serde_json",
  "url",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -693,11 +706,12 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "rintawa-inference-contracts",
  "serde",
  "serde_json",
  "sha2",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -707,10 +721,11 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "rintawa-inference-contracts",
  "serde",
  "serde_json",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -719,6 +734,8 @@ version = "0.1.0"
 dependencies = [
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "rintawa-inference-contracts",
  "serde",
  "serde_json",
  "uuid",
@@ -732,10 +749,10 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -753,6 +770,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "image",
+ "rintawa-guest-sdk",
+ "rintawa-package-manager",
  "serde",
  "serde_json",
  "wit-bindgen",
@@ -765,11 +784,11 @@ dependencies = [
  "base64",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "sha2",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -778,10 +797,10 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "rintawa-domain-operations",
+ "rintawa-guest-sdk",
  "rintawa-tavern-format",
  "serde",
  "serde_json",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -805,6 +824,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "httparse",
+ "rintawa-guest-sdk",
+ "rintawa-package-manager",
  "serde",
  "serde_json",
  "sha1",
@@ -821,10 +842,10 @@ dependencies = [
  "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
  "serde",
  "serde_json",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -835,10 +856,11 @@ dependencies = [
  "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "rintawa-inference-contracts",
  "serde",
  "serde_json",
  "uuid",
- "wit-bindgen",
 ]
 
 [[package]]

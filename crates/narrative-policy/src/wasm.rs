@@ -1,11 +1,11 @@
-#[path = "../../domain-operations/src/guest_reply.rs"]
-mod replies;
 use rintawa_domain_operations::Caller;
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_execution_contracts as x;
 use serde_json::json;
 use std::cell::RefCell;
-wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin"});
-use rintawa::engine::{host, registration, runtime_context, runtime_tasks, transport};
+wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
+use rintawa::engine::{registration, runtime_tasks};
+use rintawa_guest_sdk::{host, runtime_context, transport};
 struct Component;
 #[derive(Default)]
 struct Service {

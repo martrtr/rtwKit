@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { AssetImage, Button, Status } from '@rintawa/ui';
+import { AssetImage, Button, Dialog, Status } from '@rintawa/ui';
 
 export type Profile = { revision: string; name: string; description: AssetRef | null; personality: AssetRef | null; portrait: AssetRef | null };
 export type Character = { id: string; profile: Profile };
@@ -36,10 +36,12 @@ async function importAsset(client: Client, domain: DomainClient, blob: Blob, nam
     return { digest, size: String(bytes.length), mediaType: blob.type };
   } finally { void domain.request('discard-resource', { resource }).catch(() => {}); }
 }
-export function ProfileEditor({ client, selected, onSaved, onCancel }: { client: Client; selected: Character | null; onSaved: (item: Character) => void; onCancel: () => void }) {
+export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, onBusyChange }: { client: Client; selected: Character | null; onSaved: (item: Character) => void; onCancel: () => void; onDeleted:(id:string)=>void; onBusyChange:(busy:boolean)=>void }) {
   const [draft, setDraft] = useState<Draft>(blank);
   const [loading, setLoading] = useState(!!selected);
   const [busy, setBusy] = useState(false);
+  const [confirmDelete,setConfirmDelete]=useState(false);
+  useEffect(()=>{onBusyChange(busy);return()=>onBusyChange(false);},[busy,onBusyChange]);
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
@@ -70,8 +72,20 @@ export function ProfileEditor({ client, selected, onSaved, onCancel }: { client:
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
+  const remove=async()=>{
+    if(!selected||busy)return;
+    setBusy(true);setError('');
+    try{
+      const operation=await domain.begin('begin-delete-profile',{itemId:selected.id,expectedRevision:selected.profile.revision});
+      const outcome=await domain.wait(operation);
+      if(outcome.status==='failed')throw Error(outcome.reason==='protected-character'?'The current Narrator and player cannot be deleted.':outcome.reason);
+      if(outcome.status==='unknown')throw Error('Deletion outcome unknown. Reopen the Character list before retrying.');
+      setConfirmDelete(false);onDeleted(selected.id);
+    }catch(e){setConfirmDelete(false);setError(e instanceof Error?e.message:String(e));}
+    finally{setBusy(false);}
+  };
   return <section className="profile-editor" aria-label="Character editor">
-    <h2>{selected ? 'Edit Character' : 'New Character'}</h2>
+    {!selected&&<h2>New Character</h2>}
     {error && <Status error>{error}</Status>}
     {loading && !error && <Status>Loading Character…</Status>}
     <label>Name<input value={draft.name} maxLength={512} disabled={busy || loading} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
@@ -84,6 +98,7 @@ export function ProfileEditor({ client, selected, onSaved, onCancel }: { client:
     }} /></label>
     {draft.portrait && <AssetImage client={client} reference={draft.portrait} alt="Character portrait" className="portrait-preview" />}
     {draft.portrait && <Button disabled={busy || loading} onClick={() => setDraft({ ...draft, portrait: null })}>Remove portrait</Button>}
-    <div className="profile-actions"><Button disabled={busy || loading || !draft.name.trim()} onClick={() => void save()}>Save Character</Button><Button disabled={busy} onClick={onCancel}>Cancel</Button></div>
+    <div className="profile-actions"><Button className="primary" disabled={busy || loading || !draft.name.trim()} onClick={() => void save()}>Save Character</Button><Button disabled={busy} onClick={onCancel}>Cancel</Button>{selected&&<Button className="danger character-delete" disabled={busy} onClick={()=>setConfirmDelete(true)}>Delete Character</Button>}</div>
+    <Dialog open={confirmDelete} title="Delete Character" onClose={()=>{if(!busy)setConfirmDelete(false);}}><p>Remove {selected?.profile.name} from the Character catalog? Their saved messages and other extensions' records will remain.</p><footer><Button disabled={busy} onClick={()=>setConfirmDelete(false)}>Cancel</Button><Button className="danger" disabled={busy} onClick={()=>void remove()}>Delete</Button></footer></Dialog>
   </section>;
 }

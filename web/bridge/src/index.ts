@@ -8,7 +8,7 @@ export class BridgeError extends Error {
   }
 }
 export type RestoreKey = { worldId: string | null; instanceId: string; componentId: string };
-export type View = { id: string; title: string; activation: string; launchable: boolean; provides: { id: string; version: number; selected: boolean }[]; worldId: string | null; restoreKey: RestoreKey };
+export type View = { id: string; title: string; icon?: { media: "image/png" | "image/webp"; bytes: string; rendering: "auto" | "pixelated" } | null; activation: string; launchable: boolean; provides: { id: string; version: number; selected: boolean }[]; worldId: string | null; restoreKey: RestoreKey };
 export type Caller = { instanceId: string; componentId: string; activation: string };
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
 export type InboundQuery = { handle: string; caller: Caller; payload: Uint8Array };
@@ -729,9 +729,12 @@ export class RootBridge {
     }
   }
   theme(theme: Theme): void { this.#theme = theme; applyTheme(theme); for (const binding of this.#frames) binding.port?.postMessage({ v: 1, type: 'theme', theme }); }
-  async getLayout(): Promise<unknown> { return this.client.request('ui.layout.get'); }
-  async setLayout(layout: unknown): Promise<unknown> { return this.client.request('ui.layout.set', { layout }); }
-  async resetLayout(): Promise<unknown> { return this.client.request('ui.layout.reset'); }
+  async panelIcons(worldId: string, instanceIds: string[]): Promise<Record<string, NonNullable<View['icon']>>> {
+    return await this.client.request('ui.panel-icons', { worldId, instanceIds }) as Record<string, NonNullable<View['icon']>>;
+  }
+  async getLayout(worldId: string): Promise<unknown> { return this.client.request('ui.layout.get', { worldId }); }
+  async setLayout(worldId: string, layout: unknown): Promise<unknown> { return this.client.request('ui.layout.set', { worldId, layout }); }
+  async resetLayout(worldId: string): Promise<unknown> { return this.client.request('ui.layout.reset', { worldId }); }
   async logout(): Promise<void> { try { await this.client.request('session.close'); } finally { forgetSession(); this.disconnect(); } }
   disconnect(): void { this.#closed = true; clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch); clearTimeout(this.#reconcileTimer); window.removeEventListener('message', this.#receive); for (const binding of this.#frames) this.#detach(binding); this.#socket.close(); this.#rpc.close(); this.client.dispose(); }
 }

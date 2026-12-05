@@ -1,6 +1,6 @@
-//! Included by domain guests so Host/WIT types stay local to their component.
-use super::{runtime_context, world_data, world_registration, world_system_snapshot};
-use rintawa_execution_contracts as x;
+//! Owner-side admission checks and configuration.
+use crate as x;
+use rintawa_guest_sdk::{runtime_context, world_data, world_registration, world_system_snapshot};
 use serde_json::Value;
 pub const ITEM: &str = "d855f299-69ac-44a6-85b3-60145af62bdd";
 pub fn key(namespace: &str) -> String {

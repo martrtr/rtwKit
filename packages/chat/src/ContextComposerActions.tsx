@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Client } from '@rintawa/bridge';
 import { Button, Status } from '@rintawa/ui';
 import { observeResource } from '@rintawa/domain';
-import { composerActions, composerApplicability, invokeComposerAction, type MessageAction } from '../../../web/ui/src/actions';
-import { Draft, type DraftContext, type DraftProposal, type Selection } from '../../../web/ui/src/drafts';
+import { composerActions, composerApplicability, invokeComposerAction, type MessageAction } from '@rintawa/ui/actions';
+import { Draft, type DraftContext, type DraftProposal, type Selection } from '@rintawa/ui/drafts';
 
 type Saved = { id: string; action: MessageAction; context: DraftContext; proposal: DraftProposal; expires: number };
 export function ContextComposerActions({ client, draft, revision, textarea, onApply, disabled }: {

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { Button, Status } from '@rintawa/ui';
-import { viewContributions, type ViewContribution } from '../../../web/ui/src/contributions';
+import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 import '@rintawa/ui/style.css';
 import './style.css';
 function Section({ client, item }: { client: Client; item: ViewContribution | null }) {

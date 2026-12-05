@@ -10,6 +10,6 @@ test('only the exact native reply source can contribute its live view',async()=>
  assert.equal(items.items.length,1);assert.equal(items.items[0].view,view);assert.equal(items.items[0].label,'A');assert.equal(items.rejected,3);
 });
 test('duplicate, stopped, ambiguous and malformed contributions supply no route',async()=>{
- const good=reply({id:'good',label:'Dice',order:1});
+ const good=reply({id:'good',label:'Panel Probe',order:1});
  for(const [replies,views]of [[[good,good],[view]],[[good],[]],[[good],[view,{...view,id:'duplicate'}]],[[reply({id:'x',label:'x'.repeat(129),order:1})],[view]],[[reply({id:'x',label:'Unsafe',order:Infinity})],[view]]]){const result=await viewContributions({querySourced:async()=>replies,views:async()=>views},'actions','label');assert.deepEqual(result.items,[]);assert.ok(result.rejected>0);}
 });

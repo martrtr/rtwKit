@@ -2,7 +2,7 @@
 
 The trusted local launcher imports the current, verified Text Roleplay RTW
 before refreshing its local catalog. A complete stock World template embeds
-all stock World extensions (including Dice and Packages), keeps the shell
+all stock World extensions (including the former test panel and Packages), keeps the shell
 and runtime as Host responsibilities, requests each World component's declared
 runtime grants, and selects only the existing domain/settings providers.
 
@@ -20,7 +20,7 @@ file must match the expected digest before the catalog copy can be removed.
 Unrecognized or invalid files are left alone; an unavailable current verified
 template or conflicting history file stops the refresh.
 
-Acceptance: a complete local template includes Dice and Packages grants and
+Acceptance: a complete local template includes the former test panel and Packages grants and
 artifacts without domain provider pins. A synthetic catalog containing current,
 superseded stock, unrelated, custom same-name and extension RTWs retains all
 but the superseded stock entries verbatim; a repeated refresh is a no-op.

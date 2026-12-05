@@ -196,7 +196,7 @@ try {
   await cdp.waitShell();
   await cdp.openWorld('History World A');
   await cdp.waitText('Stop World');
-  await cdp.click('Open Chat');
+  await cdp.openPanel('Chat');
   const panel = await eventually(async () => (await cdp.panelContexts('.chat'))[0], 'Chat iframe');
   stage = 'browser history pagination';
   await cdp.click('History fixture', panel);

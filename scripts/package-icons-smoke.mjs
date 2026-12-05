@@ -14,6 +14,7 @@ const cli=(...args)=>{const r=spawnSync(core,['--home',home,...args],{encoding:'
 const install=(slug,permissions)=>{const output=cli('install',join(artifacts,slug+'.rtw'));const instance=/^instance = (.+)$/m.exec(output)[1];for(const [component,grants]of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',instance,component,grant);return instance;};
 const panel=selector=>eventually(async()=>(await cdp.panelContexts(selector))[0],selector,30000);
 async function upload(file,context){await cdp.call('DOM.enable',{},context.sessionId);const result=await cdp.call('Runtime.evaluate',{expression:'document.querySelector("input[type=file]")',contextId:context.id},context.sessionId);const {node}=await cdp.call('DOM.describeNode',{objectId:result.result.objectId},context.sessionId);await cdp.call('DOM.setFileInputFiles',{backendNodeId:node.backendNodeId,files:[file]},context.sessionId);await cdp.call('Runtime.releaseObject',{objectId:result.result.objectId},context.sessionId);}
+const probePath=join(root,'panel-probe.rtw');const probeBuild=spawnSync('node',['scripts/build-panel-probe.mjs',probePath],{encoding:'utf8'});assert.equal(probeBuild.status,0,probeBuild.stderr);
 try{
  install('web-runtime',{runtime:['background-task','loopback-listen']});
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
@@ -47,10 +48,10 @@ with zipfile.ZipFile(source) as src,zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLA
   dst.writestr(name,data)
  dst.writestr('logo.png',open(icon,'rb').read() if mode!='bad' else b'not an image')
  dst.writestr('package-presentation.json',json.dumps({'icon':{'path':'logo.png','rendering':'auto' if mode=='bad' else mode}}))
-`,join(artifacts,'dice.rtw'),output,version,mode,join(process.cwd(),'packages',file,'logo.png')],{encoding:'utf8'});
+`,probePath,output,version,mode,join(process.cwd(),'packages',file,'logo.png')],{encoding:'utf8'});
   assert.equal(generated.status,0,generated.stderr);await upload(output,packages);await eventually(()=>cdp.evaluate('!document.querySelector(".packages-status .working")',packages),'upload idle');variants.push(version);
  }
- await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",packages,true);await cdp.setInput('input[aria-label="Search packages"]','Dice',packages);
+ await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",packages,true);await cdp.setInput('input[aria-label="Search packages"]','Panel Probe',packages);
  await eventually(()=>cdp.evaluate('document.querySelectorAll(".package-table tbody tr").length===1',packages),'version group');
  await cdp.evaluate("document.querySelector('.package-table tbody tr').click()",packages,true);
  async function select(version){await cdp.evaluate(`(()=>{const s=document.querySelector('select[aria-label="Package version"]');s.value=[...s.options].find(o=>o.textContent.startsWith(${JSON.stringify(version)})).value;s.dispatchEvent(new Event('change',{bubbles:true}));})()`,packages,true);}
@@ -66,7 +67,7 @@ with zipfile.ZipFile(source) as src,zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLA
  await cdp.click('Remove from scope',packages);
  await eventually(()=>cdp.evaluate('!document.querySelector(".packages-status .working")',packages),'remove despite broken icon');
  await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",packages,true);
- await cdp.setInput('input[aria-label="Search packages"]','Dice',packages);
+ await cdp.setInput('input[aria-label="Search packages"]','Panel Probe',packages);
  await cdp.evaluate("document.querySelector('.package-table tbody tr').click()",packages,true);
  checks.push('exact versions use separate image refs and auto/pixelated styles; invalid image falls back while installation stays available');
  await select('0.2.0');await eventually(inspectIcon,'icon before close');

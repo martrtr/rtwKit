@@ -1,1 +1,18 @@
-{"name":"@rintawa/bridge","version":"0.1.0","private":true,"type":"module","exports":"./src/index.ts"}
+{
+  "name": "@rintawa/bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./browser": "./dist/index.js"
+  },
+  "files": [
+    "src",
+    "dist",
+    "build.mjs"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "node build.mjs"
+  }
+}

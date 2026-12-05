@@ -1,6 +1,6 @@
 //! Selected-owner pure reads; callers must restrict operation names to reads.
-use super::{queries, runtime_context, transport};
-use rintawa_domain_operations::{ReadFailure, ReadQuery};
+use crate::{ReadFailure, ReadQuery};
+use rintawa_guest_sdk::{queries, runtime_context, transport};
 
 fn classify(error: transport::Error) -> ReadFailure {
     match error {

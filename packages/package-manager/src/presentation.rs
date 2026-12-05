@@ -1,29 +1,6 @@
 //! Optional package presentation policy; Core only supplies bounded file bytes.
-use serde::Deserialize;
+pub use rintawa_package_manager::presentation::icon_descriptor;
 use std::io::Cursor;
-
-#[derive(Deserialize)]
-struct Presentation {
-    icon: Option<Icon>,
-}
-#[derive(Deserialize)]
-struct Icon {
-    path: String,
-    #[serde(default = "auto")]
-    rendering: String,
-}
-fn auto() -> String {
-    "auto".into()
-}
-
-pub fn icon_descriptor(bytes: &[u8]) -> Option<(String, String)> {
-    let icon = serde_json::from_slice::<Presentation>(bytes).ok()?.icon?;
-    if !matches!(icon.rendering.as_str(), "auto" | "pixelated") || icon.path.is_empty() {
-        return None;
-    }
-    // Core validates canonical archive paths on the subsequent read.
-    Some((icon.path, icon.rendering))
-}
 
 pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.is_empty() || bytes.len() > 256 * 1024 {

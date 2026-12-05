@@ -15,7 +15,6 @@ released independently as an immutable `.rtw` artifact.
 | <img src="packages/web-ui/logo.png" width="32" height="32" align="middle" alt=""> [web-ui](packages/web-ui) | React/Dockview application shell |
 | [settings-ui](packages/settings-ui) | Scoped settings and appearance panels |
 | [package-manager](packages/package-manager) | Local RTW library and scoped configuration |
-| [dice](packages/dice) | Independent Chat composer action/panel |
 | [character](packages/character) | Native Character profiles, editor and scene cast |
 | [tavern](packages/tavern) | Tavern V2/V3 story source for initial World setup |
 | <img src="packages/chat/logo.png" width="32" height="32" align="middle" alt=""> [chat](packages/chat) | Persistent World conversations |
@@ -65,7 +64,8 @@ bash scripts/check.sh
 ```
 
 See [packages/README.md](packages/README.md) for package metadata and the release
-tag format (`pkg-<slug>-v<version>`).
+tag format (`pkg-<slug>-v<version>`). For development outside this repository, see
+[extension libraries](docs/extension-development.md).
 
 For a local checkout of Core beside rtwKit, use `scripts/rintawa-local run`.
 This development launcher builds current Core and every local package, imports

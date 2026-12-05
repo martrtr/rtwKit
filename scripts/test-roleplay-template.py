@@ -30,8 +30,6 @@ class RoleplayTemplateTest(unittest.TestCase):
                     components.append("ui")
                 if slug in ("ai-provider", "execution"):
                     components.append("settings")
-                if slug == "dice":
-                    components = ["dice"]
                 if slug == "package-manager":
                     components.append("ui")
                 if slug == "web-runtime":
@@ -53,14 +51,13 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertIn("execution", slots)
         self.assertIn("tavern", slots)
         self.assertEqual(slots, {slug for slug, _ in names} - {"web-runtime"})
-        self.assertIn("extensions/dice.rtw", files)
+        self.assertNotIn("extensions/dice.rtw", files)
         self.assertIn("extensions/package-manager.rtw", files)
         composition = document["composition"]
         self.assertIn({"slot":"execution","componentId":"settings","permission":"background-task"},composition["requestedGrants"])
-        self.assertIn({"slot": "dice", "componentId": "dice", "permission": "background-task"}, composition["requestedGrants"])
         self.assertIn({"slot": "package-manager", "componentId": "ui", "permission": "background-task"}, composition["requestedGrants"])
         for key in ("preferredProviders", "authoritativeProviders"):
-            self.assertFalse(any(row["provider"]["slot"] in {"dice", "package-manager"} for row in composition[key]))
+            self.assertFalse(any(row["provider"]["slot"] in {"package-manager"} for row in composition[key]))
         selected = {row["contractId"]: row for row in composition["preferredProviders"]}
         self.assertEqual(selected["rintawa.roleplay.workflow"], {
             "contractId": "rintawa.roleplay.workflow", "contractVersion": 2,

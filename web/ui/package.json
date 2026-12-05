@@ -1,14 +1,23 @@
 {
   "name": "@rintawa/ui",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.tsx",
     "./style.css": "./src/style.css",
-    "./packages": "./src/packages.ts"
+    "./packages": "./src/packages.ts",
+    "./actions": "./src/actions.ts",
+    "./contributions": "./src/contributions.ts",
+    "./drafts": "./src/drafts.ts"
   },
   "peerDependencies": {
     "react": "19.3.1"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "@rintawa/bridge": "0.1.0",
+    "@rintawa/domain": "0.1.0"
   }
 }

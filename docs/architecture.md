@@ -44,7 +44,6 @@ flowchart TB
 | character / chat | Native actor profiles, portraits, conversations and history | [character](../packages/character), [chat](../packages/chat) |
 | scenes / world-atlas | Context membership, locations and lore | [scenes](../packages/scenes), [atlas](../packages/world-atlas) |
 | memory | Source-bound observations and Psychology | [memory](../packages/memory) |
-| dice | Contributed Chat action and panel | [dice](../packages/dice) |
 
 ## Composition
 

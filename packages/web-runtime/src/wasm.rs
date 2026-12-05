@@ -7,22 +7,32 @@ use std::{cell::RefCell, collections::HashMap};
 use crate::{
     descriptor::{Contribution, Descriptor},
     http,
-    layout::{LAYOUT_KEY, Layout, RestoreKey},
+    layout::{Layout, RestoreKey, layout_key},
     session::{Owner, ResourceKind as Kind, Resources, Sessions},
     wire::{self, Call, Handle, Request},
 };
-wit_bindgen::generate!({ path:"../../wit",world:"runtime-provider-task-plugin" });
+wit_bindgen::generate!({path:"../../wit",world:"runtime-provider-task-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
 use exports::rintawa::engine::target_provider::{ComponentDescriptor, Error as TargetError};
 use rintawa::engine::{
-    asset_store, credentials, execution_targets, host, network, preferences, registration,
-    runtime_context, runtime_policy, runtime_tasks, secret_administration, secret_prompt,
-    transport, user_resources, world_sessions,
+    artifact_store, asset_store, composition, credentials, execution_targets, network, preferences,
+    registration, runtime_policy, runtime_tasks, scoped_composition, secret_administration,
+    secret_prompt, user_resources, world_sessions,
 };
+use rintawa_guest_sdk::{host, runtime_context, transport};
 const TARGET: &str = "rintawa.runtime.web-bundle@2";
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const HOST_SHELL_CONTRACT: &str = "rintawa.host.shell";
 const CONTRIBUTION_RETRY_MS: u64 = 1_000;
+// Both live and stopped views read the same optional, bounded presentation.
+fn package_icon(mut read: impl FnMut(&str, u32) -> Option<Vec<u8>>) -> Option<Value> {
+    use rintawa_package_manager::presentation::{icon_descriptor, thumbnail_media};
+    let bytes = read("package-presentation.json", 16 * 1024)?;
+    let (path, rendering) = icon_descriptor(&bytes)?;
+    let bytes = read(&path, 8 * 1024)?;
+    let media = thumbnail_media(&bytes)?;
+    Some(json!({"media":media,"bytes":wire::encode_bytes(&bytes),"rendering":rendering}))
+}
 struct Bound {
     owner: Owner,
     id: String,
@@ -110,6 +120,7 @@ struct Bundle {
     descriptor: Descriptor,
     entry: String,
     files: HashMap<String, Vec<u8>>,
+    icon: Option<Value>,
     task: Option<u64>,
     bound: Option<Bound>,
     cursor: usize,
@@ -235,6 +246,13 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
             .map_err(|_| TargetError::InvalidDescriptor)?;
         let bytes = source.read(&path).map_err(|_| TargetError::Unavailable)?;
         let descriptor = Descriptor::parse(&bytes).map_err(|_| TargetError::InvalidDescriptor)?;
+        // Optional bounded inert package presentation. A missing or invalid icon never
+        // prevents activation, and a bundle cannot name a foreign artifact.
+        let icon = package_icon(|name, limit| {
+            let path = source.resolve_component_entry(name).ok()?;
+            let bytes = source.read(&path).ok()?;
+            (bytes.len() <= limit as usize).then_some(bytes)
+        });
         let entry = source
             .resolve_relative(&path, &descriptor.entry)
             .map_err(|_| TargetError::InvalidDescriptor)?;
@@ -278,6 +296,7 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
                     descriptor,
                     entry: local_entry,
                     files,
+                    icon,
                     task: None,
                     bound: None,
                     cursor: 0,
@@ -475,6 +494,11 @@ host_errors!(transport::Error, {
     AccessNotActive => "access-not-active", InvalidName => "invalid-name",
     Duplicate => "duplicate", LimitExceeded => "limit-exceeded", Unavailable => "unavailable",
     UnknownSubscription => "unknown-subscription", InvalidHandle => "invalid-handle", NotSelected => "not-selected",
+});
+host_errors!(composition::Error, {
+    AccessNotActive => "access-not-active", PermissionDenied => "permission-denied",
+    InvalidDigest => "invalid-digest", NotFound => "not-found", UnsupportedContent => "unsupported-content",
+    Rejected => "rejected", Unavailable => "unavailable",
 });
 host_errors!(asset_store::Error, {
     AccessNotActive => "access-not-active", PermissionDenied => "permission-denied",
@@ -968,24 +992,32 @@ impl State {
             Call::LivePolicy{scope_id,instance_id,component_id}=>serde_json::from_str(&host_result(runtime_policy::live_component_policy(scope_id,instance_id,component_id))?).map_err(|_|Failure::reject("invalid-stored-data"))?,
             Call::ApplyLivePolicy(change)=>{host_result(runtime_policy::apply_live_change(change))?;Value::Null}
             Call::GrantHttpOrigin {scope_id,instance_id,component_id,origin}=>{host_result(runtime_policy::grant_http_origin(scope_id,instance_id,component_id,origin))?;Value::Null}
-            Call::ListUi=>json!(self.bundles.values().filter_map(|bundle| {
-                let bound=bundle.bound.as_ref()?;
+            Call::ListUi=>{
+                let mut active: Vec<_> = self.bundles.values().filter_map(|bundle| bundle.bound.as_ref().map(|bound|(bundle,bound))).collect();
+                active.sort_by(|(a,ab),(b,bb)| (&ab.owner.key.world_id,&a.descriptor.title,&ab.owner.key.instance_id,&ab.owner.key.component_id).cmp(&(&bb.owner.key.world_id,&b.descriptor.title,&bb.owner.key.instance_id,&bb.owner.key.component_id)));
+                let mut icon_budget=64*1024;
+                json!(active.into_iter().map(|(bundle,bound)| {
                 let mut provides: Vec<_> = bundle.descriptor.provides.iter().zip(&bound.selected)
                     .map(|(contract, selected)| json!({"id":contract.id,"version":contract.version,"selected":selected}))
                     .collect();
                 if bundle.descriptor.host_shell {
                     provides.push(json!({"id": HOST_SHELL_CONTRACT, "version":1, "selected":bound.shell}));
                 }
-                Some(json!({
+                let icon=bundle.icon.as_ref().filter(|_|bundle.descriptor.launchable&&!bundle.descriptor.host_shell).filter(|icon| {
+                    let size=icon["bytes"].as_str().map_or(usize::MAX, str::len);
+                    if size<=icon_budget {icon_budget-=size;true}else{false}
+                });
+                json!({
                     "id": bound.id,
+                    "icon": icon,
                     "title": bundle.descriptor.title,
                     "activation": Handle(bound.owner.activation),
                     "launchable": bundle.descriptor.launchable && !bundle.descriptor.host_shell,
                     "provides": provides,
                     "worldId": bound.owner.key.world_id,
                     "restoreKey": bound.owner.key,
-                }))
-            }).collect::<Vec<_>>()),
+                })
+            }).collect::<Vec<_>>())},
             Call::Mount(id)=> {
                 let bundle=self.bundles.values().find(|b|!b.descriptor.host_shell && b.bound.as_ref().is_some_and(|bound|bound.id==*id)).ok_or_else(||Failure::reject("unavailable"))?;
                 let bound=bundle.bound.as_ref().unwrap();let bound_owner=bound.owner.clone();
@@ -999,13 +1031,34 @@ impl State {
                 if let Some((owner,resources))=self.sessions.close_channel(channel) {self.retire(owner,resources);}
                 Value::Null
             }
-            Call::GetLayout=> {
-                match host_result(preferences::get(LAYOUT_KEY))? {
-                    Some(value)=>Layout::decode(value.as_bytes()).ok().and_then(|layout|serde_json::to_value(layout).ok()).unwrap_or(Value::Null),None=>Value::Null,
+            Call::PanelIcons{world_id,instance_ids}=>{
+                let scope=format!("world:{world_id}");
+                let activations=host_result(scoped_composition::list_activations(&scope))?;
+                let mut icons=serde_json::Map::new();let mut budget=64*1024;
+                // Only exact selected instance identities in this World can be read.
+                for id in instance_ids {
+                    let Some(row)=activations.iter().find(|row|&row.instance_id==id) else{continue;};
+                    if icons.contains_key(id){continue;}
+                    if let Some(icon)=package_icon(|path,limit|artifact_store::read_rtw_file(&row.digest,path,limit).ok()) {
+                        let size=icon["bytes"].as_str().map_or(usize::MAX,str::len);
+                        if size<=budget {budget-=size;icons.insert(id.clone(),icon);}
+                    }
+                }
+                Value::Object(icons)
+            }
+            Call::GetLayout(world)=> {
+                let key=layout_key(world).map_err(Failure::reject)?;
+                match host_result(preferences::get(&key))? {
+                    Some(value)=>{
+                        let layout=Layout::decode(value.as_bytes()).map_err(|_|Failure::reject("invalid-stored-data"))?;
+                        layout.validate_world(world).map_err(|_|Failure::reject("invalid-stored-data"))?;
+                        serde_json::to_value(layout).map_err(|_|Failure::reject("invalid-stored-data"))?
+                    },
+                    None=>Value::Null,
                 }
             }
-            Call::SetLayout(layout)=> {let value=layout.encode().map_err(Failure::reject)?;host_result(preferences::set(LAYOUT_KEY,&value))?;Value::Null}
-            Call::ResetLayout=> {host_result(preferences::delete(LAYOUT_KEY))?;Value::Null}
+            Call::SetLayout(world,layout)=> {layout.validate_world(world).map_err(Failure::reject)?;let key=layout_key(world).map_err(Failure::reject)?;let value=layout.encode().map_err(Failure::reject)?;host_result(preferences::set(&key,&value))?;Value::Null}
+            Call::ResetLayout(world)=> {let key=layout_key(world).map_err(Failure::reject)?;host_result(preferences::delete(&key))?;Value::Null}
             Call::CloseSession=> {
                 let connections=self.sessions.session_connections(&request.channel,connection,time).map_err(Failure::reject)?;
                 let released=self.sessions.logout(&request.channel,connection,time).map_err(Failure::reject)?;

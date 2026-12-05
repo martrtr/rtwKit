@@ -1,5 +1,10 @@
 //! Preserve the provider's known outcome when consuming a bounded text analysis.
-use crate::{Failure, Outcome, ProviderReply, Status, context::INFERENCE};
+use rintawa_execution_contracts::{Failure, Outcome, ProviderReply, Status};
+
+/// Input schema of the text inference operation.
+pub const INFERENCE_INPUT: &str = "rintawa.inference.request@3";
+/// Output schema of the text inference operation.
+pub const INFERENCE: &str = "rintawa.inference.result@1";
 use serde_json::Value;
 
 /// Explicit inference admission capability, selected by the caller's owner grant.
@@ -47,13 +52,18 @@ pub fn background_deferral(reply: &ProviderReply) -> Option<u64> {
 /// Host-supported upper bound on one inference HTTP request, including streaming.
 pub const MAX_REQUEST_TIMEOUT_MILLIS: u32 = 300_000;
 
+/// Terminal analysis failure with the provider's known effect outcome.
 #[derive(Debug)]
 pub struct AnalysisFailure {
+    /// Stable error identifier.
     pub code: String,
+    /// Known outcome of the admitted work.
     pub outcome: Outcome,
+    /// Provider-supplied effect receipt.
     pub receipt: Value,
 }
 impl AnalysisFailure {
+    /// An observation failure with no proof of the provider outcome.
     pub fn unknown(code: &str) -> Self {
         Self {
             code: code.into(),
@@ -61,6 +71,7 @@ impl AnalysisFailure {
             receipt: Value::Null,
         }
     }
+    /// Forward this failure as another execution operation result.
     pub fn into_reply(self, schema: &str) -> ProviderReply {
         ProviderReply {
             status: if self.outcome == Outcome::Unknown {
@@ -81,7 +92,13 @@ impl AnalysisFailure {
         }
     }
 }
-pub fn terminal_analysis(reply: ProviderReply, maximum: usize) -> Result<String, AnalysisFailure> {
+/// Validate a terminal inference reply, retaining its failure and receipt.
+/// A completion observed after cancellation does not become a successful text result.
+pub fn terminal_analysis(
+    reply: ProviderReply,
+    maximum: usize,
+    cancelled: bool,
+) -> Result<String, AnalysisFailure> {
     if reply.validate().is_err()
         || reply.output_schema != INFERENCE
         || reply.status == Status::Pending
@@ -96,6 +113,13 @@ pub fn terminal_analysis(reply: ProviderReply, maximum: usize) -> Result<String,
         return Err(AnalysisFailure {
             code: error.code,
             outcome: error.outcome,
+            receipt: reply.receipt,
+        });
+    }
+    if cancelled {
+        return Err(AnalysisFailure {
+            code: "cancelled".into(),
+            outcome: Outcome::Partial,
             receipt: reply.receipt,
         });
     }
@@ -127,7 +151,7 @@ mod tests {
                 receipt: json!({"submitted":true}),
             }
             .into_reply(INFERENCE);
-            let failure = terminal_analysis(reply, 2048).unwrap_err();
+            let failure = terminal_analysis(reply, 2048, false).unwrap_err();
             assert_eq!(failure.code, code);
             assert_eq!(failure.outcome, outcome);
             assert_eq!(failure.receipt, json!({"submitted":true}));
@@ -143,10 +167,24 @@ mod tests {
         );
     }
     #[test]
+    fn immediate_completion_after_cancel_retains_receipt_without_returning_text() {
+        let receipt = json!({"completed":true});
+        let reply = ProviderReply::completed(
+            INFERENCE,
+            json!({"text":"already complete"}),
+            receipt.clone(),
+        );
+        let failure = terminal_analysis(reply, 4096, true).unwrap_err();
+        assert_eq!(failure.code, "cancelled");
+        assert_eq!(failure.outcome, Outcome::Partial);
+        assert_eq!(failure.receipt, receipt);
+    }
+    #[test]
     fn oversized_completed_analysis_is_a_known_failure() {
         let failure = terminal_analysis(
             ProviderReply::completed(INFERENCE, json!({"text":"long"}), json!({"completed":true})),
             1,
+            false,
         )
         .unwrap_err();
         assert_eq!(failure.outcome, Outcome::Partial);

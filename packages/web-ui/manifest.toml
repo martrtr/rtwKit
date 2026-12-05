@@ -1,5 +1,5 @@
 id = "rintawa.rtwkit.web-ui"
-name = "Rintawa"
+name = "Web UI"
 version = "0.1.0"
 sdk = "^0.0"
 [[components]]
@@ -8,7 +8,7 @@ kind = "ui"
 target = "rintawa.runtime.web-bundle@2"
 entry = "web-bundle.toml"
 [components.permissions]
-runtime = ["background-task", "world-session-read", "world-session-write", "runtime-policy-write", "secret-manage", "asset-read", "asset-import"]
+runtime = ["background-task", "world-session-read", "composition-read", "world-session-write", "runtime-policy-write", "secret-manage", "asset-read", "asset-import"]
 
 [[components]]
 id = "home"

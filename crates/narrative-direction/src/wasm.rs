@@ -1,20 +1,15 @@
-#[path = "../../domain-operations/src/guest_queries.rs"]
-pub(crate) mod queries;
-#[path = "../../domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::{Input, inference::Inference};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{registration, runtime_tasks};
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
+use rintawa_execution_contracts::guest_admission as admission;
 use rintawa_execution_contracts::{self as x, context::*};
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{host, runtime_context, transport};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
-};
-#[path = "../../execution-contracts/src/guest_admission.rs"]
-mod admission;
 struct Component;
 struct Work {
     input: Input,
@@ -128,7 +123,7 @@ impl State {
                         2048,
                         Some(256),
                         None,
-                        rintawa_execution_contracts::inference::GenerationClass::Interactive,
+                        rintawa_inference_contracts::execution::GenerationClass::Interactive,
                     )?;
                     let token =
                         URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
@@ -247,4 +242,4 @@ impl exports::rintawa::engine::task_handler::Guest for Component {
         });
     }
 }
-export!(Component);
+rintawa_guest_sdk::domain::export!(Component with_types_in rintawa_guest_sdk::domain);

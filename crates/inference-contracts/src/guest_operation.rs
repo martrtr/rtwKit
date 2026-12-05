@@ -1,15 +1,21 @@
 //! Cooperative, owner-pinned inference over the generic execution-call contract.
-use crate::wasm::rintawa::engine::{host, runtime_context, transport};
+use rintawa_execution_contracts::{
+    ProviderRequest,
+    guest_call::{CallError, Exchange},
+};
+use rintawa_guest_sdk::{host, runtime_context};
 type Result<T> = std::result::Result<T, &'static str>;
-use rintawa_execution_contracts::inference::GenerationClass;
-use rintawa_execution_contracts::inference::{AnalysisFailure, terminal_analysis};
+use crate::execution::GenerationClass;
+use crate::execution::{AnalysisFailure, terminal_analysis};
 use serde_json::{Value, json};
+/// One cooperative inference operation, pinned to the original provider activation.
 pub struct Inference {
     owner: runtime_context::Principal,
+    finished: bool,
     class: GenerationClass,
     retry_at: u64,
     run_id: uuid::Uuid,
-    query: Option<u64>,
+    query: Option<Exchange>,
     token: Option<String>,
     step: u8,
     messages: Value,
@@ -22,14 +28,8 @@ pub struct Inference {
     observed: String,
     cursor: Option<String>,
 }
-impl Drop for Inference {
-    fn drop(&mut self) {
-        if let Some(q) = self.query.take() {
-            crate::wasm::queries::close(q);
-        }
-    }
-}
 impl Inference {
+    /// Select the provider and prepare a bounded request without starting it.
     pub fn with_limit(
         messages: Value,
         max_output_bytes: usize,
@@ -37,13 +37,63 @@ impl Inference {
         response_schema: Option<Value>,
         class: GenerationClass,
     ) -> Result<Self> {
-        if max_output_bytes == 0 || max_output_bytes > 16 * 1024 {
-            return Err("invalid-request");
-        }
-        let ps = runtime_context::selected_providers("rintawa.inference.text", 2)
-            .map_err(|_| "inference-unavailable")?;
-        if ps.len() != 1 {
+        let mut providers = runtime_context::selected_providers(
+            crate::INFERENCE_CONTRACT_ID,
+            crate::INFERENCE_CONTRACT_VERSION,
+        )
+        .map_err(|_| "inference-unavailable")?;
+        if providers.len() != 1 {
             return Err("inference-unavailable");
+        }
+        Self::prepare(
+            providers.remove(0),
+            messages,
+            max_output_bytes,
+            max_output_tokens,
+            response_schema,
+            class,
+        )
+    }
+
+    /// Use an explicit live implementation instead of the selected role. Its own
+    /// operation ACL is still authoritative; lookup alone grants no access.
+    pub fn with_provider(
+        owner: runtime_context::Principal,
+        messages: Value,
+        max_output_bytes: usize,
+        max_output_tokens: Option<u32>,
+        response_schema: Option<Value>,
+        class: GenerationClass,
+    ) -> Result<Self> {
+        let live = runtime_context::resolve_provider(
+            crate::INFERENCE_CONTRACT_ID,
+            crate::INFERENCE_CONTRACT_VERSION,
+            &owner.instance_id,
+            &owner.component_id,
+        )
+        .map_err(|_| "inference-unavailable")?
+        .filter(|p| p.activation == owner.activation)
+        .ok_or("inference-unavailable")?;
+        Self::prepare(
+            live,
+            messages,
+            max_output_bytes,
+            max_output_tokens,
+            response_schema,
+            class,
+        )
+    }
+
+    fn prepare(
+        owner: runtime_context::Principal,
+        messages: Value,
+        max_output_bytes: usize,
+        max_output_tokens: Option<u32>,
+        response_schema: Option<Value>,
+        class: GenerationClass,
+    ) -> Result<Self> {
+        if max_output_bytes == 0 || max_output_bytes > rintawa_execution_contracts::MAX_MESSAGE {
+            return Err("invalid-request");
         }
         let now = host::monotonic_millis().map_err(|_| "unavailable")?;
         let random: [u8; 16] = host::random_bytes(16)
@@ -51,7 +101,8 @@ impl Inference {
             .try_into()
             .map_err(|_| "unavailable")?;
         Ok(Self {
-            owner: ps.into_iter().next().unwrap(),
+            owner,
+            finished: false,
             class,
             retry_at: 0,
             run_id: uuid::Uuid::from_bytes(random),
@@ -63,86 +114,77 @@ impl Inference {
             max_output_bytes,
             max_output_tokens,
             result: None,
-            deadline: now.saturating_add(
-                u64::from(rintawa_execution_contracts::inference::MAX_REQUEST_TIMEOUT_MILLIS)
-                    + 10_000,
-            ),
-            cleanup_deadline: now.saturating_add(
-                u64::from(rintawa_execution_contracts::inference::MAX_REQUEST_TIMEOUT_MILLIS)
-                    + 20_000,
-            ),
+            deadline: now
+                .saturating_add(u64::from(crate::execution::MAX_REQUEST_TIMEOUT_MILLIS) + 10_000),
+            cleanup_deadline: now
+                .saturating_add(u64::from(crate::execution::MAX_REQUEST_TIMEOUT_MILLIS) + 20_000),
             observed: String::new(),
             cursor: None,
         })
     }
-    fn query(&mut self, call: Value) -> Result<Option<Value>> {
-        if self.query.is_none() {
-            if !crate::wasm::queries::flush() {
+    fn query(&mut self, call: ProviderRequest) -> Result<Option<Value>> {
+        let exchange = match self.query.as_mut() {
+            Some(exchange) => exchange,
+            None => {
+                self.query = Exchange::begin(&self.owner, &call).map_err(|error| match error {
+                    CallError::InvalidRequest => "invalid-request",
+                    _ => "inference-unavailable",
+                })?;
                 return Ok(None);
             }
-            match transport::begin_query_peer(
-                rintawa_execution_contracts::CALL,
-                &serde_json::to_vec(&call).map_err(|_| "invalid-request")?,
-                &self.owner,
-            ) {
-                Ok(handle) => self.query = Some(handle),
-                Err(transport::Error::Unavailable | transport::Error::LimitExceeded) => {
-                    return Ok(None);
-                }
-                Err(_) => return Err("inference-unavailable"),
-            }
+        };
+        let result = exchange.poll();
+        if matches!(&result, Ok(None)) {
             return Ok(None);
         }
-        let q = self.query.unwrap();
-        let rows = match transport::poll_query(q) {
-            Ok(None) => return Ok(None),
-            Ok(Some(r)) => r,
-            Err(_) => {
-                crate::wasm::queries::close(q);
-                self.query = None;
+        self.query = None;
+        let value = match result {
+            Ok(Some(value)) => value,
+            Ok(None) => unreachable!(),
+            Err(CallError::Rejected(code)) if code == "invalid-operation" && self.step >= 4 => {
+                return Ok(Some(Value::Null));
+            }
+            Err(CallError::Rejected(code))
+                if matches!(
+                    code.as_str(),
+                    "unavailable" | "limit-exceeded" | "queue-full"
+                ) =>
+            {
                 return Err("inference-unavailable");
             }
+            Err(CallError::Rejected(_)) => return Err("inference-operation-rejected"),
+            Err(CallError::Unavailable) => return Err("inference-unavailable"),
+            Err(_) => return Err("invalid-inference-response"),
         };
-        crate::wasm::queries::close(q);
-        self.query = None;
-        if rows.is_empty() {
-            return Err("inference-unavailable");
-        }
-        if rows.len() != 1 || rows[0].len() > 64 * 1024 {
-            return Err("invalid-inference-response");
-        }
-        let v: Value = rintawa_execution_contracts::decode(&rows[0])
-            .map_err(|_| "invalid-inference-response")?;
-        if v["ok"] != true {
-            if v["error"]["code"] == "invalid-operation" && self.step >= 4 {
-                return Ok(Value::Null.into());
-            }
-            return Err(
-                if matches!(
-                    v["error"]["code"].as_str(),
-                    Some("unavailable" | "limit-exceeded" | "queue-full")
-                ) {
-                    "inference-unavailable"
-                } else {
-                    "inference-operation-rejected"
-                },
-            );
-        }
-        let value = v["value"].clone();
         if self.step < 2 || self.step == 3 {
             let reply: rintawa_execution_contracts::ProviderReply =
                 serde_json::from_value(value.clone()).map_err(|_| "invalid-inference-response")?;
             reply.validate().map_err(|_| "invalid-inference-response")?;
-            if reply.output_schema != rintawa_execution_contracts::context::INFERENCE {
+            if reply.output_schema != crate::execution::INFERENCE {
                 return Err("invalid-inference-response");
             }
         }
         Ok(Some(value))
     }
+    /// Advance from a task callback until terminal. Continue polling after cancellation
+    /// to reconcile and release the provider operation. A terminal result is
+    /// emitted once; further polling is inert and never starts another request.
     pub fn poll(
         &mut self,
         cancelled: bool,
     ) -> Option<std::result::Result<String, AnalysisFailure>> {
+        if self.finished {
+            return None;
+        }
+        let result = self.advance(cancelled);
+        if result.is_some() {
+            self.finished = true;
+            self.query = None;
+        }
+        result
+    }
+
+    fn advance(&mut self, cancelled: bool) -> Option<std::result::Result<String, AnalysisFailure>> {
         let Ok(now) = host::monotonic_millis() else {
             return None;
         };
@@ -180,15 +222,24 @@ impl Inference {
             self.step = 2;
         }
         let call = match self.step {
-            0 => {
-                json!({"method":"invoke","runId":self.run_id,"callId":"inference","operation":self.class.operation(),
-                    "inputSchema":rintawa_execution_contracts::context::INFERENCE_INPUT,
-                    "input":{"messages":self.messages,"modelChoice":null,"maxOutputTokens":self.max_output_tokens,"responseSchema":self.response_schema}})
-            }
-            1 => json!({"method":"status","operation":self.token,"after":null}),
-            2 => json!({"method":"cancel","operation":self.token,"after":self.cursor}),
-            3 => json!({"method":"status","operation":self.token,"after":null}),
-            _ => json!({"method":"release","operation":self.token}),
+            0 => ProviderRequest::Invoke {
+                run_id: self.run_id,
+                call_id: "inference".into(),
+                operation: self.class.operation().into(),
+                input_schema: crate::execution::INFERENCE_INPUT.into(),
+                input: json!({"messages":self.messages,"modelChoice":null,"maxOutputTokens":self.max_output_tokens,"responseSchema":self.response_schema}),
+            },
+            1 | 3 => ProviderRequest::Status {
+                operation: self.token.clone().expect("pending operation"),
+                after: None,
+            },
+            2 => ProviderRequest::Cancel {
+                operation: self.token.clone().expect("pending operation"),
+                after: self.cursor.clone(),
+            },
+            _ => ProviderRequest::Release {
+                operation: self.token.clone().expect("pending operation"),
+            },
         };
         let value = match self.query(call) {
             Ok(None) => return None,
@@ -224,15 +275,14 @@ impl Inference {
                         };
                     if !cancel
                         && self.class == GenerationClass::Background
-                        && let Some(delay) =
-                            rintawa_execution_contracts::inference::background_deferral(&reply)
+                        && let Some(delay) = crate::execution::background_deferral(&reply)
                     {
                         self.retry_at = now.saturating_add(delay);
                         return None;
                     }
-                    return Some(terminal_analysis(reply, self.max_output_bytes));
+                    return Some(terminal_analysis(reply, self.max_output_bytes, cancel));
                 }
-                let Some(t) = value["operation"].as_str().filter(|t| t.len() == 43) else {
+                let Some(t) = value["operation"].as_str() else {
                     return Some(Err(AnalysisFailure::unknown("inference-outcome-unknown")));
                 };
                 self.token = Some(t.into());
@@ -258,27 +308,13 @@ impl Inference {
                     self.observed = text.into();
                     self.cursor = Some(next.into());
                 }
-                Some("completed") if cancel => {
-                    self.result = Some(Err(AnalysisFailure {
-                        code: "cancelled".into(),
-                        outcome: rintawa_execution_contracts::Outcome::Partial,
-                        receipt: value["receipt"].clone(),
-                    }));
-                    self.step = 4;
-                }
-                Some("completed") => {
+                Some("completed" | "failed" | "cancelled" | "partial" | "unknown") => {
                     self.result = Some(
                         serde_json::from_value(value)
                             .map_err(|_| AnalysisFailure::unknown("invalid-inference-response"))
-                            .and_then(|reply| terminal_analysis(reply, self.max_output_bytes)),
-                    );
-                    self.step = 4;
-                }
-                Some("failed" | "cancelled" | "partial" | "unknown") => {
-                    self.result = Some(
-                        serde_json::from_value(value)
-                            .map_err(|_| AnalysisFailure::unknown("invalid-inference-response"))
-                            .and_then(|reply| terminal_analysis(reply, self.max_output_bytes)),
+                            .and_then(|reply| {
+                                terminal_analysis(reply, self.max_output_bytes, cancel)
+                            }),
                     );
                     self.step = 4;
                 }
@@ -304,17 +340,7 @@ impl Inference {
                 if reply.status == rintawa_execution_contracts::Status::Pending {
                     return None;
                 }
-                self.result = Some(
-                    if reply.status == rintawa_execution_contracts::Status::Completed {
-                        Err(AnalysisFailure {
-                            code: "cancelled".into(),
-                            outcome: rintawa_execution_contracts::Outcome::Partial,
-                            receipt: reply.receipt,
-                        })
-                    } else {
-                        terminal_analysis(reply, self.max_output_bytes)
-                    },
-                );
+                self.result = Some(terminal_analysis(reply, self.max_output_bytes, true));
                 self.step = 4;
             }
             _ => {

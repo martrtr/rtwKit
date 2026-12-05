@@ -1,6 +1,8 @@
 // Browser-only product journey; CLI is used only to provision the clean install.
 // No owner RPCs, paid providers, or imported user content.
 import assert from 'node:assert/strict';
+import { verifyWorldWorkspaces } from './world-workspace-browser.mjs';
+import { verifyPanelShelf } from './workspace-panel-shelf-browser.mjs';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
@@ -330,7 +332,7 @@ async function observe(c,row,{cancel=false,screens=false,inspectScroll=false}={}
 async function stopChild(child,signal){if(child&&child.exitCode===null&&child.signalCode===null){child.kill(signal);await Promise.race([new Promise(r=>child.once('exit',r)),pause(5000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}}
 try{
   install('web-runtime',{runtime:['background-task','loopback-listen']});
-  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
+  install('web-ui',{shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
   install('settings-ui',{settings:['background-task'],appearance:['background-task']});
   install('ai-provider',{backend:['background-task'],settings:['background-task','secret-prompt','credential-manage']});
   cli('package-install',join(artifacts,'TextRoleplay.rtw'));
@@ -539,7 +541,7 @@ try{
     // Fresh setup creates only Narrator and player. Pause any already-enrolled
     // narrator pair and disable enrollment before the two other Characters join.
     mark('paired memory controls');
-    await cdp.click('Workspace controls');await cdp.click('Split Psychology');
+    await cdp.splitPanel('Psychology');
     const memory=await panel('.memory'),toggle='input[aria-label="Automatic psychology defaults"]';
     await eventually(()=>cdp.evaluate('!!document.querySelector(".memory-setup summary")',memory),'scene psychology settings');
     await cdp.evaluate('document.querySelector(".memory-setup").open=true',memory,true);
@@ -567,7 +569,7 @@ try{
       // Matched public-narration comparison must not include an unrelated
       // background observation. Discovery has its own actual lifecycle and
       // usage fixtures; disable it through the real World UI for this run.
-      await cdp.click('Workspace controls');await cdp.click('Split World discovery');
+      await cdp.splitPanel('World discovery');
       const discovery=await panel('.discovery');
       const selector='input[aria-label="Automatic discovery"]';
       await eventually(()=>cdp.evaluate('!!document.querySelector('+JSON.stringify(selector+':not(:disabled)')+')',discovery),'discovery policy loaded',90000);
@@ -579,7 +581,7 @@ try{
       log('automatic discovery disabled in the isolated matched public comparison');
     }
     mark('paired characters');
-    await cdp.click('Workspace controls');await cdp.click('Split Characters');
+    await cdp.splitPanel('Characters');
     const characters=await panel('.characters');
     for(const name of pairActors){
       await cdp.click('Add Character',characters);
@@ -594,17 +596,15 @@ try{
       const count=await cdp.evaluate('document.querySelectorAll(".character-card").length',characters);
       assert.ok(count>=2,'at least two cards');
       const select=async name=>cdp.evaluate(`(()=>{const row=[...document.querySelectorAll('.character-card')].find(c=>c.querySelector('strong').textContent===${JSON.stringify(name)});if(!row)throw Error('Card absent');row.querySelector('.character-card-toggle').click();})()`,characters,true);
-      // The last saved character is expanded, so switch to the first.
+      // Expand the existing card directly.
       await select(pairActors[0]);
       await eventually(()=>cdp.evaluate(`document.querySelector('.character-card.selected strong')?.textContent===${JSON.stringify(pairActors[0])}`,characters),'expanded original character card');
       assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count);
       assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card .character-card-toggle[aria-expanded=true]").length',characters),1);
-      assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card .character-card-actions:not([hidden])").length',characters),1);
+      assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card.selected .profile-editor").length',characters),1);
       assert.equal(await cdp.evaluate('!!document.querySelector(".character-detail")',characters),false);
       await shot('character-inline-expanded');
-      await cdp.click('Edit',characters);
       await eventually(()=>cdp.evaluate(`document.querySelector('.profile-editor input')?.value===${JSON.stringify(pairActors[0])}`,characters),'expanded card opens correct editor');
-      await cdp.click('Cancel',characters);
       await select(pairActors[0]);
       await eventually(()=>cdp.evaluate('!document.querySelector(".character-card.selected")',characters),'same card collapses');
       assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count);
@@ -614,7 +614,7 @@ try{
     }
     await shot('paired-characters');
     mark('paired scene membership');
-    await cdp.click('Workspace controls');await cdp.click('Split Scenes');
+    await cdp.splitPanel('Scenes');
     const scenes=await panel('.scenes');
     await cdp.click(title,scenes);
     await eventually(()=>cdp.evaluate(`!!document.querySelector('input[aria-label="Search context items"]:not(:disabled)')`,scenes),'scene membership editor',90000);
@@ -746,6 +746,135 @@ try{
   else await waitText(card.data.first_mes,chat);
   await ready(chat);await shot('02-opening');
   log('create world, import card and start with no manual character, scene or execution configuration');
+  if(process.env.RTWKIT_RECOVERY_CHARACTER_EDITOR==='1'){
+    assert.ok(!externalCard);
+    await cdp.openPanel('Characters');
+    const characters=await panel('.characters');
+    await eventually(()=>cdp.evaluate('document.querySelectorAll(".character-card").length>=2',characters),'initial characters');
+    const count=await cdp.evaluate('document.querySelectorAll(".character-card").length',characters);
+    const select=async name=>cdp.evaluate(`[...document.querySelectorAll('.character-card')].find(c=>c.querySelector('strong').textContent===${JSON.stringify(name)}).querySelector('.character-card-toggle').click()`,characters,true);
+    await cdp.click('Add Character',characters);
+    await cdp.setInput('.profile-editor input','Fixture Tall NPC',characters);
+    const portrait=join(root,'tall.png');
+    const png=spawnSync('python3',['-c','import struct,zlib,sys; chunk=lambda t,d:struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d)); sys.stdout.buffer.write(bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",24,80,8,2,0,0,0))+chunk(b"IDAT",zlib.compress((bytes([0])+bytes([100,150,200])*24)*80))+chunk(b"IEND",b""))']);
+    assert.equal(png.status,0);await writeFile(portrait,png.stdout);
+    const input=await cdp.call('Runtime.evaluate',{expression:'document.querySelector("input[type=file]")',contextId:characters.id},characters.sessionId);
+    const {node}=await cdp.call('DOM.describeNode',{objectId:input.result.objectId},characters.sessionId);
+    await cdp.call('DOM.setFileInputFiles',{backendNodeId:node.backendNodeId,files:[portrait]},characters.sessionId);
+    await eventually(()=>cdp.evaluate('document.querySelector(".portrait-preview")?.naturalHeight===80',characters),'portrait loaded',90000);
+    await cdp.click('Save Character',characters);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".character-card strong")].some(e=>e.textContent==="Fixture Tall NPC")&&!document.querySelector(".profile-editor")',characters),'NPC saved',90000);
+    await select('Fixture Tall NPC');
+    await eventually(()=>cdp.evaluate('document.querySelector(".character-card.selected .profile-editor input")?.value==="Fixture Tall NPC"',characters),'inline editor');
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count+1);
+    assert.equal(await cdp.evaluate('[...document.querySelectorAll("button")].some(e=>e.textContent==="Edit")',characters),false);
+    await eventually(()=>cdp.evaluate('(()=>{const i=document.querySelector(".selected .character-avatar img"),a=i?.parentElement;if(!i||i.naturalHeight!==80)return false;const r=i.getBoundingClientRect(),b=a.getBoundingClientRect();return r.bottom<=b.bottom+1&&r.right<=b.right+1&&getComputedStyle(i).objectFit==="cover"})()',characters),'portrait fits avatar');
+    await shot('inline-character-editor');
+    await cdp.click('Delete Character',characters);await cdp.click('Delete',characters);
+    await eventually(()=>cdp.evaluate('![...document.querySelectorAll(".character-card strong")].some(e=>e.textContent==="Fixture Tall NPC")',characters),'NPC deleted',90000);
+    await select('Ada');
+    await eventually(()=>cdp.evaluate('document.querySelector(".character-card.selected .profile-editor input")?.value==="Ada"',characters),'narrator editor');
+    await cdp.click('Delete Character',characters);await cdp.click('Delete',characters);
+    await waitText('The current Narrator and player cannot be deleted.',characters);
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count);
+    await cdp.click('Cancel',characters);await cdp.openPanel('Chat');chat=await panel('.chat');await ready(chat);
+    log('inline character editor, portrait fit, NPC deletion and narrator protection');
+  }
+  if(process.env.RTWKIT_RECOVERY_OFFLINE_ICONS==='1'){
+    assert.ok(!externalCard,'offline icons use a synthetic World');
+    const logo=()=>cdp.evaluate(`(()=>{const i=document.querySelector('.workspace-tab[title="Chat"] img');return !!i&&i.complete&&i.naturalWidth>0;})()`);
+    await eventually(logo,'active package logo');
+    const point=await cdp.panelTabPoint('Chat');
+    await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'right',clickCount:1});
+    await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'right',clickCount:1});
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".dv-context-menu")'),'tab context menu');
+    const themed=await cdp.evaluate(`(()=>{const menu=document.querySelector('.dv-context-menu'),root=document.documentElement;
+      const old=root.style.getPropertyValue('--rtw-raised');
+      const initial=getComputedStyle(menu).backgroundColor;
+      root.style.setProperty('--rtw-raised','rgb(18, 52, 86)');
+      const changed=getComputedStyle(menu).backgroundColor;
+      if(old)root.style.setProperty('--rtw-raised',old);else root.style.removeProperty('--rtw-raised');
+      return {initial,changed};
+    })()`);
+    assert.notEqual(themed.initial,'rgba(0, 0, 0, 0)');assert.equal(themed.changed,'rgb(18, 52, 86)');
+    await shot('themed-tab-menu');
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    await eventually(()=>cdp.evaluate('document.querySelector(".dock-area")?.dataset.layoutStatus==="saved"'),'layout saved');
+    await cdp.click('Stop World');await cdp.waitText('Start World');
+    await eventually(async()=> (await cdp.panelContexts('.chat')).length===0,'stopped World has no active Chat frame');
+    await eventually(logo,'logo on stopped World');
+    await shot('stopped-world-logo');
+    await cdp.call('Page.navigate',{url:'about:blank'});await stopChild(host,'SIGINT');
+    assert.ok(host.exitCode!==null||host.signalCode!==null);
+    const offset=hostLog.length;
+    host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
+    for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
+    const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog.slice(offset))?.[0];},'second Host ready',60000);
+    cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();await cdp.waitText('Start World');
+    await eventually(logo,'logo after cold Host restart without activating World',30000);
+    assert.equal((await cdp.panelContexts('.chat')).length,0);
+    await shot('restarted-stopped-world-logo');
+    await cdp.click('Start World');await cdp.waitText('Stop World');
+    chat=await panel('.chat');await ready(chat);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.textContent==="Continue"&&!b.disabled)',chat),'restored execution ready',30000);
+    log('Tab popup follows shared palette and stopped World package logo survives a cold Host restart without activation');
+  }
+  if(process.env.RTWKIT_RECOVERY_PANEL_SHELF==='1'){
+    assert.ok(!externalCard,'shelf regression uses synthetic cards only');
+    await verifyPanelShelf({cdp,shot,log});
+    chat=await panel('.chat');await ready(chat);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.textContent==="Continue"&&!b.disabled)',chat),'reopened Chat execution ready',30000);
+  }
+  if(process.env.RTWKIT_RECOVERY_WORKSPACES==='1'){
+    assert.ok(!externalCard,'workspace regression uses synthetic cards only');
+    await verifyWorldWorkspaces({cdp,shot,log,
+      createSecond:async()=>{
+        await cdp.click('New World');await cdp.setInput('#world-name','Workspace B');
+        await eventually(()=>cdp.evaluate('!!document.querySelector(".template-approval input")'),'B permission review');
+        await cdp.evaluate('document.querySelector(".template-approval input").click()');
+        await cdp.click('Create world');
+        const setup=await panel('.narrator-app');
+        await waitText('Tavern Character Card',setup);
+        await eventually(()=>cdp.evaluate('!!document.querySelector("input[type=file]:not(:disabled)")',setup),'B import field ready');
+        const input=await cdp.call('Runtime.evaluate',{expression:'document.querySelector("input[type=file]")',contextId:setup.id},setup.sessionId);
+        const {node}=await cdp.call('DOM.describeNode',{objectId:input.result.objectId},setup.sessionId);
+        await cdp.call('DOM.setFileInputFiles',{backendNodeId:node.backendNodeId,files:[file]},setup.sessionId);
+        await cdp.call('Runtime.releaseObject',{objectId:input.result.objectId},setup.sessionId);
+        await finishImportedSetup(cdp,setup);
+        await ready(await panel('.chat'));
+      },
+      restart:async()=>{
+        await cdp.call('Page.navigate',{url:'about:blank'});await stopChild(host,'SIGINT');
+        assert.ok(host.exitCode!==null||host.signalCode!==null,'first Host exited');
+        const offset=hostLog.length;
+        host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
+        for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
+        const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog.slice(offset))?.[0];},'second Host ready',60000);
+        cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();
+      }});
+    chat=await panel('.chat');await ready(chat);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.textContent==="Continue"&&!b.disabled)',chat),'restored Chat execution ready',30000);
+  }
+  if(process.env.RTWKIT_RECOVERY_ATLAS_NAV==='1'){
+    assert.ok(!externalCard,'Atlas navigation uses an isolated synthetic fixture');
+    assert.equal((await cdp.panelContexts('.world-atlas')).length,0,'Atlas is not yet open');
+    await eventually(()=>cdp.evaluate(`!!document.querySelector('.world-apps button[title="Open World Atlas"]')`),'closed Atlas is visible in World app navigation');
+    await cdp.openPanel('World Atlas');
+    const atlas=await panel('.world-atlas');
+    await cdp.click('New location',atlas);
+    await cdp.setInput('.editor input','Fixture North Hall',atlas);
+    await cdp.setInput('.editor textarea','A quiet fictional hall.',atlas);
+    await cdp.click('Save',atlas);
+    await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.world-atlas nav .row strong')].some(e=>e.textContent==="Fixture North Hall")`,atlas),'saved native Atlas location');
+    await cdp.click('Lorebook',atlas);
+    await eventually(()=>cdp.evaluate('!![...document.querySelectorAll("h1")].find(e=>e.textContent==="World Atlas · Lorebook"&&e.getClientRects().length)',atlas),'Atlas lorebook visible');
+    await cdp.openPanel('Chat');await cdp.openPanel('World Atlas');
+    assert.equal((await cdp.panelContexts('.world-atlas')).length,1,'reopening Atlas focuses existing panel');
+    await shot('atlas-navigation');
+    await cdp.openPanel('Chat');chat=await panel('.chat');await ready(chat);
+    log('World Atlas is directly discoverable, creates native locations, opens Lorebook, and reuses its panel');
+  }
   if(cardFormat.startsWith('png')){
     await eventually(()=>cdp.evaluate('(()=>{const img=document.querySelector(".world-button.selected img.world-cover");return !!img&&img.complete&&img.naturalWidth>0;})()'),'imported card artwork as world cover',120000);
     await eventually(()=>cdp.evaluate('(()=>{const img=document.querySelector("article.message img.message-portrait");return !!img&&img.complete&&img.naturalWidth>0;})()',chat),'imported card artwork as narrator portrait',120000);
@@ -758,7 +887,7 @@ try{
   let memoryPanel;
   if(memoryProbe){
     mark('enable recollection extraction');
-    await cdp.click('Workspace controls');await cdp.click('Split Psychology');
+    await cdp.splitPanel('Psychology');
     memoryPanel=await panel('.memory');
     for(const selector of ['select[aria-label="Conversation"]','select[aria-label="Character"]']){
       await eventually(()=>cdp.evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});const option=[...s?.options??[]].find(o=>o.textContent==="Ada");if(!option||s.disabled)return false;if(s.value!==option.value){s.value=option.value;s.dispatchEvent(new Event('change',{bubbles:true}));}return true;})()`,memoryPanel,true),'select imported Ada memory pair',90000);
@@ -863,7 +992,7 @@ try{
       log('foreground reply commits while background discovery analysis overlaps it');
     }
     mark('automatic discovery and native membership');
-    await cdp.click('Workspace controls');await cdp.click('Split World discovery');
+    await cdp.splitPanel('World discovery');
     const discovery=await panel('.discovery');
     await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.discovery-card h2')].map(n=>n.textContent).sort().join('|')===${JSON.stringify(discoveryExtra?'Mira|Star Relic|West Hall':'Mira|West Hall')}`,discovery),'provisional records appear',90000);
     if(discoveryReal)assert.ok(requests.some(r=>r.kind==='discovery'&&r.realInference&&r.done&&!r.error),'actual local structured discovery completed');
@@ -885,10 +1014,10 @@ assert c.execute("select count(*) from items i join properties p on i.id=p.item 
       await eventually(()=>cdp.evaluate('document.querySelector(".discovery-card blockquote")?.innerText.includes("Mira enters")',discovery),'exact original evidence rendered in UI',30000);
       log('discovery evidence opens original attributed Chat message, not raw IDs');
     }
-    await cdp.click('Workspace controls');await cdp.click('Split Characters');
+    await cdp.splitPanel('Characters');
     const characters=await panel('.characters');await waitText('Mira',characters);
     assert.equal(await cdp.evaluate('[...document.querySelectorAll(".character-card strong")].filter(n=>n.textContent==="Mira").length',characters),1);
-    await cdp.click('Workspace controls');await cdp.click('Split Scenes');
+    await cdp.splitPanel('Scenes');
     const scenes=await panel('.scenes');
     const sceneName=await cdp.evaluate('document.querySelector(".chat-heading h2").textContent',chat);
     await cdp.click(sceneName,scenes);

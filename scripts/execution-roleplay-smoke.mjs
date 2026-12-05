@@ -178,7 +178,7 @@ try{
   await mutate(narrator,np,'begin-finalize',{});
   const roles=await nc('get-roles');assert.deepEqual((await ac('get',{itemId:roles.narratorId})).profile.portrait,portrait);
   await cdp.evaluate(`document.querySelector('[aria-label="Open world Imported artwork"]').click()`);
-  await cdp.click('Workspace controls');await cdp.click('Split Characters');
+  await cdp.splitPanel('Characters');
   await eventually(async()=>{for(const frame of await cdp.panelContexts('.characters'))if(await cdp.evaluate(`Array.from(document.querySelectorAll('.character-portrait')).some(img=>img.complete&&img.naturalWidth>0)`,frame))return true;return false;},'Character portrait paints',30000);
   checks.push('Real PNG imports all 89 openings, finalizes with portrait; asset upload roundtrip and World/Character images paint');
  } else {

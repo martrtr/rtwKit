@@ -8,12 +8,11 @@ use crate::execution as e;
 use crate::model::Message;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa_domain_operations::{Caller, Operations};
+pub(super) use rintawa_execution_contracts::guest_admission as admission;
 use rintawa_execution_contracts::{self as x, context::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-pub(super) mod admission;
 struct Write {
     ticket: u64,
     command: e::Command,

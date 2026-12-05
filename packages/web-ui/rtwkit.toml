@@ -1,7 +1,7 @@
 schema = 2
 [package]
 id = "rintawa.rtwkit.web-ui"
-name = "Rintawa"
+name = "Web UI"
 version = "0.1.0"
 description = "Browser workspace shell"
 license = "GPL-3.0-only"

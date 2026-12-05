@@ -1,24 +1,22 @@
 //! Scoped Chat owner: history, immutable attribution, and guarded publication.
-#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
-mod queries;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::{
     attribution, history,
     model::{self, Conversation, Create, Message},
     source,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{registration, runtime_tasks};
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations, Outcome};
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
-};
 #[path = "execution_runtime.rs"]
 mod execution_service;
 const POINT: &str = "rintawa/chat/v1";
@@ -1336,4 +1334,4 @@ impl exports::rintawa::engine::world_system::Guest for Chat {
         result.map(|v| v.to_string()).map_err(Error::Rejected)
     }
 }
-export!(Chat);
+rintawa_guest_sdk::domain::export!(Chat with_types_in rintawa_guest_sdk::domain);

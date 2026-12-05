@@ -8,19 +8,15 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
 
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, registration, runtime_context, runtime_tasks, transport, world_data, world_registration,
-    world_system_snapshot,
+use rintawa::engine::{registration, runtime_tasks};
+use rintawa_domain_operations::guest_reply as replies;
+use rintawa_execution_contracts::guest_admission as admission;
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
 };
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
-#[path = "../../../crates/inference-contracts/src/guest_operation.rs"]
-mod inference;
-#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
-mod queries;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
+use rintawa_inference_contracts::guest_operation as inference;
 type Result<T> = std::result::Result<T, &'static str>;
 const CONTRACT: &str = "rintawa.discovery";
 const POINT: &str = "rintawa/discovery/v1";
@@ -726,7 +722,7 @@ impl Job {
                         8192,
                         Some(512),
                         Some(response_schema(self.rows.len(), &self.definitions())),
-                        rintawa_execution_contracts::inference::GenerationClass::Background,
+                        rintawa_inference_contracts::execution::GenerationClass::Background,
                     )?);
                     return Ok(false);
                 }
@@ -1598,4 +1594,4 @@ impl exports::rintawa::engine::task_handler::Guest for Component {
         });
     }
 }
-export!(Component);
+rintawa_guest_sdk::domain::export!(Component with_types_in rintawa_guest_sdk::domain);

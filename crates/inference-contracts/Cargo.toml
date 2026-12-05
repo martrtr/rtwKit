@@ -8,6 +8,11 @@ publish = false
 description = "Neutral versioned text inference contract for ordinary Rintawa extensions"
 
 [dependencies]
+rintawa-execution-contracts = { path = "../execution-contracts" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rintawa-guest-sdk = { path = "../guest-sdk" }
+uuid = { version = "1.26", features = ["serde"] }

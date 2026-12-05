@@ -1,8 +1,9 @@
 //! Owner adapter over the SAME HTTP operation pool, keys and native permits.
 use super::*;
-use rintawa_execution_contracts::{self as x, context::INFERENCE};
+use rintawa_execution_contracts as x;
+use rintawa_inference_contracts::execution::{INFERENCE, INFERENCE_INPUT};
 fn descriptor() -> Value {
-    let operations = [GenerationClass::Interactive,GenerationClass::Background].into_iter().map(|class|json!({"operation":class.operation(),"inputSchema":x::context::INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}})).collect::<Vec<_>>();
+    let operations = [GenerationClass::Interactive,GenerationClass::Background].into_iter().map(|class|json!({"operation":class.operation(),"inputSchema":INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}})).collect::<Vec<_>>();
     json!({"contract":"rintawa.execution-call@1","operations":operations})
 }
 fn reply(
@@ -116,7 +117,7 @@ impl State {
                         "generate-background" => GenerationClass::Background,
                         _ => return Err("unsupported-operation"),
                     };
-                    if input_schema != x::context::INFERENCE_INPUT {
+                    if input_schema != INFERENCE_INPUT {
                         return Err("unsupported-operation");
                     }
                     let input: crate::generation::GenerationInput = x::decode(&x::encode(&input)?)?;

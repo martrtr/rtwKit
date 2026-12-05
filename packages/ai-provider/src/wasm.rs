@@ -1,25 +1,24 @@
 //! World-scoped bounded HTTP/SSE adapter. No World writes during generation.
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::model::{self, Catalog, Config, Connection, Template};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{http_request, preferences, registration, runtime_tasks, secrets};
 use rintawa_ai_provider::{
     OpenAiStreamDecoder,
     model_catalog::{
         MAX_MODEL_CATALOG_BYTES, ModelProbe, ModelProbeError, ModelProbeEvent, ModelProbeStep,
     },
 };
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
 use rintawa_inference_contracts::{InferenceChunk, InferenceRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use uuid::Uuid;
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    host, http_request, preferences, registration, runtime_context, runtime_tasks, secrets,
-    transport, world_data, world_registration, world_system_snapshot,
-};
 const CONTRACT: &str = "rintawa.inference.text";
 const POINT: &str = "rintawa/ai-provider/v1";
 struct Http {
@@ -66,7 +65,7 @@ enum Work {
     World(u64),
 }
 use crate::generation::{Choice, ResultValue, Terminal};
-use rintawa_execution_contracts::inference::GenerationClass;
+use rintawa_inference_contracts::execution::GenerationClass;
 #[path = "execution.rs"]
 mod execution;
 #[path = "instance_policy.rs"]
@@ -1012,4 +1011,4 @@ fn poll(work: &mut Work) -> Option<ResultValue> {
         }
     }
 }
-export!(Provider);
+rintawa_guest_sdk::domain::export!(Provider with_types_in rintawa_guest_sdk::domain);

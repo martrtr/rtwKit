@@ -239,3 +239,10 @@ mod tests {
         assert_eq!(request.validate(), Err(InferenceCodecError::Invalid));
     }
 }
+
+/// Cooperative client for a selected text inference provider.
+#[cfg(target_arch = "wasm32")]
+pub mod guest_operation;
+
+/// Text inference operations over the generic execution-call protocol.
+pub mod execution;

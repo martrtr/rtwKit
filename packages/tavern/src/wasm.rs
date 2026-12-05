@@ -1,17 +1,15 @@
 //! Bounded one-time source decode; no World storage is owned by this package.
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::model::{self, Upload};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::{host, runtime_context, transport};
 use rintawa_tavern_format::import_tavern_card_with_artwork;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque};
-wit_bindgen::generate!({path:"../../wit",world:"domain-plugin"});
-use rintawa::engine::{
-    asset_store, host, registration, runtime_context, runtime_tasks, transport, user_resources,
-};
 
 const POINT: &str = "rintawa/world-setup/sources/v1";
 const CONTRACT: &str = "rintawa.world-setup.source";
@@ -437,4 +435,4 @@ impl exports::rintawa::engine::task_handler::Guest for Tavern {
         });
     }
 }
-export!(Tavern);
+rintawa_guest_sdk::domain::export!(Tavern with_types_in rintawa_guest_sdk::domain);

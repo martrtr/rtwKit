@@ -1,27 +1,23 @@
 //! Native Character owner. Profiles contain only native CAS references.
-#[path = "../../../crates/execution-contracts/src/guest_admission.rs"]
-mod admission;
+use rintawa_execution_contracts::guest_admission as admission;
 #[path = "execution.rs"]
 mod execution;
-#[path = "../../../crates/domain-operations/src/guest_read_query.rs"]
-mod owner_reads;
-#[path = "../../../crates/domain-operations/src/guest_queries.rs"]
-mod queries;
-#[path = "../../../crates/domain-operations/src/guest_reply.rs"]
-mod replies;
 use crate::model::{self, Asset, PROFILE, Profile, WRITE, Write};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
+use rintawa_discovery_contracts as discovery;
+use rintawa_domain_operations::guest_read_query as owner_reads;
+use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations, Outcome, ReadFailure, ReadQuery};
+use rintawa_guest_sdk::domain::{exports, rintawa};
+use rintawa_guest_sdk::queries;
+use rintawa_guest_sdk::{
+    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque};
 use uuid::Uuid;
-wit_bindgen::generate!({ path: "../../wit", world: "domain-plugin" });
-use rintawa::engine::{
-    asset_store, host, registration, runtime_context, runtime_tasks, transport, user_resources,
-    world_data, world_registration, world_system_snapshot,
-};
-use rintawa_discovery_contracts as discovery;
 const POINT: &str = "rintawa/character/v2";
 const CONTRACT: &str = "rintawa.character";
 const MAX_REPLY: usize = 64 * 1024;
@@ -60,6 +56,10 @@ enum Call {
         item_id: Uuid,
         expected_revision: String,
         profile: Profile,
+    },
+    BeginDeleteProfile {
+        item_id: Uuid,
+        expected_revision: String,
     },
     BeginStoreAsset {
         resource: Resource,
@@ -109,6 +109,12 @@ enum Pending {
     Write {
         item_id: Uuid,
         ticket: u64,
+    },
+    DeleteCheck {
+        item_id: Uuid,
+        expected_revision: String,
+        query: ReadQuery,
+        deadline: u64,
     },
     Upload {
         handle: u64,
@@ -382,6 +388,78 @@ impl State {
                     let _ = world_data::close(*ticket);
                     outcome
                 }
+                Pending::DeleteCheck {
+                    item_id,
+                    expected_revision,
+                    query,
+                    deadline,
+                } => {
+                    let result = if host::monotonic_millis().is_ok_and(|now| now < *deadline) {
+                        owner_reads::advance(
+                            query,
+                            "rintawa.roleplay.workflow",
+                            2,
+                            "rintawa/roleplay/v2",
+                            br#"{"method":"get-roles"}"#,
+                        )
+                        .map_err(|_| "role-owner-unavailable")
+                    } else {
+                        Err("role-owner-unavailable")
+                    };
+                    match result {
+                        Ok(None) => continue,
+                        Ok(Some(bytes)) => {
+                            query.close(queries::close);
+                            let decision = (|| -> Result<u64, &'static str> {
+                                let v: Value = serde_json::from_slice(&bytes)
+                                    .map_err(|_| "role-owner-unavailable")?;
+                                if v["ok"] != true {
+                                    return Err("role-owner-unavailable");
+                                }
+                                let roles = &v["value"];
+                                let player = roles["playerId"]
+                                    .as_str()
+                                    .and_then(|s| Uuid::parse_str(s).ok())
+                                    .ok_or("role-owner-unavailable")?;
+                                let narrator = roles["narratorId"]
+                                    .as_str()
+                                    .and_then(|s| Uuid::parse_str(s).ok())
+                                    .ok_or("role-owner-unavailable")?;
+                                if *item_id == player || *item_id == narrator {
+                                    return Err("protected-character");
+                                }
+                                let input = Write::Delete {
+                                    item_id: *item_id,
+                                    expected_revision: expected_revision.clone(),
+                                };
+                                world_data::submit(
+                                    WRITE,
+                                    &serde_json::to_string(&input)
+                                        .map_err(|_| "invalid-request")?,
+                                )
+                                .map_err(world_error)
+                            })();
+                            match decision {
+                                Ok(ticket) => {
+                                    *pending = Pending::Write {
+                                        item_id: *item_id,
+                                        ticket,
+                                    };
+                                    continue;
+                                }
+                                Err(reason) => Outcome::Failed {
+                                    reason: reason.into(),
+                                },
+                            }
+                        }
+                        Err(reason) => {
+                            query.close(queries::close);
+                            Outcome::Failed {
+                                reason: reason.into(),
+                            }
+                        }
+                    }
+                }
                 Pending::Upload {
                     handle,
                     bytes,
@@ -484,6 +562,54 @@ impl State {
                         profile,
                     },
                 )
+            }
+            Call::BeginDeleteProfile {
+                item_id,
+                expected_revision,
+            } => {
+                // Only the owner's own UI may remove a profile with its edit grant.
+                let current = runtime_context::current().map_err(|_| "unavailable")?;
+                if p.instance_id != current.principal.instance_id
+                    || p.component_id != "ui"
+                    || !admission::permits(CONTRACT, p, "begin-update-profile")
+                {
+                    return Err("access-denied");
+                }
+                if self.operations.len() + self.execution.len() >= 16 {
+                    return Err("limit-exceeded");
+                }
+                let providers = runtime_context::selected_providers("rintawa.roleplay.workflow", 2)
+                    .map_err(|_| "role-owner-unavailable")?;
+                if providers.is_empty() {
+                    return self.begin(
+                        who,
+                        Write::Delete {
+                            item_id,
+                            expected_revision,
+                        },
+                    );
+                }
+                if providers.len() != 1 {
+                    return Err("role-owner-unavailable");
+                }
+                let token =
+                    URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
+                let deadline = host::monotonic_millis()
+                    .map_err(|_| "clock-unavailable")?
+                    .saturating_add(10000);
+                self.operations
+                    .admit(
+                        token.clone(),
+                        who,
+                        Pending::DeleteCheck {
+                            item_id,
+                            expected_revision,
+                            query: ReadQuery::default(),
+                            deadline,
+                        },
+                    )
+                    .map_err(|_| "limit-exceeded")?;
+                Ok(json!({"status":"pending","operation":token,"itemIds":[item_id]}))
             }
             Call::BeginStoreAsset { resource } => {
                 if !allowed {
@@ -824,7 +950,7 @@ fn native_asset(a: &Asset) -> Result<asset_store::AssetRef, &'static str> {
         media_type: a.media_type.clone(),
     })
 }
-export!(Character);
+rintawa_guest_sdk::domain::export!(Character with_types_in rintawa_guest_sdk::domain);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

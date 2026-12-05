@@ -10,8 +10,6 @@ pub const CONTEXT_INPUT: &str = "rintawa.context.request@1";
 pub const CONTEXT: &str = "rintawa.context.result@1";
 pub const DIRECTION_INPUT: &str = "rintawa.direction.request@1";
 pub const DIRECTION: &str = "rintawa.direction.selection@2";
-pub const INFERENCE_INPUT: &str = "rintawa.inference.request@3";
-pub const INFERENCE: &str = "rintawa.inference.result@1";
 pub const OUTPUT_INPUT: &str = "rintawa.output.request@1";
 pub const OUTPUT: &str = "rintawa.output.receipt@1";
 

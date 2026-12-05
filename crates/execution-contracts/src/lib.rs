@@ -2,7 +2,6 @@
 pub mod codec;
 pub mod configuration;
 pub mod context;
-pub mod inference;
 pub mod protocol;
 pub use codec::{decode, encode, required_option};
 pub use configuration::*;
@@ -45,3 +44,10 @@ pub fn schema(s: &str) -> bool {
             && decimal(version).is_some_and(|v| v > 0 && v <= u32::MAX as u64)
     })
 }
+
+#[cfg(target_arch = "wasm32")]
+pub mod guest_admission;
+#[cfg(target_arch = "wasm32")]
+pub mod guest_call;
+#[cfg(target_arch = "wasm32")]
+pub mod guest_context;
