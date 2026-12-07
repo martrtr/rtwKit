@@ -13,3 +13,17 @@ test('duplicate, stopped, ambiguous and malformed contributions supply no route'
  const good=reply({id:'good',label:'Panel Probe',order:1});
  for(const [replies,views]of [[[good,good],[view]],[[good],[]],[[good],[view,{...view,id:'duplicate'}]],[[reply({id:'x',label:'x'.repeat(129),order:1})],[view]],[[reply({id:'x',label:'Unsafe',order:Infinity})],[view]]]){const result=await viewContributions({querySourced:async()=>replies,views:async()=>views},'actions','label');assert.deepEqual(result.items,[]);assert.ok(result.rejected>0);}
 });
+
+
+test('presentation scope is filtered by the exact attested view, not a claimed identity',async()=>{
+ const globalView={...view,worldId:null,restoreKey:{...view.restoreKey,worldId:null}};
+ const data={id:'appearance',title:'Appearance',order:0,scope:'global'};
+ for(const [v,count] of [[view,0],[globalView,1]]){
+  const result=await viewContributions({querySourced:async()=>[reply(data)],views:async()=>[v]},'sections','title');
+  assert.equal(result.items.length,count);assert.equal(result.rejected,0);
+ }
+ const world=await viewContributions({querySourced:async()=>[reply({...data,scope:'world'})],views:async()=>[view]},'sections','title');
+ assert.equal(world.items.length,1);
+ const invalid=await viewContributions({querySourced:async()=>[reply({...data,scope:['global']})],views:async()=>[globalView]},'sections','title');
+ assert.equal(invalid.rejected,1);assert.equal(invalid.items.length,0);
+});

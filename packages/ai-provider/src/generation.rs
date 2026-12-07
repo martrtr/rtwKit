@@ -154,7 +154,7 @@ pub fn resolve(
     request: Option<&Choice>,
     instance: Option<&Choice>,
 ) -> Result<Connection, &'static str> {
-    catalog.validate()?;
+    catalog.validate_visible()?;
     let chosen = request
         .and_then(|c| c.connection_id)
         .or_else(|| instance.and_then(|c| c.connection_id));
@@ -210,7 +210,10 @@ pub enum ResultValue {
         usage: Option<rintawa_inference_contracts::InferenceUsage>,
     },
     #[serde(rename = "completed")]
-    Models { models: Vec<String>, omitted: usize },
+    Models {
+        models: Vec<rintawa_ai_provider::model_catalog::ModelChoice>,
+        omitted: usize,
+    },
     Failed {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -367,6 +370,7 @@ mod tests {
     fn saved(id: u128, model: &str) -> Connection {
         Connection {
             id: Uuid::from_u128(id),
+            local_only: false,
             label: format!("connection-{id}"),
             template: Template::OpenaiCompatible,
             config: Config {

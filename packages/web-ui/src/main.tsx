@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { RootBridge, applyTheme } from '@rintawa/bridge';
+import { RootBridge, BridgeError, applyTheme } from '@rintawa/bridge';
 import { Button, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import 'dockview-react/dist/styles/dockview.css';
@@ -11,13 +11,14 @@ const root = createRoot(document.getElementById('root')!);
 let bridge: RootBridge | null = null;
 let connecting = false;
 let connected = false;
+let connectionMessage = "Connection unavailable. Check that Rintawa is running and reconnect.";
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 function render() {
   if (bridge) {
     root.render(<App bridge={bridge} disconnected={!connected} reconnecting={connecting} onReconnect={reconnect} />);
   } else {
-    root.render(<main className="connection-error"><h1>Rintawa</h1><Status error={!connecting}>{connecting?'Connecting…':'Connection unavailable. Open the private launch URL printed by Host.'}</Status><Button disabled={connecting} onClick={reconnect}>Reconnect</Button></main>);
+    root.render(<main className="connection-error"><h1>Rintawa</h1><Status error={!connecting}>{connecting?'Connecting…':connectionMessage}</Status><Button disabled={connecting} onClick={reconnect}>Reconnect</Button></main>);
   }
 }
 
@@ -43,7 +44,15 @@ async function connect(attempt = 0) {
       reconnectTimer = setTimeout(() => void connect(0), 300);
     });
     render();
-  } catch {
+  } catch (error) {
+    if (error instanceof BridgeError && error.code === 'authentication-required') {
+      bridge = null; connected = false; connecting = false;
+      connectionMessage = 'Private access is enabled. Open the private launch URL from Rintawa.';
+      render(); return;
+    }
+    connectionMessage = error instanceof BridgeError && error.code === 'session-unavailable'
+      ? 'All browser sessions are in use. Close another Rintawa tab and reconnect.'
+      : 'Connection unavailable. Check that Rintawa is running and reconnect.';
     if (hasSession() && attempt < 2) {
       reconnectTimer = setTimeout(() => void connect(attempt + 1), 750 * (attempt + 1));
       return;
@@ -60,3 +69,8 @@ function reconnect() {
 }
 
 void connect();
+// Opening a private launch URL in an already open root tab may be a
+// same-document fragment navigation. Admit it through the same handshake.
+window.addEventListener('hashchange', () => {
+  if (!connected && !connecting && location.hash) reconnect();
+});

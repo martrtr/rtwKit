@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import { DomainClient, DomainError } from '@rintawa/domain';
 import { BridgeError } from '@rintawa/bridge';
 import type { Config, Connection } from './main';
-type Inventory = { status: 'completed'; models: string[]; omitted: number };
+import type { ModelChoice } from './model-search';
+type Inventory = { status: 'completed'; models: ModelChoice[]; omitted: number };
 type Result = Inventory | { status: 'failed'; reason: string } | { status: 'pending' };
-export type Probe = { state: string; models: string[]; detail: string; omitted?: number };
+export type Probe = { state: string; models: ModelChoice[]; detail: string; omitted?: number };
+export const needsAccess = (probe: Probe) => probe.state === 'Permission required' || probe.state === 'Key permission required';
 export type ProbeQueue = MutableRefObject<Promise<void>>;
 const waiting: Probe = { state: 'Checking', models: [], detail: 'Checking the provider model list…' };
 const inactive: Probe = { state: 'Not checked', models: [], detail: 'Open the provider to check its connection.' };
@@ -14,10 +16,10 @@ export function probeFailure(code: string): Probe {
     'http-timeout': ['Offline', 'The server did not respond before the timeout.'],
     'http-unavailable': ['Unavailable', 'The network request could not start. Refresh to retry.'],
     'probe-busy': ['Unavailable', 'A previous model check is still closing. Refresh to retry.'],
-    'http-permission-required': ['Permission required', 'Choose Allow access to connect this extension to the server.'],
-    'secret-read-permission-required': ['Key permission required', 'Choose Allow access to let this extension read the saved API key.'],
-    'credentials-required': ['API key required', 'Store this provider’s API key in system credentials.'],
-    'credential-store-unavailable': ['Key unavailable', 'The system credential store is unavailable or locked.'],
+    'http-permission-required': ['Permission required', 'Open the model list or refresh to connect to this server.'],
+    'secret-read-permission-required': ['Key permission required', 'Open the model list or refresh to use the saved key.'],
+    'credentials-required': ['API key required', 'Select or enter this provider’s API key.'],
+    'credential-store-unavailable': ['Key unavailable', 'The local credential store is unavailable.'],
     'credentials-rejected': ['Authentication failed', 'The server rejected the API key.'],
     'invalid-api-key': ['Invalid API key', 'Enter an API key without surrounding whitespace or control characters.'],
     'save-connection-first': ['Save first', 'Save the provider before loading models with its API key. A model ID can be entered manually.'],

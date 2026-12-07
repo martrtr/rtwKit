@@ -33,7 +33,12 @@ referenced by `package.logo`. The registry accepts PNG and WebP for all authors.
 Build tooling includes the image and `package-presentation.json` in the RTW.
 The local manager reads this file from the selected exact archive; icons are
 optional PNG/WebP images up to 256 KiB and 1024 × 1024 pixels. `icon.rendering`
-is `auto` by default; rtwKit explicitly uses `pixelated`.
+is `auto` by default; rtwKit explicitly uses `pixelated`. A launchable web component can override
+the package icon in its bundle descriptor with
+`icon = { path = "web/icons/graph.png", rendering = "pixelated" }` (archive-root
+relative, PNG/WebP, at most 8 KiB and 512×512). For Vite packages, public
+assets are copied under `web/` during assembly. The package default remains
+independent of component-specific presentation.
 
 Optional bounded `logo` and `readme` assets are published with HTTPS URL,
 SHA-256, size and media type so a manager can display them without executing RTW.

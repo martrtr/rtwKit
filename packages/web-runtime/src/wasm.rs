@@ -8,7 +8,8 @@ use crate::{
     descriptor::{Contribution, Descriptor},
     http,
     layout::{Layout, RestoreKey, layout_key},
-    session::{Owner, ResourceKind as Kind, Resources, Sessions},
+    presentation::{WEB_TARGET, stored_views, view_icon},
+    session::{AccessMode, Owner, Ready, ResourceKind as Kind, Resources, Sessions},
     wire::{self, Call, Handle, Request},
 };
 wit_bindgen::generate!({path:"../../wit",world:"runtime-provider-task-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
@@ -19,20 +20,11 @@ use rintawa::engine::{
     secret_prompt, user_resources, world_sessions,
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
-const TARGET: &str = "rintawa.runtime.web-bundle@2";
+const TARGET: &str = WEB_TARGET;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const HOST_SHELL_CONTRACT: &str = "rintawa.host.shell";
 const CONTRIBUTION_RETRY_MS: u64 = 1_000;
-// Both live and stopped views read the same optional, bounded presentation.
-fn package_icon(mut read: impl FnMut(&str, u32) -> Option<Vec<u8>>) -> Option<Value> {
-    use rintawa_package_manager::presentation::{icon_descriptor, thumbnail_media};
-    let bytes = read("package-presentation.json", 16 * 1024)?;
-    let (path, rendering) = icon_descriptor(&bytes)?;
-    let bytes = read(&path, 8 * 1024)?;
-    let media = thumbnail_media(&bytes)?;
-    Some(json!({"media":media,"bytes":wire::encode_bytes(&bytes),"rendering":rendering}))
-}
 struct Bound {
     owner: Owner,
     id: String,
@@ -46,21 +38,33 @@ struct Publication {
     reply: Option<u64>,
     retry_at: u64,
     failure: Option<String>,
+    consecutive_failures: u32,
 }
 
 impl Publication {
     fn failed(&mut self, contribution: &Contribution, time: u64, error: transport::Error) {
         let error: Failure = error.into();
-        if self.failure.as_deref() != Some(&error.code) {
+        let same = self.failure.as_deref() == Some(&error.code);
+        self.consecutive_failures = if same {
+            self.consecutive_failures.saturating_add(1)
+        } else {
+            1
+        };
+        if !same || (error.code == "unavailable" && self.consecutive_failures == 3) {
+            let level = if error.code == "unavailable" && self.consecutive_failures < 3 {
+                host::LogLevel::Debug
+            } else {
+                host::LogLevel::Warn
+            };
             host::log(
-                host::LogLevel::Warn,
+                level,
                 &format!(
                     "Cannot publish web contribution {}: {}",
-                    contribution.point, error.code,
+                    contribution.point, error.code
                 ),
             );
-            self.failure = Some(error.code);
         }
+        self.failure = Some(error.code);
         self.retry_at = time.saturating_add(CONTRIBUTION_RETRY_MS);
     }
 
@@ -81,6 +85,7 @@ impl Publication {
             match transport::next_query(queryable) {
                 Ok(query) => {
                     self.failure = None;
+                    self.consecutive_failures = 0;
                     self.reply = query.map(|query| query.handle);
                 }
                 Err(error) => {
@@ -148,6 +153,7 @@ struct State {
     next: u64,
     bytes: usize,
     listener: Option<network::Listener>,
+    access: AccessMode,
     root_task: Option<u64>,
     sockets: HashMap<u64, Socket>,
     sessions: Sessions,
@@ -204,11 +210,32 @@ impl exports::rintawa::engine::guest::Guest for Runtime {
     fn register() {}
     fn start() {
         execution_targets::register_target(TARGET).expect("publish web target");
-        let listener = network::listen_loopback(0).expect("web runtime needs loopback-listen");
+        let configured =
+            preferences::get(crate::WEB_PORT_KEY).expect("read Web Runtime port preference");
+        let port =
+            crate::web_port(configured.as_deref()).expect("invalid Web Runtime port preference");
+        let access = AccessMode::parse(
+            preferences::get("rintawa.web.access.v1")
+                .expect("read Web Runtime access preference")
+                .as_deref(),
+        )
+        .expect("invalid Web Runtime access preference");
+        let listener = network::listen_loopback(port).unwrap_or_else(|error| {
+            host::log(host::LogLevel::Error, &format!("Cannot listen on 127.0.0.1:{port}: {error:?}. Check port availability or configure another Web Runtime port."));
+            panic!("Web Runtime listener unavailable");
+        });
+        host::log(
+            host::LogLevel::Info,
+            &format!(
+                "Rintawa Web UI listening on http://127.0.0.1:{}/",
+                listener.port
+            ),
+        );
         let task =
             runtime_tasks::spawn_transport_pump(10).expect("web runtime needs background-task");
         STATE.with_borrow_mut(|state| {
             state.listener = Some(listener);
+            state.access = access;
             state.root_task = Some(task);
         });
     }
@@ -248,9 +275,8 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
         let descriptor = Descriptor::parse(&bytes).map_err(|_| TargetError::InvalidDescriptor)?;
         // Optional bounded inert package presentation. A missing or invalid icon never
         // prevents activation, and a bundle cannot name a foreign artifact.
-        let icon = package_icon(|name, limit| {
-            let path = source.resolve_component_entry(name).ok()?;
-            let bytes = source.read(&path).ok()?;
+        let icon = view_icon(&descriptor, |name, limit| {
+            let bytes = source.read(name).ok()?;
             (bytes.len() <= limit as usize).then_some(bytes)
         });
         let entry = source
@@ -1031,20 +1057,16 @@ impl State {
                 if let Some((owner,resources))=self.sessions.close_channel(channel) {self.retire(owner,resources);}
                 Value::Null
             }
-            Call::PanelIcons{world_id,instance_ids}=>{
+            Call::WorkspaceViews(world_id)=>{
                 let scope=format!("world:{world_id}");
                 let activations=host_result(scoped_composition::list_activations(&scope))?;
-                let mut icons=serde_json::Map::new();let mut budget=64*1024;
-                // Only exact selected instance identities in this World can be read.
-                for id in instance_ids {
-                    let Some(row)=activations.iter().find(|row|&row.instance_id==id) else{continue;};
-                    if icons.contains_key(id){continue;}
-                    if let Some(icon)=package_icon(|path,limit|artifact_store::read_rtw_file(&row.digest,path,limit).ok()) {
-                        let size=icon["bytes"].as_str().map_or(usize::MAX,str::len);
-                        if size<=budget {budget-=size;icons.insert(id.clone(),icon);}
+                let mut rows=Vec::new();let mut budget=64*1024;
+                for row in activations {
+                    for view in stored_views(|path,limit|artifact_store::read_rtw_file(&row.digest,path,limit).ok(),256-rows.len(),&mut budget).map_err(Failure::reject)? {
+                        rows.push(json!({"worldId":world_id,"restoreKey":{"worldId":world_id,"instanceId":row.instance_id,"componentId":view.component_id},"title":view.title,"launchable":row.enabled&&view.launchable,"icon":view.icon}));
                     }
                 }
-                Value::Object(icons)
+                Value::Array(rows)
             }
             Call::GetLayout(world)=> {
                 let key=layout_key(world).map_err(Failure::reject)?;
@@ -1140,26 +1162,30 @@ impl State {
             }
             self.sessions = Sessions::default();
             self.launched = selected.clone();
+            if selected.is_some() && self.access == AccessMode::Local {
+                host::log(
+                    host::LogLevel::Info,
+                    &format!("Rintawa browser ready: http://127.0.0.1:{port}/"),
+                );
+            }
         }
         self.sessions.expire(time);
         // One current operator bootstrap, renewed only after consumption/expiry.
         // Reauthentication keeps the session token; fresh bootstraps allow up to four sessions.
-        if selected.is_some() && self.sessions.needs_bootstrap() {
+        if self.access == AccessMode::Private
+            && selected.is_some()
+            && self.sessions.needs_bootstrap()
+        {
             let Ok(token) = fresh() else {
                 return;
             };
             self.sessions.bootstrap(token.clone(), time);
-            if let Some((bundle, bound)) = self.shell() {
-                let url = format!(
-                    "http://127.0.0.1:{port}/shell/{}/{entry}#{token}",
-                    bound.id,
-                    entry = url_path(&bundle.entry)
-                );
-                host::log(
-                    host::LogLevel::Info,
-                    &format!("Rintawa browser launch (private; do not share): {url}"),
-                );
-            }
+            host::log(
+                host::LogLevel::Info,
+                &format!(
+                    "Rintawa browser launch (private; do not share): http://127.0.0.1:{port}/#{token}"
+                ),
+            );
         }
         for _ in 0..4 {
             match network::accept(listener_handle) {
@@ -1283,19 +1309,32 @@ impl State {
                                     return false;
                                 };
                                 match self.sessions.authenticate(
+                                    self.access,
                                     &auth.token,
                                     id,
                                     current,
                                     &owner,
-                                    token,
-                                    channel,
+                                    Ready { token, channel },
                                 ) {
                                     Ok(ready) => {
                                         socket.authenticated = true;
-                                        let bytes=serde_json::to_vec(&json!({"v":1,"type":"ready","token":ready.token,"channel":ready.channel})).unwrap();
+                                        let bytes=serde_json::to_vec(&json!({"v":1,"type":"ready","token":ready.token,"channel":ready.channel,"access":self.access.label()})).unwrap();
                                         socket.output.extend(http::frame(1, &bytes).unwrap());
                                     }
-                                    Err(_) => return false,
+                                    Err(_) => {
+                                        let code = if self.access == AccessMode::Private {
+                                            "authentication-required"
+                                        } else {
+                                            "session-unavailable"
+                                        };
+                                        let bytes = serde_json::to_vec(
+                                            &json!({"v":1,"type":"denied","code":code}),
+                                        )
+                                        .unwrap();
+                                        socket.output.extend(http::frame(1, &bytes).unwrap());
+                                        socket.closing = true;
+                                        break;
+                                    }
                                 }
                             } else {
                                 let request = match Request::decode(&bytes) {
@@ -1390,6 +1429,10 @@ impl State {
         true
     }
     fn static_file(&self, path: &str, port: u16) -> Option<Vec<u8>> {
+        if path == "/" {
+            let (bundle, bound) = self.shell()?;
+            return Some(http::shell_redirect(&bound.id, &url_path(&bundle.entry)));
+        }
         let (shell, tail) = if let Some(tail) = path.strip_prefix("/shell/") {
             (true, tail)
         } else {

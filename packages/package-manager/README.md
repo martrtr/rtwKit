@@ -12,14 +12,16 @@ cannot approve another extension's permissions. An extension requiring new acces
 still needs the existing explicit Host/CLI permission setup before execution.
 
 Import stores a validated RTW using disk-backed bounded transfer and does not select
-or execute it. The archive list pages by opaque stable keys, preserving malformed entries as
-error rows. Names/versions are bounded advisory metadata; selection and explicit
+or execute it. The archive list pages newest local CAS publication first by opaque keys,
+preserving malformed entries as error rows. Identical reimports do not move a build. Names/versions are bounded advisory metadata; selection and explicit
 permission inspection verify exact bytes. Unknown content remains inert. Template archives remain available in Home's New World picker.
 
 Choose a target in the left sidebar: Home, New World defaults or a saved World.
 Installed shows a compact enabled/disabled list. Local library groups cached builds
-by package; search and the version picker preserve every exact digest, including
-same-version alternatives. The details panel provides Install/Switch version,
+by package; the newest locally stored build supplies the name, icon and default
+details independently of installed selection. Loading older pages cannot replace
+it. Search and the version picker preserve every exact digest, including
+same-version alternatives. Installed rows still identify the exact activation. The details panel provides Install/Switch version,
 Enable/Disable and Remove. Install opens a review of exact bytes and permissions. Selection preserves the existing
 instance on a version switch. Disable/enable/remove change saved configuration;
 World code changes on its next start, Home code after Host restart. UI/backend

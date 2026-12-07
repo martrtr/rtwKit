@@ -19,7 +19,7 @@ const client={visible:true,onVisibilityChanged:()=>()=>{},querySourced:async()=>
   if(call.method==='release'){if(operation)operation.released=true;return envelope(null)}
   if(call.method==='status')return envelope(operation?.proposal?{status:'completed',proposal:operation.proposal}:{status:'pending',operation:call.operation});
   throw Error('unexpected request');
- },views:()=>new Promise(resolve=>fixture.views.push(resolve)),navigateView:async(view,state)=>fixture.navigations.push({view,state})};
+ },views:()=>new Promise(resolve=>fixture.views.push(resolve)),openView:async(view,{state}={})=>fixture.navigations.push({view,state})};
 function Panel({id}){
  const draft=useRef(new Draft()),textarea=useRef(null),[version,setVersion]=useState(0),[mounted,setMounted]=useState(true);
  if(!draft.current.conversationId)draft.current.select('00000000-0000-7000-8000-000000000001',id);

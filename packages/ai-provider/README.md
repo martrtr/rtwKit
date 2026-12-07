@@ -1,39 +1,25 @@
 # Ai Provider
 
-One optional RTW has two attested roles. In baseline its ordinary backend owns a
-non-secret local catalog; the sibling settings component edits it. In a World,
-the backend reads the explicitly published catalog with a separate local grant,
-uses that instance's World-saved choice, and owns its own HTTP/operation/secret resources.
-The baseline role does not generate. Model discovery uses its own HTTP/key-read
-approvals, independently of every World.
+The same verified AI Provider artifact runs in baseline and Worlds. The baseline
+publisher owns the global catalog; each scope has a separate local catalog.
+Providers are shared by default. Check **For this World only** or
+**For baseline only** when creating a provider to restrict its visibility to
+that scope. All copies in the same scope share its local providers. Scope is
+fixed at creation. A local primary overrides the shared primary in that scope.
 
-Settings provides Ollama and OpenAI-compatible templates. Each World instance chooses its
-connection and approves its own exact local origin or credential path. Copies of one
-verified artifact share World policy data; their exact target checks, Host grants and
-operation pools remain separate. Opening settings checks the model list with its
-exact backend.
-The provider form always shows an optional API key field, including for Ollama.
-An empty field uses no authentication; entering or selecting a key enables it.
-Clear key disables authentication while retaining the provider’s saved keys.
-There is no separate authentication selector. Saving creates a managed secret
-named after the provider (`OpenAI`, `OpenAI 2`, etc.) and selects it for the exact
-backend. `Use an existing key` lists only that connection's keys, with names,
-masked suffixes, selection, editing, deletion and custom-named creation. Saved
-values are never returned to settings. New values pass through the settings UI
-and authenticated runtime to the selected Host secret backend, never the catalog.
-Changing a destination requires selecting credentials for the new connection.
-Provider and credential saves are separate commits; a credential failure keeps
-the saved provider available for correction without creating it again.
+A provider has one saved key selection, shared across every instance that can
+see it. The optional API key field works for Ollama too; clearing a selection
+disables authentication without deleting saved values. Saved values stay in
+the Host credential database; settings receive only write-only metadata and
+masked suffixes. The scoped key manager uses explicit `credential-manage`;
+backends use the `shared-credential-read` grant. The trusted shared-key picker
+still requires `secret-prompt`. HTTP permissions and per-instance model choices
+remain independent.
 
-Inline key management requires the settings component's `credential-manage` grant.
-Each installed instance owns its backend-slot collections; updating that instance
-preserves them. Saved API keys explicitly opt into a four-character suffix hint.
-Other secrets disclose no value characters by default. “Choose shared key…” uses
-the separate `secret-prompt` grant and trusted Host picker. A shared selected key
-is usable here, while editing and deletion remain with its owner. Each World keeps
-its own exact backend binding.
-The diagnostic may read an explicitly approved credential; no generation occurs. Mutations after unknown acknowledgements
-are reconciled through Refresh, never automatically retried.
+Changing the destination rotates the connection identity and requires selecting
+a new key. Catalog and credential saves are separate commits; a failed key
+save leaves the provider editable. Unconfirmed mutations are reconciled, not
+automatically replayed.
 
 For a newly typed API key, model discovery uses that transient value immediately,
 before saving the provider or choosing a model. It sends only `GET <base>/models`
@@ -60,7 +46,7 @@ rejections fail explicitly, with no retry as prose. The output remains
 strict completed-output validation. No @1 input reader or migration is retained.
 See [structured inference](../../docs/specs/structured-inference.md).
 
-Model discovery accepts JSON catalogs up to 4 MiB and 4096 records. Only model IDs are retained; provider metadata is ignored. Sorted, deduplicated choices use a 48 KiB JSON budget so the complete response fits the transport envelope; any omitted IDs are counted in the UI.
+Model discovery accepts JSON catalogs up to 4 MiB and 4096 records. Model IDs and optional model names, owners and context lengths are retained for search. Sorted, deduplicated choices use a 48 KiB JSON budget, prioritizing IDs over optional metadata; any omitted IDs are counted in the UI.
 
 Gemini and BotHub presets use their official OpenAI-compatible endpoints; catalog
 availability does not establish inference access or available account quota.

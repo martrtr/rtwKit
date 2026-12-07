@@ -18,10 +18,34 @@ pub struct Contribution {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentIcon {
+    pub path: String,
+    #[serde(default = "auto_rendering")]
+    pub rendering: String,
+}
+
+fn auto_rendering() -> String {
+    "auto".into()
+}
+
+// Presentation is optional: malformed icon metadata must not reject a valid UI.
+fn optional_icon<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<ComponentIcon>, D::Error> {
+    let value = toml::Value::deserialize(value)?;
+    Ok(value.try_into::<ComponentIcon>().ok().filter(|icon| {
+        !icon.path.is_empty() && matches!(icon.rendering.as_str(), "auto" | "pixelated")
+    }))
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Descriptor {
     pub entry: String,
     pub title: String,
+    #[serde(default, deserialize_with = "optional_icon")]
+    pub icon: Option<ComponentIcon>,
     #[serde(default)]
     pub host_shell: bool,
     #[serde(default = "launchable_by_default")]

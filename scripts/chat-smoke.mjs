@@ -28,8 +28,8 @@ async function startHost() {
   host.stdout.on('data', consume); host.stderr.on('data', consume);
   return eventually(() => {
     if (host.exitCode !== null) throw new Error('Host exited before launch');
-    return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(phase)?.[0];
-  }, 'private Host launch', 20000);
+    return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(phase)?.[1];
+  }, 'Host browser ready', 20000);
 }
 async function stopHost() {
   if (!host || host.exitCode !== null) return;
@@ -164,7 +164,8 @@ try{
   await cdp.evaluate('document.querySelector("article.message details summary").click()',panel);await cdp.click('Edit',panel);
   await cdp.waitText('Edit message in a new chat',panel);await setValue('#replacement-message','Edited through actual Chat UI.',panel);await cdp.click('Save as new chat',panel);
   await cdp.waitText('Edited through actual Chat UI.',panel);await eventually(()=>cdp.evaluate('document.querySelectorAll("article.message").length===1',panel),'edited prefix only');
-  assert.ok((await cdp.body(panel)).includes('Acceptance conversation · Edited'));
+  const editedTitle=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',panel);
+  assert.match(editedTitle,/^Acceptance conversation · #[0-9A-F]{6}$/);
   await cdp.selectConversation('Acceptance conversation',panel);await cdp.waitText('Saved through real WASM and SQL COMMIT.',panel);
   assert.equal((await cdp.body(panel)).includes('Edited through actual Chat UI.'),false);
   checks.push('real editor selects separately listed chat with replacement; selecting original restores unchanged messages');
@@ -186,11 +187,11 @@ try{
   await cdp.selectConversation('Acceptance conversation',panel);await cdp.waitText('Saved through real WASM and SQL COMMIT.',panel);await cdp.waitText('Later ID committed first.',panel);
   checks.push('Host restart preserves exact World conversation/message graph');
   await eventually(async()=>{
-    if((await cdp.body(panel)).includes('Acceptance conversation · Edited'))return true;
+    if((await cdp.body(panel)).includes(editedTitle))return true;
     await cdp.evaluate('(()=>{const more=document.querySelector(".more-conversations");if(more&&!more.disabled)more.click();})()',panel);
     return false;
   },'edited chat listed after restart');
-  await cdp.selectConversation('Acceptance conversation · Edited',panel);await cdp.waitText('Edited through actual Chat UI.',panel);
+  await cdp.selectConversation(editedTitle,panel);await cdp.waitText('Edited through actual Chat UI.',panel);
   assert.equal(await cdp.evaluate('document.querySelectorAll("article.message").length',panel),1);
   checks.push('Host restart preserves independently edited shared-prefix chat');
   assert.deepEqual(cdp.errors,[],'No browser/CSP errors');

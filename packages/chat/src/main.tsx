@@ -1,3 +1,4 @@
+import { branchTitle } from './branch-title';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
@@ -307,10 +308,8 @@ function Chat() {
   };
   const changeHistory = async (item: Choice, action = item.action) => {
     if (!workflow.current || !chat.current) return;
-    const suffix = { fork: 'Branch', edit: 'Edited', delete: 'Deleted message', truncate: 'Until here', regenerate: 'Regenerated' }[action];
-    let base = item.source.title; while (new TextEncoder().encode(`${base} · ${suffix}`).length > 256) base = [...base].slice(0, -1).join('');
     const ids = await chat.current.allocate(action === 'edit' ? 2 : 1);
-    const result = await mutate(workflow.current, 'begin-fork', { sourceConversationId: item.sourceId, conversationId: ids[0], title: `${base} · ${suffix}`, expectedConversationRevision: item.source.revision, expectedLastEntryId: item.source.lastEntryId, targetEntryId: item.entry.entryId, targetMessageId: item.entry.messageId, expectedMessageRevision: item.entry.message.revision, action, replacement: action === 'edit' ? { messageId: ids[1], text: replacement } : null }, ids);
+    const result = await mutate(workflow.current, 'begin-fork', { sourceConversationId: item.sourceId, conversationId: ids[0], title: branchTitle(item.source.title, ids[0]), expectedConversationRevision: item.source.revision, expectedLastEntryId: item.source.lastEntryId, targetEntryId: item.entry.entryId, targetMessageId: item.entry.messageId, expectedMessageRevision: item.entry.message.revision, action, replacement: action === 'edit' ? { messageId: ids[1], text: replacement } : null }, ids);
     if (result?.status !== 'committed') return;
     setChoice(null); choose(ids[0]);
     if (action === 'regenerate') { try { const page: Recent = await chat.current.request('recent', { conversationId: ids[0] }); const last = page.items.at(-1); if (last?.message.role === 'user') setQueuedReply({ conversationId: ids[0], messageId: last.messageId }); } catch (failure) { setError(reason(failure)); } }

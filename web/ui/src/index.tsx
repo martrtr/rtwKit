@@ -4,7 +4,7 @@ export function Button({ className = '', type = 'button', ...props }: ButtonHTML
   return <button {...props} type={type} className={`rtw-button ${className}`} />;
 }
 const paths = {
-  settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2',
+  settings: 'M10 3h4l.6 2.5 1.5.9 2.5-.7 2 3.5-1.9 1.8v2l1.9 1.8-2 3.5-2.5-.7-1.5.9L14 21h-4l-.6-2.5-1.5-.9-2.5.7-2-3.5 1.9-1.8v-2L3.4 9.2l2-3.5 2.5.7 1.5-.9L10 3Zm5 9a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
   plus: 'M12 5v14M5 12h14',
   close: 'm6 6 12 12M18 6 6 18',
   check: 'm5 12 4 4L19 6',
@@ -17,9 +17,11 @@ const paths = {
   refresh: 'M20 7v5h-5M4 17v-5h5M5.1 7a8 8 0 0 1 13.2-2L20 7M4 17l1.7 2A8 8 0 0 0 18.9 17',
   power: 'M12 2v10M6 5a9 9 0 1 0 12 0',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  more: 'M5 11v2M12 11v2M19 11v2',
+  menu: 'M4 6h16M4 12h16M4 18h16',
   logout: 'M9 4H4v16h5M9 12h12m-5-5 5 5-5 5',
   send: 'm3 3 18 9-18 9 4-9-4-9Zm4 9h14',
+  pin: 'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0ZM15 10a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
+  book: 'M4 4h6a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H4V4Zm16 0h-6a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h6V4Z',
   world: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
   user: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16 0v2',
   split: 'M3 4h18v16H3zM12 4v16',
@@ -27,10 +29,10 @@ const paths = {
 export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
-export function Dialog({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ open, title, onClose, children, headerActions }: { open: boolean; title: string; onClose: () => void; children: ReactNode; headerActions?: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (open && !ref.current?.open) ref.current?.showModal(); else if (!open) ref.current?.close(); }, [open]);
-  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}><header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
+  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}><header><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
 }
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) { return <input {...props} className="rtw-input" />; }
 export function Status({ children, error = false }: { children: ReactNode; error?: boolean }) {

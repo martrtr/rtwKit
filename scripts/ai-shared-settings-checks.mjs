@@ -46,11 +46,13 @@ export async function sharedSettingsChecks({cdp,rpc,query,readQuery,panel,settin
  let rotated=(await describe(null)).connections[0];assert.notEqual(rotated.id,original.id);assert.equal((await describe(b.worldId)).defaultConnectionId,rotated.id);
  const staleDefault=await change(b.worldId,{method:'set-default',expected:original,expectedDefault:original.id});assert.equal(staleDefault.error.code,'configuration-changed');
  checks.push('changing the shared destination rotates its identity, updates the primary and rejects the old identity');
- await cdp.click('Edit',ai);await cdp.evaluate('(()=>{const e=document.querySelector("#ai-auth");e.value="bearer";e.dispatchEvent(new Event("change",{bubbles:true}));})()',ai,true);await cdp.click('Save provider',ai);await cdp.waitText('Allow access');await cdp.click('Cancel');
- const keyed=(await describe(null)).connections[0];assert.notEqual(keyed.id,rotated.id);const latest=await rpc('runtime-policy.live-component',{scopeId:`world:${a.worldId}`,instanceId:view.restoreKey.instanceId,componentId:'backend'});
- assert.ok(!latest.secretRead.includes(`ai.connection_${keyed.id.replaceAll('-','')}.api_key`));await close();
- chat=await panel('.chat');await cdp.setInput('#message','No implicit key permission',chat);const keyCount=requests.length;await cdp.click('Send',chat);await cdp.waitText('requires a local API key',chat);assert.equal(requests.length,keyCount);
- checks.push('a changed key mode gets a new identity and no implicit credential grant or network request');
+ const auth=await change(a.worldId,{method:'edit-connection',expected:rotated,label:rotated.label,template:rotated.template,config:{...rotated.config,requiresApiKey:true}});
+ assert.equal(auth.ok,true);
+ const keyed=(await describe(null)).connections[0];assert.equal(keyed.id,rotated.id);
+ const latest=await rpc('runtime-policy.live-component',{scopeId:`world:${a.worldId}`,instanceId:view.restoreKey.instanceId,componentId:'backend'});
+ assert.ok(latest.granted.includes('shared-credential-read'));assert.ok(!latest.secretRead.includes(`shared.global.ai.connection_${keyed.id.replaceAll('-','')}.api_key`));await close();
+ chat=await panel('.chat');await cdp.setInput('#message','No implicit key selection',chat);const keyCount=requests.length;await cdp.click('Send',chat);await cdp.waitText('requires a local API key',chat);assert.equal(requests.length,keyCount);
+ checks.push('enabling authentication retains identity; a missing global selection fails without sending an unauthenticated request');
  await writeFile(join(root,'shared-settings.json'),JSON.stringify({a:a.worldId,b:b.worldId,default:keyed.id,requests:requests.map(r=>({model:r.model,user:r.messages.at(-1)?.content}))},null,2));
  await cdp.openWorld(b.title);await cdp.click('Stop World');await eventually(async()=>!(await rpc('world-sessions.list-worlds')).find(w=>w.worldId===b.worldId).active,'B stopped');
  assert.equal((await describe(null)).defaultConnectionId,keyed.id);assert.equal((await rpc('world-sessions.list-worlds')).find(w=>w.worldId===a.worldId).active,true);checks.push('stopping a World does not reset the shared catalog or stop the other World');

@@ -18,7 +18,8 @@ or migrated; leave its bytes untouched. Home is not a Dockview workspace.
   stale reads/callbacks and queued saves cannot affect another World.
 - Persist the last selected World (or Home) in shell-owned UI state;
   on restart select it if it still exists. Stopped Worlds retain their
-  topology and show stopped placeholders until activated. Missing
+  topology and show stopped placeholders until activated; new placeholder tabs
+  can be arranged from the inert installed catalog (see workspace panel shelf). Missing
   components use exact-identity placeholders in their own World only.
 - Retain split dimensions, group order, tab order, active group/tab and
   deliberate empty layouts. A World without a saved layout opens its

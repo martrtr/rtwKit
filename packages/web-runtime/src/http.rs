@@ -187,6 +187,10 @@ pub fn static_response(port: u16, base: &str, path: &str, bytes: &[u8], shell: b
     result.extend_from_slice(bytes);
     result
 }
+/// Redirect to inert shell assets, never a bootstrap/session credential.
+pub fn shell_redirect(id: &str, entry: &str) -> Vec<u8> {
+    format!("HTTP/1.1 302 Found\r\nLocation: /shell/{id}/{entry}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+}
 pub fn rejected() -> Vec<u8> {
     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
 }
@@ -309,6 +313,13 @@ pub fn frame(opcode: u8, payload: &[u8]) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn root_redirect_contains_only_relative_shell_path() {
+        let response = String::from_utf8(shell_redirect("fixture", "index.html")).unwrap();
+        assert!(response.contains("Location: /shell/fixture/index.html\r\n"));
+        assert!(response.contains("Cache-Control: no-store"));
+        assert!(!response.contains('#'));
+    }
     fn masked(opcode: u8, fin: bool, payload: &[u8]) -> Vec<u8> {
         let mut frame = vec![
             opcode | if fin { 128 } else { 0 },

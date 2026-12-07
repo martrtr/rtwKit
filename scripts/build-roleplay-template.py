@@ -117,8 +117,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
             for slug in domains if slug != "tavern"
         ] + [{"contractId":"rintawa.execution-maintenance","contractVersion":1,"provider":{"slot":"execution","componentId":"backend"}}, {"contractId":"rintawa.roleplay.workflow","contractVersion":2,
               "provider":{"slot":"narrator","componentId":"backend"}},
-             {"contractId":"rintawa.ui.settings.renderer","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"settings"}},
-             {"contractId":"rintawa.ui.appearance","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"appearance"}}],
+             {"contractId":"rintawa.ui.settings.renderer","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"settings"}}],
         "authoritativeProviders": [
             {"point": POINTS[slug],
              "provider": {"slot": slug, "componentId": "backend"}}

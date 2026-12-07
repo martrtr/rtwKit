@@ -16,7 +16,7 @@ The selected identity and direction appear once in the final response instructio
 
 Gemini and BotHub are presets over the existing OpenAI-compatible implementation:
 https://generativelanguage.googleapis.com/v1beta/openai and
-https://openai.bothub.chat/v1. They introduce no provider-specific persistence type.
+https://bothub.chat/api/v2/openai/v1. They introduce no provider-specific persistence type.
 Model discovery and actual inference are separate checks: a public model catalog
 cannot establish that an API key has inference access or remaining quota.
 

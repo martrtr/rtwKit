@@ -72,7 +72,6 @@ pub fn validate_messages(messages: &[InferenceMessage]) -> Result<(), &'static s
     }
     Ok(())
 }
-pub const CATALOG_KEY: &str = "rintawa.ai.connections.v1";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Template {
@@ -83,6 +82,7 @@ pub enum Template {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Connection {
     pub id: uuid::Uuid,
+    pub local_only: bool,
     pub label: String,
     pub template: Template,
     pub config: Config,
@@ -111,7 +111,11 @@ impl Connection {
         serde_json::to_vec(&body).map_err(|_| "invalid-request")
     }
     pub fn secret_path(&self) -> String {
-        format!("ai.connection_{}.api_key", self.id.simple())
+        format!(
+            "shared.{}.ai.connection_{}.api_key",
+            if self.local_only { "local" } else { "global" },
+            self.id.simple()
+        )
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -123,11 +127,17 @@ pub struct Catalog {
 }
 impl Catalog {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.connections.len() > 16
+        self.validate_limit(16, 28 * 1024)
+    }
+    pub fn validate_visible(&self) -> Result<(), &'static str> {
+        self.validate_limit(32, 60 * 1024)
+    }
+    fn validate_limit(&self, count: usize, bytes: usize) -> Result<(), &'static str> {
+        if self.connections.len() > count
             || serde_json::to_vec(self)
                 .map_err(|_| "invalid-configuration")?
                 .len()
-                > 60 * 1024
+                > bytes
         {
             return Err("limit-exceeded");
         }
@@ -139,6 +149,19 @@ impl Catalog {
             }
         }
         Ok(())
+    }
+    pub fn visible(mut global: Self, local: Self) -> Self {
+        if local.default_connection_id.is_some_and(|id| {
+            local
+                .connections
+                .iter()
+                .chain(&global.connections)
+                .any(|c| c.id == id)
+        }) {
+            global.default_connection_id = local.default_connection_id;
+        }
+        global.connections.extend(local.connections);
+        global
     }
     pub fn primary(&self) -> Result<Connection, &'static str> {
         let id = self
@@ -249,6 +272,7 @@ mod catalog_tests {
     fn entry() -> Connection {
         Connection {
             id: uuid::Uuid::from_u128(1),
+            local_only: false,
             label: "Local".into(),
             template: Template::Ollama,
             config: Config {
@@ -360,6 +384,7 @@ mod catalog_wire_budget_tests {
             connections: (1..=16)
                 .map(|i| Connection {
                     id: uuid::Uuid::from_u128(i),
+                    local_only: false,
                     label: "\u{0000}".repeat(128),
                     template: Template::OpenaiCompatible,
                     config: Config {
@@ -388,7 +413,7 @@ mod thinking_tests {
     use super::*;
     #[test]
     fn ollama_off_is_explicit_and_other_templates_keep_their_protocol_defaults() {
-        let mut connection:Connection=serde_json::from_value(json!({"id":"00000000-0000-4000-8000-000000000001","label":"Local","template":"ollama","config":{"baseUrl":"http://127.0.0.1:11434/v1","model":"local","requiresApiKey":false,"maxOutputTokens":1024,"temperature":0.7}})).unwrap();
+        let mut connection:Connection=serde_json::from_value(json!({"id":"00000000-0000-4000-8000-000000000001","localOnly":false,"label":"Local","template":"ollama","config":{"baseUrl":"http://127.0.0.1:11434/v1","model":"local","requiresApiKey":false,"maxOutputTokens":1024,"temperature":0.7}})).unwrap();
         let request = rintawa_inference_contracts::InferenceRequest::Generate {
             model: None,
             messages: vec![rintawa_inference_contracts::InferenceMessage {

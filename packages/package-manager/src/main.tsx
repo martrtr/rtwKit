@@ -74,9 +74,10 @@ function Packages(){
   const result=new Map<string,Artifact[]>();
   for(const artifact of artifacts){const key=isExtension(artifact)&&artifact.subject?'package:'+artifact.subject:artifact.digest;const items=result.get(key)??[];items.push(artifact);result.set(key,items);}
   return [...result].map(([key,versions])=>{
-   versions.sort((a,b)=>(b.version??'').localeCompare(a.version??'',undefined,{numeric:true})||a.digest.localeCompare(b.digest));
+   // Inventory pages are newest-first. Later pages only append older builds;
+   // the library representative is independent of the selected activation.
    const selected=selections.find(item=>item.slot===null&&versions.some(version=>version.digest===item.digest));
-   return {key,versions,artifact:versions.find(item=>item.digest===selected?.digest)??versions[0],selection:selected};
+   return {key,versions,artifact:versions[0],selection:selected};
   });
  },[artifacts,selections]);
  const rows=useMemo(()=>{

@@ -26,10 +26,12 @@ const server=createServer((request,response)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
 const cli=(...args)=>{const r=spawnSync(core,['--home',home,...args],{encoding:'utf8'});assert.equal(r.status,0,redact(r.stderr));return r.stdout;};
 const install=(slug,permissions)=>{const value=cli('install',join(artifacts,slug+'.rtw'));const id=/^instance = (.+)$/m.exec(value)[1];for(const [component,grants]of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',id,component,grant);return id;};
-const start=async()=>{let output='';host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});for(const stream of[host.stdout,host.stderr])stream.on('data',b=>{output+=b;hostOutput+=b;});return eventually(()=>{if(host.exitCode!==null)throw Error('Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(output)?.[0];},'Host launch',30000);};
+const start=async()=>{let output='';host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});for(const stream of[host.stdout,host.stderr])stream.on('data',b=>{output+=b;hostOutput+=b;});return eventually(()=>{if(host.exitCode!==null)throw Error('Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(output)?.[1];},'Host launch',30000);};
 const stop=async()=>{if(host&&host.exitCode===null){host.kill('SIGINT');await Promise.race([new Promise(r=>host.once('exit',r)),pause(10000)]);if(host.exitCode===null)host.kill('SIGKILL');assert.equal(host.exitCode,0);}};
 const open=async()=>{await cdp.openSettingsSection('Ai Provider');return eventually(async()=>(await cdp.panelContexts('.ai-settings'))[0],'provider settings');};
-const choose=async(selector,value,frame)=>cdp.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`,frame);
+const showModels=async frame=>{if(!await cdp.evaluate('document.querySelector("#ai-model").getAttribute("aria-expanded")==="true"',frame))await cdp.click('Show models',frame);};
+const choices=frame=>cdp.evaluate('[...document.querySelectorAll(".ai-model-option")].map(row=>row.dataset.modelId)',frame);
+const choose=async(value,frame)=>{await cdp.setInput('#ai-model',value,frame);await eventually(()=>cdp.evaluate(`(()=>{const row=[...document.querySelectorAll(".ai-model-option")].find(r=>r.dataset.modelId===${JSON.stringify(value)});if(!row)return false;row.click();return true;})()`,frame),'matching model choice');};
 try{
  install('web-runtime',{runtime:['background-task','loopback-listen']});install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  const owner=install('ai-provider',{backend:['background-task'],settings:['background-task']});
@@ -43,7 +45,7 @@ try{
  const inspect=()=>cdp.evaluate(`window.__policyRpc('runtime-policy.live-component',{scopeId:'host',instanceId:${JSON.stringify(owner)},componentId:'backend'})`);
  const before=await inspect();const mounted=await cdp.evaluate('location.href',frame);
  await cdp.click('Add provider',frame);await cdp.click('Ollama',frame);await cdp.setInput('#ai-label','Preserved setup draft',frame);await cdp.setInput('#ai-url',origin+'/v1 ',frame);await cdp.waitText('Permission required',frame);assert.equal(requests.length,0);
- await cdp.click('Allow access…',frame);await cdp.waitText('Allow access');await eventually(async()=>(await cdp.body()).includes(origin),'exact origin in permission review');
+ await cdp.click('Refresh models',frame);await cdp.waitText('Allow access');await eventually(async()=>(await cdp.body()).includes(origin),'exact origin in permission review');
  await cdp.evaluate('window.__dropNextPolicyAck=true');
  await cdp.click('Allow selected');await cdp.waitText('Check current access');assert.equal(await cdp.evaluate('window.__lostPolicyAck'),true);
  const effectiveWhileUnknown=await inspect();assert.ok(effectiveWhileUnknown.granted.includes('http-request'));
@@ -52,17 +54,20 @@ try{
  assert.equal(await cdp.evaluate('location.href',frame),mounted);assert.equal(await cdp.evaluate('document.querySelector("#ai-label").value',frame),'Preserved setup draft');assert.equal(await cdp.evaluate('document.querySelector("#ai-url").value',frame),origin+'/v1 ');assert.equal(cdp.worldCalls.filter(c=>c.method==='world-sessions.set-active').length,0);
  checks.push('one grouped live consent grants HTTP/origin without restart, preserves activation/frame/draft, and reconciles a deliberately lost acknowledgement without replay');
  await cdp.setInput('#ai-model','manual-before-approval',frame);await cdp.click('Save provider',frame);await cdp.waitText('Saved.',frame);await eventually(()=>cdp.evaluate('![...document.querySelectorAll("dialog:modal h2")].some(h=>h.textContent==="Allow access")'),'already granted setup needs no extra consent');await cdp.waitText('Models loaded',frame);
- await cdp.click('Edit',frame);await cdp.waitText('Models loaded',frame);assert.deepEqual(await cdp.evaluate('[...document.querySelector("#ai-model-choice").options].slice(1).map(o=>o.value)',frame),['alpha','zeta']);await choose('#ai-model-choice','zeta',frame);assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value',frame),'zeta');await cdp.click('Save provider',frame);await cdp.waitText('Saved.',frame);await cdp.waitText('zeta',frame);assert.ok(requests.every(r=>r.url==='/v1/models'));
+ await cdp.click('Edit',frame);await cdp.waitText('Models loaded',frame);await showModels(frame);assert.deepEqual(await choices(frame),['alpha','zeta']);await choose('zeta',frame);assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value',frame),'zeta');await cdp.click('Save provider',frame);await cdp.waitText('Saved.',frame);await cdp.waitText('zeta',frame);assert.ok(requests.every(r=>r.url==='/v1/models'));
  checks.push('automatic GET discovery after approval returns sorted unique model choices; selection saves the model without generation');
  mode='large-catalog';await cdp.click('Edit',frame);await cdp.waitText('Models loaded',frame);
- await eventually(()=>cdp.evaluate('document.querySelector("#ai-model-choice").options.length===701',frame),'all 700 models loaded');
- assert.equal(await cdp.evaluate('[...document.querySelector("#ai-model-choice").options].at(-1).value',frame),'provider/model-0699');
+ await showModels(frame);
+ await eventually(()=>cdp.evaluate('document.querySelector(".ai-model-result-count")?.textContent.includes("700 models")',frame),'all 700 models loaded');
+ assert.equal((await choices(frame)).length,100,'initial list is bounded');
+ await cdp.setInput('#ai-model','0699',frame);
+ await eventually(async()=>(await choices(frame)).join()==='provider/model-0699','search reaches last model');
  await cdp.click('Cancel',frame);checks.push('Large gateway catalog loads all 700 model IDs despite megabytes of ignored metadata');
  for(const [next,expected]of[['empty','Models loaded'],['invalid','Incompatible response'],['unauthorized','Authentication failed'],['large','Response too large'],['drop','Offline']]){
   mode=next;await cdp.click('Check connection',frame);await cdp.waitText(expected,frame);assert.ok(!(await cdp.body(frame)).includes('private upstream error'));
  }
  checks.push('empty inventory stays Models loaded; incompatible/401/oversize/transport failures are distinct and hide upstream bodies');
- mode='normal';await cdp.click('Edit',frame);await cdp.waitText('Models loaded',frame);mode='delay';await cdp.click('Refresh models',frame);await eventually(()=>live.size===1,'held discovery');await cdp.setInput('#ai-url',origin+'/v2',frame);mode='normal';await cdp.waitText('new-destination',frame);assert.deepEqual(await cdp.evaluate('[...document.querySelector("#ai-model-choice").options].slice(1).map(o=>o.value)',frame),['new-destination']);await eventually(()=>live.size===0,'old probe released');
+ mode='normal';await cdp.click('Edit',frame);await cdp.waitText('Models loaded',frame);mode='delay';await cdp.click('Refresh models',frame);await eventually(()=>live.size===1,'held discovery');await cdp.setInput('#ai-url',origin+'/v2',frame);mode='normal';await cdp.waitText('Models loaded',frame);await showModels(frame);assert.deepEqual(await choices(frame),['new-destination']);await eventually(()=>live.size===0,'old probe released');
  checks.push('changing destination closes the admitted read and stale results cannot replace the current model list');
  const count=requests.length;mode='draft-auth';await cdp.setInput('#ai-api-key','synthetic-models-key',frame);await cdp.waitText('Models loaded',frame);assert.ok(requests.length>count);assert.equal(requests.at(-1).url,'/v2/models');assert.equal(await cdp.evaluate('document.querySelector("#ai-auth")',frame),null);mode='normal';await cdp.setInput('#ai-api-key','',frame);await cdp.waitText('Models loaded',frame);await cdp.click('Cancel',frame);
  checks.push('a typed draft key discovers models at a changed destination; clearing it restores unauthenticated discovery without reusing the saved credential');
@@ -87,9 +92,9 @@ try{
  await cdp.click('Ollama',frame);
  await cdp.setInput('#ai-label','Second local provider',frame);
  await cdp.setInput('#ai-url',origin+'/v2',frame);
- await cdp.waitText('new-destination',frame);
+ await cdp.waitText('Models loaded',frame);
  assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value',frame),'');
- await choose('#ai-model-choice','new-destination',frame);
+ await choose('new-destination',frame);
  await cdp.click('Save provider',frame);
  await cdp.waitText('Saved.',frame);
  await eventually(()=>cdp.evaluate('document.querySelectorAll(".ai-connection .ai-connectivity.online").length === 2',frame),'primary and additional provider both online');

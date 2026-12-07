@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient, type Operation } from '@rintawa/domain';
-import { Button, Status } from '@rintawa/ui';
+import { Button, Status, Icon } from '@rintawa/ui';
+import { AtlasCard } from './AtlasCard';
 
 type Lore = {revision:string;name:string;content:AssetRef|null;keys:string[];secondaryKeys:string[];enabled:boolean;constant:boolean;selective:boolean;caseSensitive:boolean;priority:number;order:number;position:'before-character'|'after-character';scanDepth:number;tokenBudget:number};
 type Item=Lore&{id:string};
@@ -59,7 +60,7 @@ export function LoreWorkspace({client,pending,onBusy}:{client:Client;pending:Ref
       const result=await domain.current.wait(op);
       if(result.status==='failed')throw new Error(result.reason);
       if(result.status==='unknown'){setUncertain(itemId);setNotice('Save outcome unknown. Read the exact record before another edit.');return;}
-      const saved=await domain.current.request<Item>('get-lore',{itemId});if(!alive.current)return;await show(saved);setNotice('Saved.');await list();
+      const saved=await domain.current.request<Item>('get-lore',{itemId});if(!alive.current)return;await show(saved);setNotice('Saved.');await list();if(alive.current){setSelected(null);setDraft(null);}
     }finally{if(op)void domain.current.release(op).catch(()=>{});}
   }
   const patch=(value:Partial<Lore>)=>{if(draft)setDraft({...draft,...value});setPreview(null);};
@@ -67,31 +68,52 @@ export function LoreWorkspace({client,pending,onBusy}:{client:Client;pending:Ref
     &&[keys,secondary].every(s=>terms(s).length<=32&&terms(s).every(t=>bytes(t).length<=256))
     &&Number.isInteger(draft.priority)&&Math.abs(draft.priority)<=10000&&Number.isInteger(draft.order)&&Math.abs(draft.order)<=1000000
     &&Number.isInteger(draft.scanDepth)&&draft.scanDepth>=0&&draft.scanDepth<=256&&Number.isInteger(draft.tokenBudget)&&draft.tokenBudget>=0&&draft.tokenBudget<=65536;
+  const blocked=busy||!!uncertain;
+  const close=()=>{setSelected(null);setDraft(null);};
+  const create=()=>{setSelected(null);setDraft(fresh());setBody('');setKeys('');setSecondary('');setPreview(null);setError('');setNotice('');};
+  const visible=selected&&draft&&!items.some(i=>i.id===selected.id)?[...items,selected]:items;
+  const form=draft&&<section className="editor" aria-label="Lore editor">
+    {!selected&&<h2>New note</h2>}
+    <label>Name<input value={draft.name} maxLength={256} disabled={blocked} onChange={e=>patch({name:e.target.value})}/></label>
+    <label>Content<textarea className="lore-content-input" value={body} disabled={blocked} placeholder="Write the world's lore…" onChange={e=>{setBody(e.target.value);setPreview(null);}}/></label>
+    <small className="atlas-byte-count">{bytes(body).length} / 65536 UTF-8 bytes</small>
+    <fieldset className="atlas-fieldset"><legend>When to include</legend>
+      <div className="atlas-check-grid">
+        <label className="atlas-check"><input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={e=>patch({enabled:e.target.checked})}/> Enable for narration</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.constant} disabled={blocked} onChange={e=>patch({constant:e.target.checked})}/> Always relevant</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.selective} disabled={blocked} onChange={e=>patch({selective:e.target.checked})}/> Require both primary and secondary keys</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.caseSensitive} disabled={blocked} onChange={e=>patch({caseSensitive:e.target.checked})}/> Case sensitive</label>
+      </div>
+      <div className="atlas-fields">
+        <label>Primary keys (one per line)<textarea className="atlas-key-input" value={keys} disabled={blocked} onChange={e=>setKeys(e.target.value)}/></label>
+        <label>Secondary keys (one per line)<textarea className="atlas-key-input" value={secondary} disabled={blocked} onChange={e=>setSecondary(e.target.value)}/></label>
+      </div>
+    </fieldset>
+    <details className="atlas-advanced"><summary>Advanced settings</summary><div className="atlas-fields">
+      <label>Position<select value={draft.position} disabled={blocked} onChange={e=>patch({position:e.target.value as Lore['position']})}><option value="before-character">Before character</option><option value="after-character">After character</option></select></label>
+      <label>Priority<input type="number" value={draft.priority} disabled={blocked} onChange={e=>patch({priority:Number(e.target.value)})}/></label>
+      <label>Order<input type="number" value={draft.order} disabled={blocked} onChange={e=>patch({order:Number(e.target.value)})}/></label>
+      <label>Scan depth (messages)<input type="number" value={draft.scanDepth} disabled={blocked} onChange={e=>patch({scanDepth:Number(e.target.value)})}/></label>
+      <label>Token budget (conservative UTF-8 byte bound)<input type="number" value={draft.tokenBudget} disabled={blocked} onChange={e=>patch({tokenBudget:Number(e.target.value)})}/></label>
+    </div></details>
+    <div className="actions"><Button className="primary" disabled={blocked||!valid} onClick={()=>run(save)}>Save note</Button><Button disabled={blocked} onClick={close}>Close</Button></div>
+  </section>;
   return <div className="atlas-lore">
-    <p>World lore is shown to Narrator when its conditions match. It does not grant characters private knowledge.</p>
+    <div className="atlas-toolbar"><div><h2>Lorebook <span className="atlas-count">{items.length}{more?'+':''}</span></h2><p>World lore is shown to Narrator when its conditions match.</p></div><div className="actions">
+      <button className="icon-button" aria-label="Reload" title="Reload" disabled={busy} onClick={()=>run(()=>list())}><Icon name="refresh" size={18}/></button>
+      <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>New note</Button>
+    </div></div>
     {error&&<Status error>{error}</Status>}{notice&&<Status>{notice}</Status>}{busy&&<Status>Working…</Status>}
-    {uncertain&&<section><p>Save result for {uncertain} is unknown.</p><Button disabled={busy} onClick={()=>run(async()=>{const saved=await domain.current.request<Item>('get-lore',{itemId:uncertain});await show(saved);setUncertain(null);setNotice('Saved record reread.');await list();})}>Reread record</Button></section>}
-    <div className="world-atlas-body"><nav aria-label="Lore entries"><section><h2>Lorebook <Button disabled={busy||!!uncertain} onClick={()=>{setSelected(null);setDraft(fresh());setBody('');setKeys('');setSecondary('');setPreview(null);}}>New note</Button></h2>
-      {items.map(item=><button className={`row${selected?.id===item.id?' selected':''}`} key={item.id} disabled={busy||!!uncertain} onClick={()=>run(async()=>show(await domain.current.request<Item>('get-lore',{itemId:item.id})))}><strong>{item.name||'Untitled'}</strong><small>{item.enabled?'Enabled':'Disabled'} · {item.constant?'Always relevant':'Keyword match'}</small></button>)}
-      {more&&<Button disabled={busy||!!uncertain} onClick={()=>run(()=>list(more))}>More notes</Button>}<Button disabled={busy} onClick={()=>run(()=>list())}>Reload</Button>
-    </section></nav>
-    <section className="editor" aria-label="Lore editor">{draft?<><h2>{selected?'Edit':'New'} note</h2>
-      <label>Name<input value={draft.name} maxLength={256} disabled={busy} onChange={e=>patch({name:e.target.value})}/></label>
-      <label>Content<textarea value={body} disabled={busy} onChange={e=>{setBody(e.target.value);setPreview(null);}}/></label><small>{bytes(body).length} / 65536 UTF-8 bytes</small>
-      <label><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={e=>patch({enabled:e.target.checked})}/> Enable for narration</label>
-      <label><input type="checkbox" checked={draft.constant} disabled={busy} onChange={e=>patch({constant:e.target.checked})}/> Always relevant</label>
-      <label><input type="checkbox" checked={draft.selective} disabled={busy} onChange={e=>patch({selective:e.target.checked})}/> Require both primary and secondary keys</label>
-      <label><input type="checkbox" checked={draft.caseSensitive} disabled={busy} onChange={e=>patch({caseSensitive:e.target.checked})}/> Case sensitive</label>
-      <label>Primary keys (one per line)<textarea value={keys} disabled={busy} onChange={e=>setKeys(e.target.value)}/></label>
-      <label>Secondary keys (one per line)<textarea value={secondary} disabled={busy} onChange={e=>setSecondary(e.target.value)}/></label>
-      <label>Position<select value={draft.position} disabled={busy} onChange={e=>patch({position:e.target.value as Lore['position']})}><option value="before-character">Before character</option><option value="after-character">After character</option></select></label>
-      <label>Priority<input type="number" value={draft.priority} disabled={busy} onChange={e=>patch({priority:Number(e.target.value)})}/></label>
-      <label>Order<input type="number" value={draft.order} disabled={busy} onChange={e=>patch({order:Number(e.target.value)})}/></label>
-      <label>Scan depth (messages)<input type="number" value={draft.scanDepth} disabled={busy} onChange={e=>patch({scanDepth:Number(e.target.value)})}/></label>
-      <label>Token budget (conservative UTF-8 byte bound)<input type="number" value={draft.tokenBudget} disabled={busy} onChange={e=>patch({tokenBudget:Number(e.target.value)})}/></label>
-      <div className="actions"><Button className="primary" disabled={busy||!!uncertain||!valid} onClick={()=>run(save)}>Save note</Button><Button disabled={busy} onClick={()=>setDraft(null)}>Close</Button></div>
-    </>:<p>Select a note or create one.</p>}</section></div>
-    <details className="lore-preview"><summary>Preview relevant saved notes</summary><div className="editor"><p>Preview reads saved lore and does not call AI.</p><label>Example context<textarea value={previewText} disabled={busy} onChange={e=>{setPreviewText(e.target.value);setPreview(null);}}/></label><Button disabled={busy||bytes(previewText).length>16384} onClick={()=>run(async()=>{const selection=await domain.current.request<Selection>('select-lore',{text:previewText});const bodies=await Promise.all(selection.entries.map(e=>readText(client,e.content)));if(alive.current)setPreview({...selection,bodies});})}>Preview selection</Button>
+    {uncertain&&<section className="atlas-warning"><p>Save result for {uncertain} is unknown.</p><Button disabled={busy} onClick={()=>run(async()=>{const saved=await domain.current.request<Item>('get-lore',{itemId:uncertain});await show(saved);setUncertain(null);setNotice('Saved record reread.');await list();})}>Reread record</Button></section>}
+    {draft&&!selected&&<div className="atlas-new-card">{form}</div>}
+    {!visible.length&&!draft&&!busy&&<div className="atlas-empty"><Icon name="book" size={32}/><h3>No lore notes yet</h3><p>Add lore that the narrator can recall when relevant.</p></div>}
+    <div className="atlas-grid" aria-label="Lore entries">
+      {visible.map(item=><AtlasCard key={item.id} title={item.name||'Untitled'} subtitle={item.constant?'Always relevant':item.keys.length?item.keys.slice(0,3).join(' · ')+(item.keys.length>3?' …':''):'Keyword match'} kind="book"
+        badge={{text:item.enabled?'Enabled':'Disabled',active:item.enabled}} expanded={!!draft&&selected?.id===item.id} disabled={blocked}
+        onToggle={()=>draft&&selected?.id===item.id?close():run(async()=>show(await domain.current.request<Item>('get-lore',{itemId:item.id})))}>{form}</AtlasCard>)}
+    </div>
+    {more&&<Button disabled={blocked} onClick={()=>run(()=>list(more))}>More notes</Button>}
+    <details className="lore-preview"><summary>Preview relevant saved notes</summary><div className="editor"><p>Preview reads saved lore and does not call AI.</p><label>Example context<textarea value={previewText} disabled={busy} onChange={e=>{setPreviewText(e.target.value);setPreview(null);}}/></label><Button disabled={blocked||bytes(previewText).length>16384} onClick={()=>run(async()=>{const selection=await domain.current.request<Selection>('select-lore',{text:previewText});const bodies=await Promise.all(selection.entries.map(e=>readText(client,e.content)));if(alive.current)setPreview({...selection,bodies});})}>Preview selection</Button>
       {preview&&<section>{preview.entries.length===0&&<p>No matching notes.</p>}{preview.entries.map((e,i)=><article key={e.id}><h3>{e.name||'Untitled'}</h3><p className="lore-body">{preview.bodies[i]}</p><small>{e.position}</small></article>)}{preview.truncated&&<small>{preview.omitted} entries omitted by the declared budget.</small>}</section>}
     </div></details>
   </div>;

@@ -15,11 +15,11 @@ spec.loader.exec_module(local)
 
 
 class LocalRunTests(unittest.TestCase):
-    def package(self, home, subject, name):
+    def package(self, home, subject, name, components=''):
         path = home / (name + '.rtw')
         with zipfile.ZipFile(path, 'w') as archive:
             archive.writestr('rtw.toml', 'format = 1\ncontent = "rintawa.extension@1"\nentry = "manifest.toml"\n')
-            archive.writestr('manifest.toml', f'id = "{subject}"\nname = "{name}"\nversion = "0.1.0"\n')
+            archive.writestr('manifest.toml', f'id = "{subject}"\nname = "{name}"\nversion = "0.1.0"\n' + components)
         digest = local.digest(path)
         stored = home / 'artifacts/sha256' / (digest[7:] + '.rtw')
         stored.parent.mkdir(parents=True, exist_ok=True)
@@ -29,8 +29,9 @@ class LocalRunTests(unittest.TestCase):
     def test_repoint_preserves_named_copies_settings_and_world_data(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            old = self.package(home, 'fixture.ai', 'old')
-            new = self.package(home, 'fixture.ai', 'new')
+            components = '\n[[components]]\nid = "runtime"\n[components.permissions]\nsecret-read = ["fixture.keep.*"]\n'
+            old = self.package(home, 'fixture.ai', 'old', components)
+            new = self.package(home, 'fixture.ai', 'new', components)
             other = self.package(home, 'third.party', 'custom')
             path = home / 'composition.toml'
             path.write_text(f'''schema = 8
@@ -43,20 +44,27 @@ subject = "fixture.ai"
 artifact = "{old}"
 slot = "one"
 instance-id = "stable-one"
+scope-id = "world:fixture"
 enabled = false
 [[activations]]
 subject = "fixture.ai"
 artifact = "{old}"
 slot = "two"
 instance-id = "stable-two"
+scope-id = "world:fixture"
 enabled = true
 [[activations]]
 subject = "third.party"
 artifact = "{other}"
 instance-id = "custom"
+scope-id = "world:fixture"
 [[preferences]]
 value = '{{"source":"{old}"}}'
 [[secret_read_grants]]
+scope-id = "world:fixture"
+instance-id = "stable-one"
+component-id = "runtime"
+path = "fixture.keep.key"
 entry-id = "synthetic-credential-reference"
 ''')
             before = tomllib.loads(path.read_text())
@@ -71,6 +79,45 @@ entry-id = "synthetic-credential-reference"
             self.assertEqual(database.read_bytes(), b'synthetic committed World data')
             self.assertFalse(local.refresh_profile(path, home, {'fixture.ai': new}))
 
+    def test_refresh_prunes_only_unrequested_permissions_and_repairs_prior_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            old_policy = """
+[[components]]
+id = "backend"
+[components.permissions]
+runtime = ["background-task", "http-request"]
+secret-read = ["old.*", "keep.*", "exact.key"]
+"""
+            new_policy = """
+[[components]]
+id = "backend"
+[components.permissions]
+runtime = ["background-task"]
+secret-read = ["keep.*", "exact.key", "new.*"]
+"""
+            old = self.package(home, 'fixture.ai', 'old', old_policy)
+            new = self.package(home, 'fixture.ai', 'new', new_policy)
+            path = home / 'composition.toml'
+            owner = 'scope-id = "world:fixture"\ninstance-id = "stable"\ncomponent-id = "backend"\n'
+            source = f'schema = 8\n[[activations]]\nsubject = "fixture.ai"\nartifact = "{old}"\nscope-id = "world:fixture"\ninstance-id = "stable"\n'
+            source += ''.join('\n[[runtime_permissions]]\n' + owner + f'permission = "{permission}"\n'
+                              for permission in ['background-task', 'http-request'])
+            source += '\n[[http_loopback_origins]]\n' + owner + 'origin = "http://127.0.0.1:5000"\n'
+            source += ''.join('\n[[secret_read_grants]]\n' + owner + f'path = "{key}"\nentry-id = "synthetic-reference"\n'
+                              for key in ['old.key', 'keep.key', 'keep_backup.key', 'keep', 'exact.key', 'exact.key.child'])
+            source += '\n[[preferences]]\n' + owner + 'key = "fixture.settings"\nvalue = "unchanged"\n'
+            for already_updated in [False, True]:
+                path.write_text(source.replace(old, new) if already_updated else source)
+                self.assertTrue(local.refresh_profile(path, home, {'fixture.ai': new}))
+                result = tomllib.loads(path.read_text())
+                self.assertEqual(result['activations'][0]['artifact'], new)
+                self.assertEqual([g['permission'] for g in result['runtime_permissions']], ['background-task'])
+                self.assertNotIn('http_loopback_origins', result)
+                self.assertEqual([g['path'] for g in result['secret_read_grants']], ['keep.key', 'exact.key'])
+                self.assertEqual(result['preferences'][0]['value'], 'unchanged')
+                self.assertFalse(local.refresh_profile(path, home, {'fixture.ai': new}))
+
     def test_unknown_schema_and_mismatched_identity_never_write(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -81,6 +128,18 @@ entry-id = "synthetic-credential-reference"
                 with self.assertRaises(RuntimeError):
                     local.refresh_profile(path, home, {'actual.package': artifact})
                 self.assertEqual(path.read_text(), source)
+
+    def test_invalid_replacement_identity_never_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            old = self.package(home, 'fixture.ai', 'old')
+            wrong = self.package(home, 'other.package', 'wrong')
+            path = home / 'composition.toml'
+            source = f'schema = 8\n[[activations]]\nsubject = "fixture.ai"\nartifact = "{old}"\nscope-id = "host"\ninstance-id = "fixture"\n'
+            path.write_text(source)
+            with self.assertRaisesRegex(RuntimeError, 'Replacement artifact/package mismatch'):
+                local.refresh_profile(path, home, {'fixture.ai': wrong})
+            self.assertEqual(path.read_text(), source)
 
     def test_only_new_stock_ui_gets_basic_background_lifecycle(self):
         old = {'components': [{'id': 'existing', 'kind': 'ui'}]}

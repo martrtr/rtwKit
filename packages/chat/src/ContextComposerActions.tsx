@@ -41,7 +41,7 @@ export function ContextComposerActions({ client, draft, revision, textarea, onAp
     const views = (await client.views()).filter(view => view.restoreKey.instanceId === action.provider.instanceId && view.restoreKey.componentId === action.provider.componentId && view.activation === action.provider.activation);
     if (!current.current.alive || current.current.draftId !== captured.draftId || draft.revision.toString() !== captured.draftRevision) throw Error('draft-changed');
     if (views.length !== 1) throw Error('view-unavailable');
-    await client.navigateView(views[0], proposal.state);
+    await client.openView(views[0], {state:proposal.state});
   };
   const invoke = async (action: MessageAction, shared: boolean) => {
     if (!client || busy || disabled || saved.length >= 8) return;

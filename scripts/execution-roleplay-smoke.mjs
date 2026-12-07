@@ -118,13 +118,13 @@ try{
  install('web-runtime',{runtime:['background-task','loopback-listen']});
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
- install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write'],settings:['background-task']});
+ install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  world=await freshWorld();const initialWorld=world,tavernWorld=await freshWorld(),wizardWorld=await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
  cli('grant-http-origin',ai,'backend',origin,'--scope','world:'+world);
  host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});host.stdout.on('data',b=>hostLog+=b);host.stderr.on('data',b=>hostLog+=b);
- const launch=await eventually(()=>{if(host.exitCode!==null)throw Error(hostLog);return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog)?.[0];},'Host launch',60000);
+ const launch=await eventually(()=>{if(host.exitCode!==null)throw Error(hostLog);return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog)?.[1];},'Host launch',60000);
  const profile=await mkdtemp(join(tmpdir(),'rtw-native-roleplay-chrome-'));
  chrome=spawn(process.env.CHROMIUM_BINARY??'chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{env:{...process.env,TMPDIR:'/tmp'},stdio:['ignore','ignore','pipe']});chrome.stderr.on('data',b=>chromeLog+=b);
  const port=await eventually(async()=>{try{return(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];}catch{return false;}},'Chromium');

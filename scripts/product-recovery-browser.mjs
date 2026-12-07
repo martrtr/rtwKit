@@ -5,7 +5,7 @@ import { verifyWorldWorkspaces } from './world-workspace-browser.mjs';
 import { verifyPanelShelf } from './workspace-panel-shelf-browser.mjs';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,readdir,stat,appendFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {CDP,eventually,pause,redact} from './browser-driver.mjs';
@@ -250,7 +250,7 @@ async function observeUiPhases(c){
   })()`,c);
 }
 const cli=(...args)=>{const r=spawnSync(core,['--home',home,...args],{encoding:'utf8'});assert.equal(r.status,0,redact(r.stderr));return r.stdout;};
-const install=(slug,permissions)=>{const id=/^instance = (.+)$/m.exec(cli('install',join(artifacts,slug+'.rtw')))[1];for(const [component,grants]of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',id,component,grant);};
+const install=(slug,permissions)=>{const id=/^instance = (.+)$/m.exec(cli('install',join(artifacts,slug+'.rtw')))[1];for(const [component,grants]of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',id,component,grant);return id;};
 const panel=selector=>eventually(async()=>(await cdp.panelContexts(selector))[0],selector,90000);
 const shot=async name=>{if(!externalCard)await writeFile(join(root,name+'.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));};
 const waitText=(s,c)=>eventually(async()=>(await cdp.body(c)).includes(s),s,90000);
@@ -331,14 +331,39 @@ async function observe(c,row,{cancel=false,screens=false,inspectScroll=false}={}
 }
 async function stopChild(child,signal){if(child&&child.exitCode===null&&child.signalCode===null){child.kill(signal);await Promise.race([new Promise(r=>child.once('exit',r)),pause(5000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}}
 try{
-  install('web-runtime',{runtime:['background-task','loopback-listen']});
+  const runtimeInstance=install('web-runtime',{runtime:['background-task','loopback-listen']});
   install('web-ui',{shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
   install('settings-ui',{settings:['background-task'],appearance:['background-task']});
   install('ai-provider',{backend:['background-task'],settings:['background-task','secret-prompt','credential-manage']});
+  if(process.env.RTWKIT_RECOVERY_VIEW_PRESENTATION==='1'){
+    assert.ok(!externalCard,'presentation regression uses synthetic fixtures only');
+    const probe=join(root,'presentation-probe.rtw');
+    const built=spawnSync('node',['scripts/build-panel-probe.mjs',probe],{env:{...process.env,RTWKIT_TEST_VIEW_PRESENTATION:'1'},encoding:'utf8'});
+    assert.equal(built.status,0,built.stderr);
+    const instance=/^instance = (.+)$/m.exec(cli('install',probe))[1];
+    cli('grant-runtime',instance,'probe','background-task');
+  }
+  const installStarted=Date.now();
   cli('package-install',join(artifacts,'TextRoleplay.rtw'));
+  const packageInstallMs=Date.now()-installStarted;
+  const preparedCache=process.env.RTWKIT_RECOVERY_EXPECT_PREPARED==='1';
+  async function compiledFiles(){
+    const entries=await readdir(join(home,'.wasmtime-cache','modules'),{recursive:true,withFileTypes:true});
+    return (await Promise.all(entries.filter(e=>e.isFile()&&!e.name.endsWith('.stats')).map(async e=>{
+      const file=join(e.parentPath,e.name),info=await stat(file);
+      return {file,size:info.size,mtimeMs:info.mtimeMs};
+    }))).sort((a,b)=>a.file.localeCompare(b.file));
+  }
+  const beforeCache=preparedCache?await compiledFiles():null;
+  if(preparedCache){
+    assert.ok(beforeCache.length>0,'template installation prepared native cache before the Host starts');
+    log('private local WASM cache populated during template installation, before Host or World creation');
+  }
+  if(process.env.RTWKIT_RECOVERY_EPHEMERAL_PORT==='1')await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtimeInstance)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
   host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:process.env.RTWKIT_RECOVERY_HOST_LOG??'info'},stdio:['ignore','pipe','pipe']});
   for(const s of[host.stdout,host.stderr])s.on('data',b=>hostLog+=b);
-  const launch=await eventually(()=>{if(host.exitCode!==null)throw Error('Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog)?.[0];},'host ready',60000);
+  const launch=await eventually(()=>{if(host.exitCode!==null)throw Error('Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog)?.[1];},'host ready',60000);
+  if(process.env.RTWKIT_RECOVERY_EPHEMERAL_PORT!=='1')assert.equal(launch,'http://127.0.0.1:44719/');assert.ok(!hostLog.includes('Rintawa browser launch (private'));
   chrome=spawn(process.env.CHROMIUM_BINARY??'/usr/bin/chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--no-first-run','--remote-debugging-port=0','--user-data-dir='+join(root,'chromium'),'about:blank'],{stdio:['ignore','ignore','pipe']});
   chrome.stderr.on('data',b=>chromeLog+=b);
   const port=await eventually(async()=>{try{return(await readFile(join(root,'chromium/DevToolsActivePort'),'utf8')).split('\n')[0];}catch{return false;}},'browser ready');
@@ -445,7 +470,36 @@ try{
     };
   }`});
   cdp.rootFrame=(await cdp.call('Page.navigate',{url:launch})).frameId;await cdp.waitShell();
+  assert.equal(await cdp.evaluate('location.href'),launch,'canonical stable URL after admission');
+  assert.ok(await cdp.evaluate('!!sessionStorage.getItem("rintawa.session")'),'internal session was established without a private link');
   sampling=setInterval(()=>void sample(),2000);
+  if(process.env.RTWKIT_RECOVERY_VIEW_PRESENTATION==='1'){
+    mark('view presentation');
+    await cdp.click('Panel Probe');
+    let probe=await panel('canvas');
+    await eventually(()=>cdp.evaluate('!!window.fixturePresentation',probe),'presentation fixture ready');
+    await cdp.evaluate(`(async()=>{const client=window.fixturePresentation,target=(await client.views()).find(v=>v.title==='Panel Probe');await client.openView(target,{presentation:'dialog',state:{marker:'dialog'}})})()`,probe);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".view-dialog-overlay dialog:modal")'),'extension opens dialog');
+    const modalProbe=await eventually(async()=>{
+      for(const frame of await cdp.panelContexts('canvas'))if(await cdp.evaluate('window.fixturePresentation?.initialState.marker==="dialog"',frame))return frame;
+    },'modal receives initial view state');
+    assert.equal((await cdp.panelContexts('canvas')).length,2,'separate Home and modal bindings');
+    assert.equal(await cdp.evaluate(`window.fixturePresentation.request('ui.close-view',{id:'another'}).then(()=> 'unexpected',error=>error.code)`,modalProbe),'invalid-request','close cannot select another binding');
+    await cdp.evaluate(`(()=>{void window.fixturePresentation.closeView().catch(error=>{document.querySelector('#result').textContent=error.message;});return true})()`,modalProbe);
+    await eventually(async()=>(await cdp.panelContexts('canvas')).length===1,'closing modal releases only its frame');
+    assert.equal(await cdp.evaluate('!!window.fixturePresentation',probe),true);
+    log('extension dialog mount and close verified');
+    // The panel request deliberately remounts its own source frame. Do not
+    // await a CDP evaluation in an execution context that is being retired.
+    await cdp.evaluate(`(()=>{const client=window.fixturePresentation;void client.views().then(views=>client.openView(views.find(v=>v.title==='Panel Probe'),{presentation:'panel',state:{marker:'panel'}})).catch(error=>{document.querySelector('#result').textContent=error.message;});return true})()`,probe);
+    const homeProbe=await eventually(async()=>{
+      for(const frame of await cdp.panelContexts('canvas'))if(await cdp.evaluate('window.fixturePresentation?.initialState.marker==="panel"',frame))return frame;
+    },'same view opens as full Home panel with new state');
+    assert.equal(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),false);
+    await cdp.evaluate(`(()=>{void window.fixturePresentation.closeView().catch(()=>{});return true})()`,homeProbe);
+    await eventually(async()=>(await cdp.panelContexts('canvas')).length===0,'extension closes its own Home presentation');
+    log('ordinary extension opens a single view as dialog or Home panel; modal cleanup preserves underlying binding and state is delivered');
+  }
   mark('provider setup');
   await shot('00-home');
   await cdp.openSettingsSection('Ai Provider');
@@ -482,7 +536,11 @@ try{
   }
   const wizard=await panel('.narrator-app');await waitText('Tavern Character Card',wizard);
   if(startupOnly){
-    const timing=[{kind:'fresh-create-and-activate',elapsedMs:Date.now()-createStarted}];
+    const createAck=cdp.worldCalls.find(row=>row.method==='world-sessions.create-from-template-with-permissions'&&row.ok&&row.receivedAt>=createStarted);
+    assert.ok(createAck,'durable creation acknowledgement');
+    const timing=[{kind:'template-package-install',elapsedMs:packageInstallMs},
+      {kind:'fresh-create-publication',elapsedMs:createAck.receivedAt-createStarted},
+      {kind:'fresh-create-and-activate',elapsedMs:Date.now()-createStarted}];
     if(duringPreparation!==null)timing.push({kind:'home-read-during-preparation',elapsedMs:duringPreparation});
     if(process.env.RTWKIT_RECOVERY_RECONNECT==='1'){
       mark('actual socket closure and automatic reconnect');
@@ -515,14 +573,18 @@ try{
       const offset=hostLog.length, started=Date.now();
       host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:process.env.RTWKIT_RECOVERY_HOST_LOG??'info'},stdio:['ignore','pipe','pipe']});
       for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
-      const secondLaunch=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog.slice(offset))?.[0];},'second Host ready',60000);
+      const secondLaunch=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog.slice(offset))?.[1];},'second Host ready',60000);
       cdp.rootFrame=(await cdp.call('Page.navigate',{url:secondLaunch})).frameId;await cdp.waitShell();
       await cdp.click('Open world Recovery library');
       const activation=Date.now();await cdp.click('Start World');
       const current=await panel('.narrator-app');await waitText('Tavern Character Card',current);
       timing.push({kind:'second-host-activate',elapsedMs:Date.now()-activation,hostAndActivationMs:Date.now()-started});
     }
-    await writeFile(join(root,'startup-timing.json'),JSON.stringify({timing,shellErrors:errs},null,2));
+    if(preparedCache){
+      assert.deepEqual(await compiledFiles(),beforeCache,'World creation and subsequent Host/World restarts reuse the prepared machine code without rewriting it');
+      log('native compiled cache files unchanged across creation and restarts');
+    }
+    await writeFile(join(root,'startup-timing.json'),JSON.stringify({timing,shellErrors:errs,preparedCodeFiles:beforeCache?.length??null},null,2));
     assert.equal(requests.filter(r=>r.method==='POST').length,0);
     log('cold creation and two actual World restarts measured without model calls');
   } else {
@@ -746,6 +808,82 @@ try{
   else await waitText(card.data.first_mes,chat);
   await ready(chat);await shot('02-opening');
   log('create world, import card and start with no manual character, scene or execution configuration');
+  if(process.env.RTWKIT_RECOVERY_SETTINGS_SCOPES==='1'){
+    assert.ok(!externalCard,'settings scope fixture uses synthetic data');
+    await cdp.setInput('.composer textarea','Unsent settings scope draft',chat);
+    const before=cdp.worldCommands.filter(row=>row.method==='world-sessions.set-active').length;
+    const scopeState=()=>cdp.evaluate(`(()=>{const nav=document.querySelector('.settings-scope-picker'),items=[...nav.querySelectorAll('[role=menuitemradio]')];return items.length?items.map(b=>({label:b.querySelector('span').textContent,active:b.getAttribute('aria-checked')})):[{label:nav.querySelector('.settings-scope-label').textContent,active:'true'}];})()`);
+    await cdp.openSettings();
+    let renderer=await panel('.settings-layout');
+    await waitText('Execution',renderer);await waitText('Ai Provider',renderer);
+    assert.equal((await cdp.body(renderer)).includes('Appearance'),false);
+    assert.deepEqual(await scopeState(),[{label:'General',active:'false'},{label:'Recovery library',active:'true'}]);
+    await cdp.click('Ai Provider',renderer);
+    let scoped=await panel('.ai-settings');
+    await eventually(()=>cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),'World-specific AI choice');
+    await waitText('Deterministic local fixture',scoped);
+    await shot('world-settings-scope');
+    await cdp.click('Settings scope');
+    await eventually(()=>cdp.evaluate('!!document.querySelector("#settings-scope-menu:popover-open")'),'custom scope popup');
+    const menuStyle=await cdp.evaluate(`(()=>{const e=document.querySelector('#settings-scope-menu'),s=getComputedStyle(e);return {background:s.backgroundColor,radius:s.borderRadius,selected:e.querySelector('[aria-checked=true] span').textContent,check:!!e.querySelector('[aria-checked=true] svg')};})()`);
+    assert.notEqual(menuStyle.background,'rgba(0, 0, 0, 0)');assert.equal(menuStyle.radius,'9px');assert.equal(menuStyle.selected,'Recovery library');assert.equal(menuStyle.check,true);
+    await shot('world-settings-popup');
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    await eventually(()=>cdp.evaluate('!document.querySelector("#settings-scope-menu:popover-open")&&!!document.querySelector(".view-dialog-overlay dialog:modal")'),'Escape closes popup without closing Settings');
+    renderer=await cdp.openSettingsSection('Appearance','general');
+    assert.equal((await cdp.body(renderer)).includes('Execution'),false);
+    const appearance=await panel('#settings-theme');
+    await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'General Appearance connected');
+    await cdp.evaluate(`(()=>{const e=document.querySelector('#settings-theme');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'light');e.dispatchEvent(new Event('change',{bubbles:true}));})()`,appearance);
+    await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"'),'global theme from World settings');
+    await cdp.click('Ai Provider',renderer);scoped=await panel('.ai-settings');
+    await waitText('Deterministic local fixture',scoped);
+    assert.equal(await cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),false);
+    await shot('general-settings-scope');
+    renderer=await cdp.openSettingsSection('Ai Provider','world');
+    scoped=await panel('.ai-settings');await eventually(()=>cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),'World AI restored');
+    assert.equal(await cdp.evaluate('document.querySelector(".composer textarea").value',chat),'Unsent settings scope draft');
+    assert.equal(cdp.worldCommands.filter(row=>row.method==='world-sessions.set-active').length,before);
+    await cdp.click('Open as panel');
+    await eventually(()=>cdp.evaluate('!document.querySelector(".view-dialog-overlay")&&!!document.querySelector(".workspace-tab[title=Settings]")'),'same Settings view opens in Dockview');
+    renderer=await panel('.settings-layout');await waitText('Execution',renderer);
+    assert.equal((await cdp.body(renderer)).includes('Appearance'),false);
+    const beforeDialog=await cdp.evaluate(`[...document.querySelectorAll('.workspace-tab')].map(e=>e.dataset.panelId)`);
+    await cdp.panelMenu('Settings','Open as dialog');
+    await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===2,'same exact Settings view has independent dialog binding');
+    assert.ok(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay dialog:modal")'));
+    // Chromium's native dialog close watcher uses the actual Escape virtual key.
+    await cdp.evaluate(`document.querySelector('.view-dialog-overlay button[aria-label="Close dialog"]').focus()`);
+    await cdp.call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+    await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===1&&!await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),'Escape releases only dialog mount');
+    assert.deepEqual(await cdp.evaluate(`[...document.querySelectorAll('.workspace-tab')].map(e=>e.dataset.panelId)`),beforeDialog,'dialog did not alter dock layout');
+    await cdp.middleClosePanel('Settings');await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===0,'closing Settings panel releases its own frame');
+    await cdp.openPanel('Chat');
+    assert.equal(await cdp.evaluate('document.querySelector(".composer textarea").value',chat),'Unsent settings scope draft');
+    log('Settings uses the same view in a modal and Dockview; nested bindings and close/Escape preserve the existing workspace');
+    await cdp.setInput('.composer textarea','',chat);
+    await cdp.click('Stop World');await cdp.waitText('Start World');
+    await cdp.openSettings();renderer=await panel('.settings-layout');await waitText('Appearance',renderer);await waitText('Ai Provider',renderer);
+    assert.deepEqual(await scopeState(),[{label:'General',active:'true'}]);
+    assert.equal((await cdp.body(renderer)).includes('Execution'),false);
+    await cdp.click('Ai Provider',renderer);scoped=await panel('.ai-settings');
+    await waitText('Deterministic local fixture',scoped);
+    assert.equal(await cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),false);
+    assert.equal(await cdp.evaluate('document.documentElement.style.colorScheme',scoped),'light');
+    await shot('stopped-world-general-settings');
+    await cdp.click('Close dialog');
+    await cdp.click('Home');await cdp.openSettings();renderer=await panel('.settings-layout');
+    await waitText('Appearance',renderer);assert.deepEqual(await scopeState(),[{label:'General',active:'true'}]);
+    await cdp.click('Open as panel');
+    await eventually(()=>cdp.evaluate('!document.querySelector(".view-dialog-overlay")&&document.querySelector(".home-apps button[aria-current=page]")?.textContent==="Settings"'),'General Settings opens as Home panel');
+    renderer=await panel('.settings-layout');await waitText('Appearance',renderer);
+    await cdp.click('Worlds');
+    await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===0,'Home Settings panel closes when choosing Worlds');
+    await cdp.openWorld('Recovery library');await cdp.click('Start World');
+    chat=await panel('.chat');await ready(chat);await waitText(card.data.first_mes,chat);
+    log('General and World settings switch without navigation, preserve Chat draft and lifecycle; stopped World and Home use General; theme and shared AI catalog remain available');
+  }
   if(process.env.RTWKIT_RECOVERY_CHARACTER_EDITOR==='1'){
     assert.ok(!externalCard);
     await cdp.openPanel('Characters');
@@ -810,7 +948,7 @@ try{
     const offset=hostLog.length;
     host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
     for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
-    const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog.slice(offset))?.[0];},'second Host ready',60000);
+    const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog.slice(offset))?.[1];},'second Host ready',60000);
     cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();await cdp.waitText('Start World');
     await eventually(logo,'logo after cold Host restart without activating World',30000);
     assert.equal((await cdp.panelContexts('.chat')).length,0);
@@ -850,7 +988,7 @@ try{
         const offset=hostLog.length;
         host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
         for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
-        const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(hostLog.slice(offset))?.[0];},'second Host ready',60000);
+        const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog.slice(offset))?.[1];},'second Host ready',60000);
         cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();
       }});
     chat=await panel('.chat');await ready(chat);
@@ -859,16 +997,36 @@ try{
   if(process.env.RTWKIT_RECOVERY_ATLAS_NAV==='1'){
     assert.ok(!externalCard,'Atlas navigation uses an isolated synthetic fixture');
     assert.equal((await cdp.panelContexts('.world-atlas')).length,0,'Atlas is not yet open');
-    await eventually(()=>cdp.evaluate(`!!document.querySelector('.world-apps button[title="Open World Atlas"]')`),'closed Atlas is visible in World app navigation');
+    await cdp.openLauncher();
+    await eventually(()=>cdp.evaluate(`!!document.querySelector('.workspace-launcher-menu:popover-open button[title="Open World Atlas"]')`),'closed Atlas is visible in World app navigation');
     await cdp.openPanel('World Atlas');
     const atlas=await panel('.world-atlas');
     await cdp.click('New location',atlas);
     await cdp.setInput('.editor input','Fixture North Hall',atlas);
     await cdp.setInput('.editor textarea','A quiet fictional hall.',atlas);
     await cdp.click('Save',atlas);
-    await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.world-atlas nav .row strong')].some(e=>e.textContent==="Fixture North Hall")`,atlas),'saved native Atlas location');
+    await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.atlas-card strong')].some(e=>e.textContent==="Fixture North Hall")`,atlas),'saved native Atlas location');
+    await cdp.click('Fixture North Hall',atlas);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".atlas-card.selected .editor")',atlas),'location expands in its own card');
+    await cdp.setInput('.atlas-card.selected textarea','Updated fictional hall.',atlas);
+    await cdp.click('Save',atlas);
+    await eventually(()=>cdp.evaluate('!document.querySelector("#atlas-locations .atlas-card.selected")&&document.querySelectorAll("#atlas-locations .atlas-card").length>=1',atlas),'location saved and collapsed');
+    await cdp.click('New location',atlas);
+    await cdp.setInput('#atlas-locations .editor input','Fixture South Garden',atlas);
+    await cdp.click('Save',atlas);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".atlas-card strong")].some(e=>e.textContent==="Fixture South Garden")',atlas),'second location card');
+    await shot('atlas-location-cards');
     await cdp.click('Lorebook',atlas);
-    await eventually(()=>cdp.evaluate('!![...document.querySelectorAll("h1")].find(e=>e.textContent==="World Atlas · Lorebook"&&e.getClientRects().length)',atlas),'Atlas lorebook visible');
+    await eventually(()=>cdp.evaluate('!!document.querySelector("#atlas-lore:not([hidden])")',atlas),'Atlas lorebook visible');
+    await cdp.click('New note',atlas);
+    await cdp.setInput('[aria-label="Lore editor"] input','Fixture Lore',atlas);
+    await cdp.setInput('.lore-content-input','A fictional history of the garden.',atlas);
+    await cdp.click('Save note',atlas);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll("#atlas-lore .atlas-card strong")].some(e=>e.textContent==="Fixture Lore")',atlas),'saved lore note');
+    await cdp.click('Fixture Lore',atlas);
+    await eventually(()=>cdp.evaluate('!!document.querySelector("#atlas-lore .atlas-card.selected .editor")',atlas),'lore expands within original card');
+    await shot('atlas-lore-editor');
+    await cdp.click('Close',atlas);
     await cdp.openPanel('Chat');await cdp.openPanel('World Atlas');
     assert.equal((await cdp.panelContexts('.world-atlas')).length,1,'reopening Atlas focuses existing panel');
     await shot('atlas-navigation');
@@ -927,6 +1085,21 @@ try{
     }
   }
   await shot('05-normal');log(normalCount+' visible streamed turns committed without duplicate previews');
+  if(process.env.RTWKIT_RECOVERY_BRANCH_TITLES==='1'){
+    const original=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',chat);
+    const titles=[];
+    for(let i=0;i<2;i++){
+      turn++;const regen={turn,mode,started:Date.now(),message:'Regenerate'};turns.push(regen);
+      await cdp.evaluate('[...document.querySelectorAll("article.message details summary")].at(-1).click()',chat,true);
+      await cdp.click('Regenerate',chat);
+      await observe(chat,regen);
+      const title=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',chat);
+      assert.equal(title.slice(0,-10),original);assert.match(title,/ · #[0-9A-F]{6}$/);titles.push(title);
+    }
+    assert.notEqual(titles[0],titles[1]);await shot('chat-branch-titles');
+    log('Consecutive real regenerations retain one short suffix: '+titles.join(', '));
+  }
+
   if(process.env.RTWKIT_RECOVERY_RATE_COOLDOWN==='1'){
     assert.equal(process.env.RTWKIT_RECOVERY_SCENARIO,'normal-only');
     mark('provider Retry-After cooldown');

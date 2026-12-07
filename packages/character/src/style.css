@@ -1,4 +1,4 @@
-.characters { height: 100%; overflow: auto; color: var(--rtw-text,#eee); background: var(--rtw-background,#000); font-family: system-ui,sans-serif; }
+.characters { height: 100%; overflow: auto; color: var(--rtw-text,#eee); background: var(--rtw-background,#000); font-family: var(--rtw-font-family,system-ui,sans-serif); }
 .character-header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 24px; border-bottom:1px solid var(--rtw-border,#222); }
 .character-heading,.character-actions,.profile-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .character-heading h1 { margin:0; font-size:18px; }

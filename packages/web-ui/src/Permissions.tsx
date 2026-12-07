@@ -3,7 +3,7 @@ import { BridgeError, resolveView, type RootBridge, type View, type PermissionRe
 import { Button, Dialog, Status } from '@rintawa/ui';
 type Snapshot = { target: { scopeId: string; instanceId: string; componentId: string; artifact: string; activation: string }; requested: string[]; requestedSecretRead: string[]; granted: string[]; httpOrigins: string[]; secretRead: string[] };
 type Choice = { kind: 'runtime' | 'origin' | 'secret'; value: string; label: string; checked: boolean };
-const labels: Record<string, string> = { 'http-request': 'Connect to servers', 'published-preference-read': 'Read shared configuration', 'published-preference-write': 'Change shared settings for all worlds', 'user-resource-read': 'Read selected files', 'background-task': 'Run background work' };
+const labels: Record<string, string> = { 'http-request': 'Connect to servers', 'shared-credential-read': 'Use shared provider credentials', 'published-preference-read': 'Read shared configuration', 'published-preference-write': 'Change shared settings for all worlds', 'user-resource-read': 'Read selected files', 'background-task': 'Run background work' };
 export function Permissions({ bridge, source, scopeTitle, close }: { bridge: RootBridge; source: { view: View; request: PermissionRequest }; scopeTitle: string; close: () => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null); const [choices, setChoices] = useState<Choice[]>([]);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [unknown, setUnknown] = useState(false); const [attempt, setAttempt] = useState(0);

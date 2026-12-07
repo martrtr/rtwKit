@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CDP, eventually, pause, redact } from './browser-driver.mjs';
@@ -11,7 +11,7 @@ if (!core || !artifacts) throw Error('Set RINTAWA_BINARY and RTWKIT_SMOKE_ARTIFA
 const root = await mkdtemp(join(tmpdir(), 'rtwkit-provider-keys-')), home = join(root, 'home'), checks = [];
 let host, chrome, cdp, hostOutput = '', authorized = 0, plain = 0, optionalAuthenticated = 0;
 const first = 'synthetic-first-a82f', second = 'synthetic-second-b91c', rotated = 'synthetic-rotated-f29d', replacement = 'synthetic-replacement-f29d';
-let expected = first; const inventoryRequests = [];
+let expected = first; let largeInventory = false; const inventoryRequests = [];
 const server = createServer((request, response) => {
   response.setHeader('content-type', 'application/json');
   inventoryRequests.push({method: request.method, url: request.url, authenticated: request.headers.authorization === `Bearer ${expected}`});
@@ -19,10 +19,12 @@ const server = createServer((request, response) => {
     if (request.headers.authorization === undefined) plain++;
     else if (request.headers.authorization === `Bearer ${expected}`) optionalAuthenticated++;
     else {response.writeHead(401); response.end('{}'); return;}
-    response.end('{"data":[{"id":"synthetic-model"}]}'); return;
+    response.end('{"data":[{"id":"synthetic-model","name":"Synthetic Friendly","owned_by":"Fixture Lab","context_length":128000}]}'); return;
   }
   if (request.headers.authorization !== `Bearer ${expected}`) { response.writeHead(401); response.end('{}'); return; }
-  authorized++; response.end('{"data":[{"id":"synthetic-model"}]}');
+  authorized++;
+  if (largeInventory) {response.end(JSON.stringify({data:Array.from({length:700},(_,i)=>({id:'provider/model-'+String(i).padStart(4,'0'),name:'Model '+i,owned_by:'Example Lab'}))}));return;}
+  response.end('{"data":[{"id":"synthetic-model","name":"Synthetic Friendly","owned_by":"Fixture Lab","context_length":128000}]}');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -35,7 +37,7 @@ const install = (slug, permissions) => {
 const start = async () => {
   let output = ''; host = spawn(core, ['--home', home, 'run'], {env: {...process.env, RUST_LOG: 'info'}, stdio: ['ignore', 'pipe', 'pipe']});
   for (const stream of [host.stdout, host.stderr]) stream.on('data', bytes => { output += bytes; hostOutput += bytes; });
-  return eventually(() => { if (host.exitCode !== null) throw Error('Host exited'); return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(output)?.[0]; }, 'Host launch', 30000);
+  return eventually(() => { if (host.exitCode !== null) throw Error('Host exited'); return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(output)?.[1]; }, 'Host launch', 30000);
 };
 const stop = async () => { if (host && host.exitCode === null) { host.kill('SIGINT'); await Promise.race([new Promise(resolve => host.once('exit', resolve)), pause(10000)]); if (host.exitCode === null) host.kill('SIGKILL'); assert.equal(host.exitCode, 0); } };
 const open = async () => { await cdp.openSettingsSection('Ai Provider'); return eventually(async () => (await cdp.panelContexts('.ai-settings'))[0], 'AI settings'); };
@@ -51,12 +53,11 @@ const closeKeys = async frame => {
 };
 const edit = async frame => { await cdp.click('Edit', frame); await eventually(() => cdp.evaluate('!!document.querySelector("#ai-api-key")', frame), 'credential input'); };
 try {
-  cli('secret-backend', 'local-file');
-  install('web-runtime', {runtime: ['background-task', 'loopback-listen']});
+  const runtime = install('web-runtime', {runtime: ['background-task', 'loopback-listen']});
   install('web-ui', {shell: ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write'], home: ['background-task', 'world-session-read']});
   install('settings-ui', {settings: ['background-task'], appearance: ['background-task']});
-  const owner = install('ai-provider', {backend: ['background-task', 'http-request', 'published-preference-read', 'published-preference-write'], settings: ['background-task', 'secret-prompt']});
-  cli('grant-http-origin', owner, 'backend', origin);
+  const owner = install('ai-provider', {backend: ['background-task', 'http-request', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], settings: ['background-task', 'secret-prompt']});
+ await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
   let launch = await start();
   chrome = spawn('/usr/bin/chromium', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${join(root, 'chromium')}`, 'about:blank'], {stdio: ['ignore', 'ignore', 'ignore']});
   const port = await eventually(async () => { try { return (await readFile(join(root, 'chromium/DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch { return null; } }, 'debugger');
@@ -73,18 +74,75 @@ try {
   }`});
   cdp.rootFrame = (await cdp.call('Page.navigate', {url: launch})).frameId; await cdp.waitShell();
   let frame = await open();
-  await cdp.click('Add provider', frame); await cdp.click('Ollama', frame);
+  await cdp.click('Add provider', frame);
+  await eventually(() => cdp.evaluate('document.querySelectorAll(".ai-provider-row").length > 30', frame), 'expanded provider catalog');
+  await eventually(() => cdp.evaluate('[...document.querySelectorAll(".ai-provider-logo img")].every(img => img.complete && img.naturalWidth > 0)', frame), 'local provider logos loaded');
+  await cdp.evaluate('[...document.querySelectorAll(".ai-picker-filters button")].find(button => button.textContent.startsWith("Local ")).click()', frame);
+  await eventually(() => cdp.evaluate('[...document.querySelectorAll(".ai-provider-row")].every(row => row.textContent.includes("Local")) && document.querySelectorAll(".ai-provider-row").length > 1', frame), 'local capability filter');
+  // Force the real CSS :hover state on the selected chip, not a simulated class.
+  await cdp.call('DOM.enable', {}, frame.sessionId);
+  await cdp.call('CSS.enable', {}, frame.sessionId);
+  await cdp.call('DOM.getDocument', {}, frame.sessionId);
+  const chip = await cdp.call('Runtime.evaluate', {expression:'document.querySelector(".ai-picker-filters button[aria-pressed=true]")',contextId:frame.id}, frame.sessionId);
+  const {nodeId} = await cdp.call('DOM.requestNode', {objectId:chip.result.objectId}, frame.sessionId);
+  const selectedColors = () => cdp.evaluate('(()=>{const c=getComputedStyle(document.querySelector(".ai-picker-filters button[aria-pressed=true]"));return [c.color,c.backgroundColor,c.borderColor]})()', frame);
+  const colors = await selectedColors();
+  await cdp.call('CSS.forcePseudoState', {nodeId,forcedPseudoClasses:['hover']}, frame.sessionId);
+  assert.deepEqual(await selectedColors(), colors, 'hover retains selected tag foreground/background');
+  await cdp.call('CSS.forcePseudoState', {nodeId,forcedPseudoClasses:[]}, frame.sessionId);
+  const pickerWidth = await cdp.evaluate('document.querySelector(".ai-provider-picker dialog").getBoundingClientRect().width', frame);
+  const filterPosition = () => cdp.evaluate('JSON.stringify([...document.querySelectorAll(".ai-picker-filters button")].map(button => {const {x,y,width,height}=button.getBoundingClientRect();return [x,y,width,height];}))', frame);
+  const beforeFilters = await filterPosition();
+  await cdp.evaluate('[...document.querySelectorAll(".ai-picker-filters button")].find(button => button.textContent.startsWith("Embeddings ")).click()', frame);
+  await eventually(() => cdp.evaluate('document.querySelectorAll(".ai-picker-filters button[aria-pressed=true]").length === 2 && document.querySelectorAll(".ai-provider-row").length > 0 && [...document.querySelectorAll(".ai-provider-row")].every(row => row.textContent.includes("Local") && row.textContent.includes("Embeddings"))', frame), 'combined capability filters');
+  assert.equal(await filterPosition(), beforeFilters, 'tag buttons stay in place when results change');
+  await cdp.evaluate('[...document.querySelectorAll(".ai-picker-filters button")].find(button => button.textContent.startsWith("Local ")).click()', frame);
+  await eventually(() => cdp.evaluate('document.querySelectorAll(".ai-picker-filters button[aria-pressed=true]").length === 1 && [...document.querySelectorAll(".ai-provider-row")].some(row => row.getAttribute("aria-label") === "BotHub")', frame), 'deselect only one tag');
+  await cdp.evaluate('[...document.querySelectorAll(".ai-picker-filters button")].find(button => button.textContent.startsWith("All ")).click()', frame);
+  await cdp.setInput('input[aria-label="Search providers"]', 'image2video', frame);
+  await eventually(() => cdp.evaluate('[...document.querySelectorAll(".ai-provider-row")].every(row => row.textContent.includes("Image-to-video")) && document.querySelectorAll(".ai-provider-row").length > 1', frame), 'modality search');
+  await cdp.setInput('input[aria-label="Search providers"]', 'bothub.chat', frame);
+  await eventually(() => cdp.evaluate('document.querySelectorAll(".ai-provider-row").length === 1', frame), 'BotHub search');
+  await cdp.click('BotHub', frame);
+  assert.equal(await cdp.evaluate('document.querySelector("#ai-url").value', frame), 'https://bothub.chat/api/v2/openai/v1');
+  await eventually(() => cdp.evaluate('document.querySelector(".ai-provider-editor dialog").open', frame), 'provider editor open');
+  assert.equal(await cdp.evaluate('document.querySelector(".ai-provider-editor dialog").getBoundingClientRect().width', frame), pickerWidth, 'both steps use the same width');
+  await cdp.click('Back to providers', frame);
+  await eventually(() => cdp.evaluate('document.querySelector(".ai-provider-picker dialog").open && document.querySelector(".ai-picker-search input").value === "bothub.chat"', frame), 'back arrow preserves provider search');
+  await cdp.click('BotHub', frame);
+  await cdp.click('Cancel', frame);
+  await cdp.click('Add provider', frame);
+  await eventually(() => cdp.evaluate('document.querySelectorAll(".ai-provider-row").length > 30', frame), 'picker resets search');
+  await cdp.click('Ollama', frame);
+  checks.push('Provider catalog search, combined filters, stable tag positions, equal dialog widths, preset URL and reopening work.');
   await cdp.waitText('Allow key access…', frame);
   await cdp.click('Allow key access…', frame);await cdp.waitText('Allow selected');await cdp.click('Allow selected');
   await eventually(()=>cdp.evaluate('![...document.querySelectorAll("button")].some(b=>b.textContent==="Allow key access…")',frame),'credential permission notification refreshes key field');
   checks.push('An existing secret-prompt grant does not authorize inline CRUD; explicit credential-manage approval enables it live.');
 
   await cdp.setInput('#ai-label', 'OpenAI', frame); await cdp.setInput('#ai-url', `${origin}/openai/v1`, frame);
+  await cdp.waitText('Permission required', frame);
+  assert.equal(inventoryRequests.length, 0, 'no HTTP access before consent');
+  assert.ok(!(await cdp.body(frame)).includes('Allow access…'));
+  if (!await cdp.evaluate('document.querySelector("#ai-model").getAttribute("aria-expanded")==="true"', frame)) await cdp.click('Show models', frame);
+  await cdp.waitText('Allow access'); await cdp.waitText(origin);
+  await cdp.click('Cancel');
+  await pause(500);
+  assert.equal(inventoryRequests.length, 0, 'cancellation does not admit HTTP');
+  assert.ok(!(await cdp.evaluate('[...document.querySelectorAll("dialog:modal h2")].some(h => h.textContent === "Allow access")')), 'no repeated prompt');
+  await cdp.click('Refresh models', frame);
+  await cdp.waitText('Allow selected'); await cdp.click('Allow selected');
+  await cdp.waitText('Authentication failed', frame);
+  await cdp.evaluate('document.querySelector("#ai-api-key").focus()', frame);
+  checks.push('First model discovery requests only missing local server consent; cancellation preserves the draft and refresh retries explicitly.');
   assert.equal(await cdp.evaluate('document.querySelector("#ai-api-key").type', frame), 'password');
   assert.equal(await cdp.evaluate('document.querySelector("#ai-auth")', frame), null);
   await eventually(() => cdp.evaluate('!document.querySelector("#ai-api-key").disabled', frame), 'optional key input ready');
   await cdp.setInput('#ai-api-key', first, frame); await cdp.waitText('Models loaded', frame);
-  assert.deepEqual(await cdp.evaluate('[...document.querySelector("#ai-model-choice").options].slice(1).map(option => option.value)', frame), ['synthetic-model']);
+  if (!await cdp.evaluate('document.querySelector("#ai-model").getAttribute("aria-expanded")==="true"', frame)) await cdp.click('Show models', frame);
+  assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".ai-model-option")].map(option => option.dataset.modelId)', frame), ['synthetic-model']);
+  assert.ok((await cdp.body(frame)).includes('Fixture Lab'));
+  assert.ok((await cdp.body(frame)).includes('128K context'));
   assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value', frame), '');
   assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-connections article").length', frame), 0);
   assert.ok(!cli('secret-list').includes('OpenAI'), 'discovery does not persist a draft key');
@@ -95,13 +153,35 @@ try {
   await cdp.setInput('#ai-api-key', ' ' + first, frame); await cdp.waitText('Invalid API key', frame);
   assert.equal(inventoryRequests.length, beforeInvalidKey, 'invalid key is rejected before HTTP');
   await cdp.setInput('#ai-api-key', 'synthetic-wrong', frame); await cdp.waitText('Authentication failed', frame);
-  assert.equal(await cdp.evaluate('document.querySelector("#ai-model-choice").options.length', frame), 1, 'old model choices are cleared when credentials change');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-model-option").length', frame), 0, 'old model choices are cleared when credentials change');
   await cdp.setInput('#ai-api-key', first, frame); await cdp.waitText('Models loaded', frame);
   const beforeModelChoice = inventoryRequests.length;
-  await cdp.evaluate('(()=>{const select=document.querySelector("#ai-model-choice");select.value="synthetic-model";select.dispatchEvent(new Event("change",{bubbles:true}));})()', frame);
+  await cdp.setInput('#ai-model', 'fixture lab', frame);
+  await eventually(() => cdp.evaluate('document.querySelector(".ai-model-option")?.dataset.modelId==="synthetic-model"', frame), 'metadata model search');
+  await cdp.evaluate('document.querySelector("#ai-model").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));', frame);
+  await eventually(() => cdp.evaluate('!!document.querySelector(".ai-model-option[aria-selected=true]")', frame), 'keyboard highlight');
+  await cdp.evaluate('document.querySelector("#ai-model").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));', frame);
+  assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value', frame), 'synthetic-model');
   await pause(600); assert.equal(inventoryRequests.length, beforeModelChoice, 'choosing a model does not restart discovery');
+  largeInventory = true;
+  await cdp.click('Refresh models', frame); await cdp.waitText('700 models available', frame);
+  if (!await cdp.evaluate('document.querySelector("#ai-model").getAttribute("aria-expanded")==="true"', frame)) await cdp.click('Show models', frame);
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-model-option").length', frame), 100);
+  const dropdownHeight = await cdp.evaluate('document.querySelector(".ai-model-suggestions").getBoundingClientRect().height', frame);
+  await cdp.setInput('#ai-model', 'model-0699', frame);
+  await eventually(() => cdp.evaluate('document.querySelectorAll(".ai-model-option").length===1 && document.querySelector(".ai-model-option").dataset.modelId==="provider/model-0699"', frame), 'search includes final model in 700 entry inventory');
+  assert.equal(await cdp.evaluate('document.querySelector(".ai-model-suggestions").getBoundingClientRect().height', frame), dropdownHeight, 'dropdown stays stable when search narrows');
+  await cdp.evaluate('document.querySelector(".ai-model-option").click()', frame);
+  assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value', frame), 'provider/model-0699');
+  largeInventory = false;
+  await cdp.click('Refresh models', frame); await cdp.waitText('1 models available', frame);
+  await cdp.setInput('#ai-model', 'synthetic-model', frame);
+  await eventually(() => cdp.evaluate('!!document.querySelector(".ai-model-option")', frame), 'refreshed model inventory');
+  await cdp.evaluate('document.querySelector(".ai-model-option").click()', frame);
+  checks.push('A 700-model inventory is searchable across all entries, renders only the initial 100, and preserves dropdown height.');
   checks.push('A Groq-style draft URL and typed key discover models before Save, without a Model ID or credential persistence.');
   await cdp.click('Save provider', frame); await cdp.waitText('Saved.', frame);
+  assert.ok(!(await cdp.evaluate('[...document.querySelectorAll("dialog:modal h2")].some(h => h.textContent === "Allow access")')), 'saved provider with granted access needs no extra consent');
   await eventually(() => authorized > 0, 'backend uses inline credential');
   checks.push('Inline entry creates a provider and binds its named credential without Secrets modal or secret-manage.');
   await edit(frame); await cdp.click('Use an existing key', frame); await cdp.waitText('••••••a82f', frame);
@@ -153,7 +233,7 @@ try {
   };
   await editOptional(); await cdp.setInput('#ai-api-key', replacement, frame);
   await cdp.click('Save provider', frame); await cdp.waitText('Saved.', frame); await eventually(() => optionalAuthenticated > 0, 'typing enables authentication for saved provider');
-  await editOptional(); await cdp.click('Clear key', frame); const beforePlain = plain;
+  await editOptional(); assert.ok(!(await cdp.body(frame)).includes('Clear key')); await cdp.click('Use an existing key', frame); await cdp.click('Use without API key', frame); const beforePlain = plain;
   await cdp.click('Save provider', frame); await cdp.waitText('Saved.', frame); await eventually(() => plain > beforePlain, 'clearing key disables authentication');
   await editOptional(); await cdp.click('Use an existing key', frame); await cdp.waitText('Optional key', frame);
   assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-key-row").length', frame), 1);
@@ -166,6 +246,7 @@ try {
   await stop(); launch = await start(); await cdp.call('Page.navigate', {url: launch}); await cdp.waitShell(); frame = await open();
   const count = authorized; await cdp.click('Check connection', frame); await eventually(() => authorized > count, 'restart uses selected credential');
   await edit(frame); await cdp.click('Use an existing key', frame); await cdp.waitText('OpenAI — Personal', frame); await cdp.waitText('••••••f29d', frame);
+  assert.equal(await cdp.evaluate('document.querySelector(".ai-key-select[aria-pressed=true]")?.textContent.includes("OpenAI — Personal")', frame), true);
   checks.push('Names, selected key, credentials and authenticated requests survive Host restart.');
   console.log('Passed:', checks.length);
 } finally {

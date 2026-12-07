@@ -3,11 +3,11 @@ import { BridgeError, type Client, type CredentialAction, type CredentialEntry, 
 import { Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
 export type Credential = CredentialEntry;
 export type KeyChoice = { value: string; id?: string | null };
-export const credentialSlot = (id: string) => `ai.connection_${id.replaceAll('-', '')}.api_key`;
-export async function listCredentials(client: Client, id: string, signal?: AbortSignal) {
+export const credentialSlot = (id: string, localOnly = false) => `shared.${localOnly ? 'local' : 'global'}.ai.connection_${id.replaceAll('-', '')}.api_key`;
+export async function listCredentials(client: Client, id: string, localOnly: boolean, signal?: AbortSignal) {
   const entries: Credential[] = []; let offset = 0; let selected: string | null = null;
   for (;;) {
-    const page = await client.credential<CredentialPage>('backend', credentialSlot(id), {action: 'list', offset}, signal);
+    const page = await client.credential<CredentialPage>('backend', credentialSlot(id, localOnly), {action: 'list', offset}, signal);
     entries.push(...page.items); selected = page.selected;
     if (page.nextOffset >= page.total) {
       if (page.selectedEntry && !entries.some(entry => entry.id === page.selectedEntry!.id)) entries.push({...page.selectedEntry, owned: false});
@@ -17,8 +17,8 @@ export async function listCredentials(client: Client, id: string, signal?: Abort
     offset = page.nextOffset;
   }
 }
-export function ApiKeyField({client, id, label, choice, onChange, disabled, onBusyChange, usingKey}: {
-  client: Client; id: string; label: string; choice: KeyChoice; usingKey: boolean; onChange: (choice: KeyChoice) => void; disabled: boolean; onBusyChange: (busy: boolean) => void;
+export function ApiKeyField({client, id, localOnly, label, choice, onChange, disabled, onBusyChange, usingKey}: {
+  client: Client; id: string; localOnly: boolean; label: string; choice: KeyChoice; usingKey: boolean; onChange: (choice: KeyChoice) => void; disabled: boolean; onBusyChange: (busy: boolean) => void;
 }) {
   const [entries, setEntries] = useState<Credential[]>([]), [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -27,15 +27,23 @@ export function ApiKeyField({client, id, label, choice, onChange, disabled, onBu
   const [removing, setRemoving] = useState<Credential | null>(null);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => client.onPermissionsChanged(() => setRefresh(n => n + 1)), [client]);
-  useEffect(() => {setEntries([]); setSelected(null); setEditing(null); setRemoving(null); setValue('');}, [id]);
+  useEffect(() => {setEntries([]); setSelected(null); setEditing(null); setRemoving(null); setValue('');}, [id, localOnly]);
   useEffect(() => {
     const stop = new AbortController();
     setLoading(true); setError('');
-    void listCredentials(client, id, stop.signal).then(result => {
-      if (!stop.signal.aborted) { setEntries(result.entries); setSelected(result.selected); setUncertain(false); if (!result.selected && choice.id === undefined && !choice.value) onChange({value: '', id: null}); }
+    const load = async () => {
+      try { return await listCredentials(client, id, localOnly, stop.signal); }
+      catch (failure) {
+        // A stale read can be retried; never replay a credential mutation.
+        if (stop.signal.aborted || !(failure instanceof BridgeError) || failure.code !== 'stale') throw failure;
+        return listCredentials(client, id, localOnly, stop.signal);
+      }
+    };
+    void load().then(result => {
+      if (!stop.signal.aborted) { setEntries(result.entries); setSelected(result.selected); setUncertain(false); }
     }).catch(failure => { if (!stop.signal.aborted) setError(failure instanceof Error ? failure.message : 'Keys unavailable'); }).finally(() => {if (!stop.signal.aborted) setLoading(false);});
     return () => stop.abort();
-  }, [client, id, refresh]);
+  }, [client, id, localOnly, refresh]);
   const currentId = choice.id !== undefined ? choice.id : usingKey ? selected : null;
   const current = !choice.value && entries.find(entry => entry.id === currentId);
   const locked = disabled || busy || uncertain || loading;
@@ -43,27 +51,27 @@ export function ApiKeyField({client, id, label, choice, onChange, disabled, onBu
   const mutate = async (request: CredentialAction, done?: (entry: Credential) => void) => {
     setBusy(true); onBusyChange(true); setError('');
     try {
-      const result = await client.credential<Credential>('backend', credentialSlot(id), request);
+      const result = await client.credential<Credential>('backend', credentialSlot(id, localOnly), request);
       done?.(result); setEditing(null); setRemoving(null); setRefresh(n => n + 1);
     } catch (failure) {
       const unknown = !(failure instanceof BridgeError && failure.outcome === 'not-started');
       setUncertain(unknown);
-      setError(`${failure instanceof Error ? failure.message : 'Key operation failed'}${unknown ? '. Check saved keys before another change.' : ''}`);
+      const stale = failure instanceof BridgeError && failure.code === 'stale';
+      setError(stale ? 'stale' : `${failure instanceof Error ? failure.message : 'Key operation failed'}${unknown ? '. Checking saved keys before another change.' : ''}`);
+      if (unknown || stale) setRefresh(n => n + 1);
     } finally { setBusy(false); onBusyChange(false); }
   };
   const status = <>
-    {error && <Status error>{error === 'permission-denied' ? 'Allow this settings panel to manage keys for its providers.' : error}</Status>}
-    {error === 'permission-denied' && <Button disabled={disabled || busy} onClick={() => void client.request('ui.request-permissions', {componentId: 'settings', runtime: ['secret-prompt', 'credential-manage'], httpOrigins: [], secretRead: []}).catch(failure => setError(failure instanceof Error ? failure.message : 'Access unavailable'))}>Allow key access…</Button>}
-    {(error || uncertain) && <Button disabled={busy || disabled} onClick={() => { setRefresh(n => n + 1); }}>Reload saved keys</Button>}
+    {error && error !== 'stale' && <Status error>{error === 'permission-denied' ? 'Allow this settings panel to manage keys for its providers.' : error}</Status>}
+    {(error === 'permission-denied' || error === 'stale') && <Button disabled={disabled || busy} onClick={() => void (async()=>{await client.request('ui.request-permissions',{componentId:'settings',runtime:['secret-prompt','credential-manage'],httpOrigins:[],secretRead:[]});await client.request('ui.request-permissions',{componentId:'backend',runtime:['shared-credential-read','published-preference-write'],httpOrigins:[],secretRead:[]});})().catch(failure => setError(failure instanceof Error ? failure.message : 'Access unavailable'))}>Allow key access…</Button>}
   </>;
   return <section className="ai-key-field" aria-label="API key">
     <label htmlFor="ai-api-key">API key</label>
     <Input id="ai-api-key" type="password" autoComplete="new-password" spellCheck={false} value={choice.value} disabled={locked}
       placeholder={current ? `${current.label} · ••••••${current.suffix ?? ''}` : 'Paste your API key'}
       onChange={event => onChange({value: event.target.value, ...(event.target.value ? {} : {id: null})})}/>
-    {(choice.value || currentId) && <button className="ai-key-link" type="button" disabled={locked} onClick={() => onChange({value: '', id: null})}>Clear key</button>}
-    {current && <p className="ai-help">Selected: {current.label} · ••••••{current.suffix ?? ''}</p>}
-    <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => setExpanded(true)}>Use an existing key</button>
+    {!loading && !error && usingKey && !choice.value && !current && <Status error>API key required. Select a saved key or enter a new one.</Status>}
+    <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => {setRefresh(n => n + 1); setExpanded(true);}}>Use an existing key</button>
     <div className="ai-key-popup">
     <Dialog open={expanded} title="API key" onClose={closePicker}><div className="ai-key-list">
       {entries.map(entry => <div className="ai-key-row" key={entry.id}>
@@ -75,12 +83,13 @@ export function ApiKeyField({client, id, label, choice, onChange, disabled, onBu
       </div>)}
       <Button disabled={locked} onClick={() => {
         setBusy(true); onBusyChange(true); setError('');
-        void client.requestSecret('backend', credentialSlot(id)).then(async outcome => {
+        void client.requestSecret('backend', credentialSlot(id, localOnly)).then(async outcome => {
           if (outcome === 'bound') {
-            const result = await listCredentials(client, id);
+            const result = await listCredentials(client, id, localOnly);
             setEntries(result.entries); setSelected(result.selected);
             onChange({value: '', id: result.selected});
-          } else if (outcome !== 'cancelled') setError(`Shared key: ${outcome}`);
+          } else if (outcome === 'stale') setRefresh(n => n + 1);
+          else if (outcome !== 'cancelled') setError(`Shared key: ${outcome}`);
         }).catch(failure => setError(failure instanceof Error ? failure.message : 'Shared key unavailable'))
           .finally(() => {setBusy(false); onBusyChange(false);});
       }}>Choose shared key…</Button>
@@ -98,6 +107,7 @@ export function ApiKeyField({client, id, label, choice, onChange, disabled, onBu
       </div>}
       {removing && <div role="alert"><p>Delete {removing.label}? Connected Worlds will lose access.</p><Button disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button><Button disabled={locked} onClick={() => void mutate({action: 'delete', id: removing.id, revision: removing.revision}, () => {if (choice.id === removing.id) onChange({value: ''});})}>Delete key</Button></div>}
       {status}
+      {(choice.value || currentId || usingKey) && <Button disabled={locked} onClick={() => {onChange({value: '', id: null}); closePicker();}}>Use without API key</Button>}
       <button className="ai-key-link" type="button" disabled={locked} onClick={() => { setEditing('new'); setName(label); setValue(''); setRemoving(null); }}>Add new key</button>
     </div></Dialog>
     </div>

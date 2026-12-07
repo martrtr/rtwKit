@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Rpc, Client, BridgeError, handle, encodeBytes, decodeBytes, resolveView, viewState, RootBridge } from '../src/index.ts';
+import { Rpc, Client, BridgeError, handle, encodeBytes, decodeBytes, resolveView, viewState, openViewRequest, resolveOpenView, RootBridge } from '../src/index.ts';
 
 test('peer query uses exact attested target and refuses a foreign reply without replay', async () => {
   const calls = [], target = { instanceId: 'peer', componentId: 'backend', activation: '4' };
@@ -110,7 +110,7 @@ test('a cancelled pending mount never inserts an iframe or disconnects other vie
   const rpc={request:async(method)=>{calls.push(method);if(method==='ui.list')return [view];if(method==='ui.mount'){entered();return new Promise(resolve=>{acknowledge=resolve;});}if(method==='ui.unmount')throw new BridgeError('channel-closed','not-started');},close:()=>{}};
   const bridge=new RootBridge(socket,rpc,'root');const abort=new AbortController();
   try {
-    const result=bridge.mount('view',{append:()=>{created++;}},()=>{}, {},abort.signal);
+    const result=bridge.mount(view,{append:()=>{created++;}},{signal:abort.signal});
     await ready;abort.abort();acknowledge({channel:'retired',url:'/bundle/view/index.html'});
     await assert.rejects(result,error=>error.name==='AbortError');
     assert.equal(created,0);assert.equal(closed,0);assert.deepEqual(calls,['ui.list','ui.mount','ui.unmount']);
@@ -241,4 +241,47 @@ test('root reconnect does not erase saved authentication on transport failure', 
     await assert.rejects(RootBridge.connect(), error=>error.code==='channel-closed');
     assert.equal(session.get('rintawa.session'),'saved-session');
   } finally { Object.assign(globalThis,old); }
+});
+
+test('view presentation uses one exact bounded request for panel and dialog', async () => {
+  const state={conversationId:'one'},target={instanceId:'instance',componentId:'ui'},calls=[];
+  const client=new Client(async(method,args)=>{calls.push({method,args});return null;});
+  await client.openView(target,{state});
+  await client.openView({id:'live',restoreKey:{worldId:'world-a',...target},activation:'5'},{presentation:'dialog',state});
+  await client.closeView();
+  assert.deepEqual(calls,[
+    {method:'ui.open-view',args:{...target,presentation:'panel',state}},
+    {method:'ui.open-view',args:{...target,activation:'5',presentation:'dialog',state}},
+    {method:'ui.close-view',args:{}}
+  ]);
+  await assert.rejects(client.openView(target,{presentation:'floating'}),error=>error.code==='invalid-request');
+  for(const bad of [{...target,presentation:'dialog',state,worldId:'foreign'},{...target,presentation:'popover',state},{...target,presentation:'dialog',state:{nested:{}}},{...target,presentation:'dialog',state,activation:42}]){
+    assert.throws(()=>openViewRequest(bad),error=>error.code==='invalid-request'&&error.outcome==='not-started');
+  }
+  assert.equal(calls.length,3);
+});
+
+test('presentations resolve exact live source and target only in the attested scope',()=>{
+  const view=(worldId,instanceId,id,activation='1')=>({worldId,id,activation,restoreKey:{worldId,instanceId,componentId:'ui'}});
+  const source=view('world-a','source','source-live'),target=view('world-a','target','target-live','2'),foreign=view('world-b','target','foreign','2');
+  const request=openViewRequest({instanceId:'target',componentId:'ui',activation:'2',presentation:'dialog',state:{}});
+  assert.deepEqual(resolveOpenView(source,request,[source,target,foreign]),{source,target});
+  for(const catalog of [[source,foreign],[source,{...target,activation:'3'}],[{...source,activation:'3'},target],[source,target,{...target,id:'ambiguous'}]]){
+    assert.throws(()=>resolveOpenView(source,request,catalog),error=>error.code==='unavailable'&&error.outcome==='not-started');
+  }
+  const hostSource=view(null,'source','host-source'),hostTarget=view(null,'target','host-target','2');
+  assert.deepEqual(resolveOpenView(hostSource,request,[hostSource,hostTarget,foreign]),{source:hostSource,target:hostTarget});
+});
+
+test('mount rejects a retired activation before admitting a native channel',async()=>{
+  const prior=globalThis.window;globalThis.window=new EventTarget();
+  const socket=new EventTarget();socket.readyState=1;socket.close=()=>{};
+  const target={id:'same',activation:'1',worldId:null,restoreKey:{worldId:null,instanceId:'instance',componentId:'ui'}};
+  const calls=[];
+  const rpc={request:async(method)=>{calls.push(method);return [{...target,activation:'2'}];},close(){}};
+  const bridge=new RootBridge(socket,rpc,'root');
+  try{
+    await assert.rejects(bridge.mount(target,{append(){throw Error('must not mount');}}),error=>error.code==='unavailable'&&error.outcome==='not-started');
+    assert.deepEqual(calls,['ui.list']);
+  }finally{bridge.disconnect();globalThis.window=prior;}
 });

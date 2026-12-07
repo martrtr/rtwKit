@@ -1,19 +1,35 @@
 import assert from 'node:assert/strict';
-import { eventually } from './browser-driver.mjs';
+import { eventually, pause } from './browser-driver.mjs';
 
 export async function verifyPanelShelf({cdp, shot, log}) {
   const tabs=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .workspace-tab')].map(e=>e.title)`);
-  const shelf=title=>cdp.evaluate(`[...document.querySelectorAll('.workspace-shelf-tab')].some(e=>e.title===${JSON.stringify('Open '+title)})`);
+  const shelf=title=>cdp.evaluate(`[...document.querySelectorAll('.workspace-launcher-item')].some(e=>e.title===${JSON.stringify('Open '+title)})`);
   const has=async title=>eventually(async()=>(await tabs()).includes(title)&&!(await shelf(title)),`opened ${title} leaves shelf`);
   const closed=async title=>eventually(async()=>!(await tabs()).includes(title)&&await shelf(title),`closed ${title} returns to shelf`);
   const groups=()=>cdp.evaluate('document.querySelectorAll(".dock-area .dv-groupview").length');
   await has('Chat');
   await eventually(()=>cdp.evaluate('(()=>{const i=document.querySelector(".workspace-tab[title=Chat] img");return i&&i.complete&&i.naturalWidth>0})()'),'real package logo on Chat tab');
   assert.equal(await cdp.evaluate('document.querySelectorAll(".dock-area .dv-default-tab-action").length'),0,'no permanent close buttons');
-  assert.equal(await cdp.evaluate(`document.querySelector('.workspace-shelf-tab[title="Open World Atlas"]').textContent.trim()`), 'World Atlas');
+  assert.equal(await cdp.evaluate('!!document.querySelector(".world-topbar .workspace-launcher-item")'),false,'no launchers in World header');
+  assert.equal(await cdp.evaluate('!!document.querySelector(".workspace-launcher-menu:popover-open")'),false,'launcher initially closed');
+  assert.ok(await cdp.evaluate(`(()=>{const group=document.querySelector('.dock-area .dv-groupview'),tab=group.querySelector('.dv-tab').getBoundingClientRect(),plus=group.querySelector('.workspace-add-tab').getBoundingClientRect();return plus.left>=tab.right&&plus.left-tab.right<=12&&Math.abs(plus.top-tab.top)<=1&&Math.abs(plus.bottom-tab.bottom)<=1})()`),'plus is immediately after tabs, vertically aligned with them');
+  const plus=await cdp.evaluate(`(()=>{const r=document.querySelector('.dock-area .workspace-add-tab').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...plus,button:'right',clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...plus,button:'right',clickCount:1});
+  await eventually(()=>cdp.evaluate('!!document.querySelector(".workspace-launcher-menu:popover-open")'),'right click opens launcher');
+  assert.equal(await cdp.evaluate(`document.querySelector('.workspace-launcher-menu:popover-open .workspace-launcher-item[title="Open World Atlas"]').textContent.trim()`), 'World Atlas');
   await cdp.dragPanel('World Atlas','right');await has('World Atlas');
   await eventually(async()=>await groups()===2,'right edge drop splits actual Dockview');
-  await cdp.openPanel('Characters');await has('Characters');assert.equal(await groups(),2,'click opens tab in active group');
+  await cdp.openLauncher();
+  await eventually(()=>cdp.evaluate(`(()=>{const i=document.querySelector('.workspace-launcher-menu:popover-open [title="Open Characters"] img');return i&&i.complete&&i.naturalWidth===48})()`),'Characters launcher icon');
+  const character=await cdp.evaluate(`(()=>{const r=document.querySelector('.workspace-launcher-menu:popover-open [title="Open Characters"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...character,button:'none',buttons:0});
+  await pause(250);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...character,button:'left',clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...character,button:'left',clickCount:1});
+  await has('Characters');assert.equal(await groups(),2,'click opens tab in the launcher group');
+  await eventually(()=>cdp.evaluate(`(()=>{const i=document.querySelector('.workspace-tab[title="Characters"] img');return i&&i.complete&&i.naturalWidth===48})()`),'Characters tab icon');
+  assert.equal(await cdp.evaluate('!!document.querySelector(".workspace-launcher-menu:popover-open")'),false,'click closes launcher');
   await cdp.dragPanel('Scenes','center');await has('Scenes');assert.equal(await groups(),2,'center drop adds tab without split');
   const row=()=>cdp.evaluate(`(()=>{const tab=document.querySelector('.workspace-tab[title="World Atlas"]');return [...tab.closest('.dv-groupview').querySelectorAll('.workspace-tab')].map(e=>e.title)})()`);
   assert.deepEqual(await row(),['World Atlas','Characters','Scenes']);
@@ -26,12 +42,13 @@ export async function verifyPanelShelf({cdp, shot, log}) {
   await cdp.panelMenu('Scenes','Close');await closed('Scenes');
   await cdp.middleClosePanel('World Atlas');await closed('World Atlas');
   await cdp.middleClosePanel('Chat');await closed('Chat');
-  await eventually(()=>cdp.evaluate(`(()=>{const i=document.querySelector('.workspace-shelf-tab[title="Open Chat"] img');return i&&i.complete&&i.naturalWidth>0})()`),'Chat logo restored to shelf');
+  await cdp.openLauncher();
+  await eventually(()=>cdp.evaluate(`(()=>{const i=document.querySelector('.workspace-launcher-menu:popover-open .workspace-launcher-item[title="Open Chat"] img');return i&&i.complete&&i.naturalWidth>0})()`),'Chat logo restored to shelf');
   await cdp.dragPanel('Chat','center');await has('Chat');
   assert.equal((await tabs()).length,1,'empty grid accepts shelf drag');
   await cdp.click('Workspace controls');
   assert.equal(await cdp.evaluate('[...document.querySelectorAll("#workspace-menu button")].some(e=>e.textContent.trim().startsWith("Split "))'),false);
   await cdp.click('Workspace controls');
   await shot('panel-shelf-restored');
-  log('Panel shelf direct native drag to edge/center/empty grid, tab reorder, logos, middle/right close and no duplicate launchers verified');
+  log('Plus popup opens by right click, selects by click, native drag to edge/center/empty grid, tab reorder, logos, middle/right close and no duplicate launchers verified');
 }

@@ -183,10 +183,7 @@ pub enum Call {
     Mount(String),
     Unmount(String),
     GetLayout(String),
-    PanelIcons {
-        world_id: String,
-        instance_ids: Vec<String>,
-    },
+    WorkspaceViews(String),
     SetLayout(String, Layout),
     ResetLayout(String),
     CloseSession,
@@ -213,7 +210,7 @@ impl Call {
                 | Self::Mount(_)
                 | Self::Unmount(_)
                 | Self::GetLayout(_)
-                | Self::PanelIcons { .. }
+                | Self::WorkspaceViews(_)
                 | Self::SetLayout(_, _)
                 | Self::ResetLayout(_)
                 | Self::CloseSession
@@ -803,22 +800,10 @@ impl Request {
             }
             "ui.mount" => Call::Mount(args::<Mount>(value)?.id),
             "ui.unmount" => Call::Unmount(args::<Unmount>(value)?.channel),
-            "ui.panel-icons" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct PanelIcons {
-                    world_id: String,
-                    instance_ids: Vec<String>,
-                }
-                let a: PanelIcons = args(value)?;
-                layout_key(&a.world_id)?;
-                if a.instance_ids.len() > 32 || a.instance_ids.iter().any(|id| !ascii_id(id)) {
-                    return Err("invalid panel identities");
-                }
-                Call::PanelIcons {
-                    world_id: a.world_id,
-                    instance_ids: a.instance_ids,
-                }
+            "ui.workspace-views" => {
+                let world = args::<World>(value)?.world_id;
+                layout_key(&world)?;
+                Call::WorkspaceViews(world)
             }
             "ui.layout.get" | "ui.layout.reset" => {
                 let world = args::<World>(value)?.world_id;
@@ -1011,23 +996,30 @@ mod tests {
         }
     }
     #[test]
-    fn panel_icon_metadata_is_shell_only_and_bounded() {
+    fn workspace_metadata_is_shell_only_and_exact_world() {
         let world = "00000000-0000-4000-8000-000000000001";
-        let method = "ui.panel-icons";
-        let valid = json!({"worldId":world,"instanceIds":["one"]});
+        let method = "ui.workspace-views";
         assert!(
-            Request::decode(&request(method, valid))
+            Request::decode(&request(method, json!({"worldId":world})))
                 .unwrap()
                 .call
                 .shell_only()
         );
         for invalid in [
-            json!({"worldId":"foreign","instanceIds":["one"]}),
-            json!({"worldId":world,"instanceIds":vec!["one";33]}),
-            json!({"worldId":world,"instanceIds":[""],"path":"arbitrary"}),
+            json!({"worldId":"foreign"}),
+            json!({"worldId":world,"path":"arbitrary"}),
+            json!({"worldId":world,"instanceIds":["one"]}),
+            json!({"worldId":world,"components":[{"instanceId":"one","componentId":"ui"}]}),
         ] {
             assert!(Request::decode(&request(method, invalid)).is_err());
         }
+        assert!(
+            Request::decode(&request(
+                "ui.panel-icons",
+                json!({"worldId":world,"components":[]})
+            ))
+            .is_err()
+        );
     }
     #[test]
     fn methods_preserve_bounds_and_shell_authority() {
@@ -1104,12 +1096,13 @@ mod tests {
         }
         assert!(
             Request::decode(&request(
-                "ui.navigate",
-                json!({"instanceId":"other","componentId":"ui","state":{}})
+                "ui.open-view",
+                json!({"instanceId":"other","componentId":"ui","presentation":"dialog","state":{}})
             ))
             .is_err(),
-            "navigation is local to MessagePort, not a Native dispatcher"
+            "view presentation is local to MessagePort, not a Native dispatcher"
         );
+        assert!(Request::decode(&request("ui.close-view", json!({}))).is_err());
     }
     #[test]
     fn package_transfer_uses_own_authority_and_has_no_path_dispatch() {

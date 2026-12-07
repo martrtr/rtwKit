@@ -94,8 +94,8 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
   };
   const menuAction = (work: () => void | Promise<void>) => { hideMenu(); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
   return <>
-    <button ref={trigger} className="icon-button" title="Workspace controls" aria-label="Workspace controls" aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded={menuOpen} popoverTarget="workspace-menu"><Icon name="more" /></button>
-    <div ref={menu} id="workspace-menu" className="workspace-menu" popover="auto" role="menu" onToggle={event => { const opened = (event.nativeEvent as ToggleEvent).newState === 'open'; setMenuOpen(opened); if (opened) menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }} onKeyDown={event => {
+    <button ref={trigger} className="icon-button" title="Workspace controls" aria-label="Workspace controls" aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded={menuOpen} popoverTarget="workspace-menu"><Icon name="menu" /></button>
+    <div ref={menu} id="workspace-menu" className="shell-popup-menu workspace-menu" popover="auto" role="menu" onToggle={event => { const opened = (event.nativeEvent as ToggleEvent).newState === 'open'; setMenuOpen(opened); if (opened) menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }} onKeyDown={event => {
       const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus(); }

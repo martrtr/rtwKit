@@ -6,6 +6,7 @@ version = "0.1.0"
 description = "Native storyteller profiles and resumable World setup through owner contracts"
 license = "GPL-3.0-only"
 authors = ["martrtr"]
+logo = "logo.png"
 [[package.dependencies]]
 id = "rintawa.rtwkit.web-runtime"
 requirement = "^0.1.0"

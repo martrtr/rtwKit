@@ -12,5 +12,5 @@ export function ComposerActions({client}:{client:Client|null}) {
    failed:error=>setError(error instanceof Error?error.message:'Actions unavailable.')});
   return ()=>watch.close();
  },[client]);
- return <div className="composer-contributions">{items.map(item=><Button key={item.id} title={item.label} onClick={()=>void client?.navigateView(item.view).catch(error=>setError(error.message))}>{item.label}</Button>)}{error&&<Status error>{error}</Status>}</div>;
+ return <div className="composer-contributions">{items.map(item=><Button key={item.id} title={item.label} onClick={()=>void client?.openView(item.view).catch(error=>setError(error.message))}>{item.label}</Button>)}{error&&<Status error>{error}</Status>}</div>;
 }

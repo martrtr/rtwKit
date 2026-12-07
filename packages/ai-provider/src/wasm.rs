@@ -95,6 +95,8 @@ enum Call {
     Describe,
     AddConnection {
         id: Option<Uuid>,
+        #[serde(default)]
+        local_only: bool,
         label: String,
         template: Template,
         config: Config,
@@ -154,44 +156,55 @@ fn caller(p: &runtime_context::Principal) -> Caller {
         activation: p.activation,
     }
 }
-fn load_catalog(world: bool) -> Result<(Catalog, Option<String>), &'static str> {
-    let value = if world {
-        preferences::read_published_preference().map_err(|e| match e {
-            preferences::PublishedError::PermissionDenied => {
-                "shared-connections-permission-required"
-            }
-            _ => "shared-connections-unavailable",
-        })?
+fn load_partition(local: bool) -> Result<(Catalog, Option<String>), &'static str> {
+    let value = (if local {
+        preferences::read_local_published_preference()
     } else {
-        preferences::get(model::CATALOG_KEY).map_err(|_| "configuration-unavailable")?
-    };
+        preferences::read_published_preference()
+    })
+    .map_err(|e| match e {
+        preferences::PublishedError::PermissionDenied => "shared-connections-permission-required",
+        _ => "shared-connections-unavailable",
+    })?;
     let catalog = value
         .as_deref()
         .map(serde_json::from_str::<Catalog>)
         .transpose()
         .map_err(|_| "invalid-configuration")?
         .unwrap_or_default();
+    if catalog.connections.iter().any(|c| c.local_only != local) {
+        return Err("invalid-configuration");
+    }
     catalog.validate()?;
     Ok((catalog, value))
 }
-fn catalog(world: bool) -> Result<Catalog, &'static str> {
-    load_catalog(world).map(|(catalog, _)| catalog)
+fn catalog() -> Result<Catalog, &'static str> {
+    let merged = Catalog::visible(load_partition(false)?.0, load_partition(true)?.0);
+    merged.validate_visible()?;
+    Ok(merged)
 }
-fn save_catalog(catalog: &Catalog, previous: Option<&str>) -> Result<(), &'static str> {
+fn save_catalog(
+    local: bool,
+    catalog: &Catalog,
+    previous: Option<&str>,
+) -> Result<(), &'static str> {
     catalog.validate()?;
     let value = serde_json::to_string(catalog).map_err(|_| "invalid-configuration")?;
-    preferences::compare_exchange_published_preference(previous, Some(&value)).map_err(
-        |error| match error {
-            preferences::PublishedWriteError::Conflict => "configuration-changed",
-            preferences::PublishedWriteError::PermissionDenied => {
-                "shared-settings-write-permission-required"
-            }
-            preferences::PublishedWriteError::AccessNotActive => "access-not-active",
-            preferences::PublishedWriteError::MessageTooLarge
-            | preferences::PublishedWriteError::QuotaExceeded => "limit-exceeded",
-            preferences::PublishedWriteError::Unavailable => "configuration-write-unknown",
-        },
-    )?;
+    (if local {
+        preferences::compare_exchange_local_published_preference(previous, Some(&value))
+    } else {
+        preferences::compare_exchange_published_preference(previous, Some(&value))
+    })
+    .map_err(|error| match error {
+        preferences::PublishedWriteError::Conflict => "configuration-changed",
+        preferences::PublishedWriteError::PermissionDenied => {
+            "shared-settings-write-permission-required"
+        }
+        preferences::PublishedWriteError::AccessNotActive => "access-not-active",
+        preferences::PublishedWriteError::MessageTooLarge
+        | preferences::PublishedWriteError::QuotaExceeded => "limit-exceeded",
+        preferences::PublishedWriteError::Unavailable => "configuration-write-unknown",
+    })?;
     // Publish only into this activation's transport scope after the canonical CAS.
     // Other Worlds discover this catalog change through authoritative reconciliation.
     let _ = transport::publish(
@@ -312,15 +325,13 @@ impl exports::rintawa::engine::task_handler::Guest for Provider {
                         let permitted = selected("rintawa.host.shell").is_some_and(|p| same(&p, &q.caller));
                         let describe = serde_json::from_slice::<Value>(&q.payload).ok() == Some(json!({"method":"describe"}));
                         let response = if permitted && describe {
-                            catalog(false).ok().and_then(|catalog| {
+                            load_partition(false).ok().and_then(|(catalog, _)| {
                                 let mut origins = std::collections::BTreeSet::new();
-                                let mut paths = std::collections::BTreeSet::new();
                                 for connection in &catalog.connections {
                                     let url = url::Url::parse(&connection.config.canonical_url().ok()?).ok()?;
                                     if url.scheme() == "http" { origins.insert(url.origin().ascii_serialization()); }
-                                    if connection.config.requires_api_key { paths.insert(connection.secret_path()); }
                                 }
-                                serde_json::to_vec(&json!({"componentId":"backend","label":"Ai Provider connections","httpOrigins":origins,"secretRead":paths})).ok()
+                                serde_json::to_vec(&json!({"componentId":"backend","label":"Ai Provider connections","httpOrigins":origins,"secretRead":[]})).ok()
                             })
                         } else { None };
                         if !s.replies.send(q.handle,response.as_deref()){break}
@@ -394,13 +405,13 @@ impl State {
             p.instance_id == context.principal.instance_id && p.component_id == "settings";
         match call {
             Call::Describe => {
-                let data = load_catalog(context.world_id.is_some());
+                let data = catalog();
                 let instance_default = context
                     .world_id
                     .is_some()
                     .then(|| instance_policy::own_default(&context.principal))
                     .transpose()?;
-                let info = data.as_ref().map_err(|e| *e).and_then(|(catalog, _)| {
+                let info = data.as_ref().map_err(|e| *e).and_then(|catalog| {
                     crate::generation::resolve(
                         catalog,
                         None,
@@ -413,12 +424,9 @@ impl State {
                 if settings {
                     value["worldId"] = json!(context.world_id);
                     value["instanceId"] = json!(context.principal.instance_id);
-                    value["connections"] = json!(data.as_ref().map(|(c, _)| &c.connections).ok());
-                    value["defaultConnectionId"] = json!(
-                        data.as_ref()
-                            .ok()
-                            .and_then(|(c, _)| c.default_connection_id)
-                    );
+                    value["connections"] = json!(data.as_ref().map(|c| &c.connections).ok());
+                    value["defaultConnectionId"] =
+                        json!(data.as_ref().ok().and_then(|c| c.default_connection_id));
                     value["catalogError"] = json!(data.err());
                     if let Some((revision, model_choice)) = instance_default {
                         value["instanceDefault"] =
@@ -495,6 +503,7 @@ impl State {
             }
             Call::AddConnection {
                 id,
+                local_only,
                 label,
                 template,
                 config,
@@ -502,7 +511,7 @@ impl State {
                 if !settings {
                     return Err("access-denied");
                 }
-                let (mut c, previous) = load_catalog(context.world_id.is_some())?;
+                let (mut c, previous) = load_partition(local_only)?;
                 if c.connections.len() >= 16 {
                     return Err("limit-exceeded");
                 }
@@ -512,18 +521,21 @@ impl State {
                         Some(_) => return Err("invalid-configuration"),
                         None => new_connection_id()?,
                     },
+                    local_only,
                     label,
                     template,
                     config,
                 };
-                if c.connections.iter().any(|v| v.id == connection.id) {
+                if catalog()?.connections.iter().any(|v| v.id == connection.id) {
                     return Err("unavailable");
                 }
-                if c.connections.is_empty() {
+                if c.connections.is_empty()
+                    && (!local_only || catalog()?.default_connection_id.is_none())
+                {
                     c.default_connection_id = Some(connection.id);
                 }
                 c.connections.push(connection.clone());
-                save_catalog(&c, previous.as_deref())?;
+                save_catalog(local_only, &c, previous.as_deref())?;
                 Ok(json!(connection))
             }
             Call::EditConnection {
@@ -536,7 +548,8 @@ impl State {
                 if !settings {
                     return Err("access-denied");
                 }
-                let (mut c, previous) = load_catalog(context.world_id.is_some())?;
+                let local_only = expected.local_only;
+                let (mut c, previous) = load_partition(local_only)?;
                 let index = c
                     .connections
                     .iter()
@@ -556,11 +569,12 @@ impl State {
                 } else {
                     expected.id
                 };
-                if changed_destination && c.connections.iter().any(|v| v.id == id) {
+                if changed_destination && catalog()?.connections.iter().any(|v| v.id == id) {
                     return Err("unavailable");
                 }
                 let connection = Connection {
                     id,
+                    local_only,
                     label,
                     template,
                     config,
@@ -569,14 +583,15 @@ impl State {
                     c.default_connection_id = Some(connection.id);
                 }
                 c.connections[index] = connection.clone();
-                save_catalog(&c, previous.as_deref())?;
+                save_catalog(local_only, &c, previous.as_deref())?;
                 Ok(json!(connection))
             }
             Call::DeleteConnection { expected } => {
                 if !settings {
                     return Err("access-denied");
                 }
-                let (mut c, previous) = load_catalog(context.world_id.is_some())?;
+                let local_only = expected.local_only;
+                let (mut c, previous) = load_partition(local_only)?;
                 let index = c
                     .connections
                     .iter()
@@ -586,7 +601,7 @@ impl State {
                 if c.default_connection_id == Some(expected.id) {
                     c.default_connection_id = None;
                 }
-                save_catalog(&c, previous.as_deref())?;
+                save_catalog(local_only, &c, previous.as_deref())?;
                 Ok(Value::Null)
             }
             Call::SetDefault {
@@ -596,13 +611,17 @@ impl State {
                 if !settings {
                     return Err("access-denied");
                 }
-                let (mut c, previous) = load_catalog(context.world_id.is_some())?;
-                if c.default_connection_id != expected_default || !c.connections.contains(&expected)
+                let visible = catalog()?;
+                if visible.default_connection_id != expected_default
+                    || !visible.connections.contains(&expected)
                 {
                     return Err("configuration-changed");
                 }
+                let local =
+                    expected.local_only || load_partition(true)?.0.default_connection_id.is_some();
+                let (mut c, previous) = load_partition(local)?;
                 c.default_connection_id = Some(expected.id);
-                save_catalog(&c, previous.as_deref())?;
+                save_catalog(local, &c, previous.as_deref())?;
                 Ok(json!(expected))
             }
             Call::BeginModels {
@@ -633,10 +652,7 @@ impl State {
                     return Err("invalid-api-key");
                 }
                 let saved = if let Some(expected) = expected {
-                    if !catalog(context.world_id.is_some())?
-                        .connections
-                        .contains(&expected)
-                    {
+                    if !catalog()?.connections.contains(&expected) {
                         return Err("configuration-changed");
                     }
                     if draft_key.is_none()
@@ -701,7 +717,7 @@ impl State {
                     return Err("invalid-defaults");
                 }
                 if let Some(choice) = model_choice.as_ref() {
-                    let _ = crate::generation::resolve(&catalog(true)?, Some(choice), None)?;
+                    let _ = crate::generation::resolve(&catalog()?, Some(choice), None)?;
                 }
                 self.begin(who, vec![], || {
                     let payload =
@@ -746,7 +762,7 @@ impl State {
         }
         let (_, default_choice) = instance_policy::own_default(&context.principal)?;
         let selected = crate::generation::resolve(
-            &catalog(true)?,
+            &catalog()?,
             model_choice.as_ref(),
             default_choice.as_ref(),
         )?;

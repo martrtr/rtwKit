@@ -94,7 +94,7 @@ try {
   await appendFile(recipe, `\n[[preferred_providers]]\nscope-id = "default-world"\ncontract-id = "rintawa.chat"\ncontract-version = 1\nprovider-instance-id = ${id}\nprovider-component-id = "backend"\n\n[[authoritative_providers]]\nscope-id = "default-world"\npoint = "rintawa/chat/v1"\nprovider-instance-id = ${id}\nprovider-component-id = "backend"\n`);
   host = spawn(core, ['--home', home, 'run'], { env: { ...process.env, RUST_LOG: 'info' }, stdio: ['ignore', 'pipe', 'pipe'] });
   host.stdout.on('data', data => { logs += data.toString(); }); host.stderr.on('data', data => { logs += data.toString(); });
-  const launch = await eventually(() => { if (host.exitCode !== null) throw new Error('Host exited before launch'); return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(logs)?.[0]; }, 'Host launch');
+  const launch = await eventually(() => { if (host.exitCode !== null) throw new Error('Host exited before launch'); return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(logs)?.[1]; }, 'Host launch');
   const bridge = await connect(launch), rootChannel = bridge.rootChannel;
   async function startWorld(title) {
     const world = await bridge.rpc(rootChannel, 'world-sessions.create');

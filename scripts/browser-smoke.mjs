@@ -39,8 +39,8 @@ async function startHost() {
   host.stdout.on('data', consume); host.stderr.on('data', consume);
   return eventually(() => {
     if (host.exitCode !== null) throw new Error('Host exited before launch');
-    return /http:\/\/127\.0\.0\.1:\d+\/shell\/[^\s\x1b]+/.exec(phase)?.[0];
-  }, 'private Host launch', 20000);
+    return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(phase)?.[1];
+  }, 'Host browser ready', 20000);
 }
 async function stopHost() {
   if (!host || host.exitCode !== null) return;
@@ -86,9 +86,28 @@ try {
   await eventually(async () => Math.abs(await cdp.evaluate('document.querySelector("iframe").getBoundingClientRect().width') - widthBefore) > 30, 'real split resize');
   checks.push('Dockview split resizes through real browser pointer input');
   const before = await cdp.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,1,1).data)', first);
-  await cdp.openSettingsSection('Appearance');const appearance=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'Appearance renderer');await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'Appearance connected');await cdp.evaluate('(()=>{const e=document.querySelector("#settings-theme");Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(e,"light");e.dispatchEvent(new Event("change",{bubbles:true}));})()',appearance);await eventually(()=>cdp.evaluate('getComputedStyle(document.body).backgroundColor==="rgb(255, 255, 255)"'),'root light theme');await cdp.click('Close dialog');
+  await cdp.openSettingsSection('Appearance','general');const appearance=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'Appearance renderer');await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'Appearance connected');await cdp.evaluate('(()=>{const e=document.querySelector("#settings-theme");Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(e,"light");e.dispatchEvent(new Event("change",{bubbles:true}));})()',appearance);await eventually(()=>cdp.evaluate('getComputedStyle(document.body).backgroundColor==="rgb(255, 255, 255)"'),'root light theme');await cdp.click('Close dialog');
   await eventually(async () => JSON.stringify(await cdp.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,1,1).data)', first)) !== JSON.stringify(before), 'Canvas theme update');
   checks.push('theme reaches Canvas through bound MessagePort');
+  if(process.env.RTWKIT_TEST_SLOW_PANEL==='1'){
+    // Capture insertion before the intentionally delayed SDK handshake.
+    await cdp.evaluate(`(()=>{window.__themeMounts=[];const seen=new WeakSet();const observe=f=>{if(seen.has(f))return;seen.add(f);window.__themeMounts.push({initial:f.style.visibility,scheme:f.style.colorScheme});};new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes){if(node instanceof HTMLIFrameElement)observe(node);if(node instanceof Element)node.querySelectorAll('iframe').forEach(observe);}}).observe(document.body,{childList:true,subtree:true});})()`);
+    await cdp.click('Home');await cdp.openWorld('Acceptance World A');
+    await eventually(async()=> (await cdp.panelContexts()).length===2,'light restored Probe iframes');
+    const lightPanels=await cdp.panelContexts();
+    for(const context of lightPanels){
+      await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"&&getComputedStyle(document.body).backgroundColor==="rgb(255, 255, 255)"',context),'new Probe document is light');
+    }
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".dock-area iframe")].every(f=>f.style.visibility!=="hidden")'),'themed frames revealed');
+    await cdp.openSettingsSection('Appearance','general');
+    const nested=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'new nested Appearance');
+    await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"&&document.documentElement.style.getPropertyValue("--rtw-radius-dialog")==="12px"',nested),'nested appearance received same presentation');
+    await cdp.click('Close dialog');
+    const mounts=await cdp.evaluate('window.__themeMounts');
+    assert.ok(mounts.length>=5,JSON.stringify(mounts));
+    assert.ok(mounts.every(m=>m.initial==='hidden'&&m.scheme==='light'),JSON.stringify(mounts));
+    checks.push('light theme is applied before newly mounted documents, including nested Settings and deliberately slow panels, are revealed');
+  }
   await eventually(()=>cdp.evaluate('document.querySelector(".dock-area")?.dataset.layoutStatus==="saved"'),'layout saved');
   await cdp.call('Page.reload'); await cdp.waitShell();
   await eventually(async () => (await cdp.panelContexts()).length === 2, 'two restored panels after reload');

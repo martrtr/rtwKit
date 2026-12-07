@@ -21,7 +21,7 @@ BASELINE = {
     'web-ui': {'shell': ['background-task', 'world-session-read', 'composition-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
     'package-manager': {'ui': ['background-task'], 'backend': ['background-task']},
-    'ai-provider': {'backend': ['background-task'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
+    'ai-provider': {'backend': ['background-task', 'shared-credential-read'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
 }
 
 
@@ -156,24 +156,80 @@ def refresh_profile(path, home, replacements):
         raise RuntimeError(f'Unsupported profile schema in {path}; no automatic migration.')
     candidate = copy.deepcopy(before)
     edits = {}
+    removed = set()
+    manifests = {}
+    owners = {}
+
+    def verified_manifest(artifact):
+        if artifact not in manifests:
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}', artifact):
+                raise RuntimeError(f'Invalid artifact digest in {path}')
+            stored = home / 'artifacts' / 'sha256' / (artifact[7:] + '.rtw')
+            if digest(stored) != artifact:
+                raise RuntimeError(f'Invalid stored artifact in {path}')
+            manifests[artifact] = package_manifest(stored)
+        return manifests[artifact]
+
     for table in ('activations', 'execution_requirements'):
         for index, row in enumerate(candidate.get(table, [])):
             old = row['artifact']
-            if not re.fullmatch(r'sha256:[0-9a-f]{64}', old):
-                raise RuntimeError(f'Invalid artifact digest in {path}')
-            stored = home / 'artifacts' / 'sha256' / (old.removeprefix('sha256:') + '.rtw')
-            if digest(stored) != old:
-                raise RuntimeError(f'Invalid stored artifact in {path}')
-            subject = package_manifest(stored)['id']
+            manifest = verified_manifest(old)
+            subject = manifest['id']
             if table == 'activations' and row['subject'] != subject:
                 raise RuntimeError(f'Artifact/package mismatch in {path}')
-            if subject in replacements and replacements[subject] != old:
-                row['artifact'] = replacements[subject]
-                edits[(table, index)] = row['artifact']
-    if not edits:
+            selected = replacements.get(subject, old)
+            if selected != old:
+                manifest = verified_manifest(selected)
+                if manifest['id'] != subject:
+                    raise RuntimeError(f'Replacement artifact/package mismatch in {path}')
+                row['artifact'] = selected
+                edits[(table, index)] = selected
+            if table == 'activations':
+                owners[(row['scope-id'], row['instance-id'])] = {
+                    component['id']: component.get('permissions', {})
+                    for component in manifest.get('components', [])
+                }
+
+    def owner(grant):
+        return (grant['scope-id'], grant['instance-id'])
+
+    def permissions(grant):
+        return owners.get(owner(grant), {}).get(grant['component-id'], {})
+
+    def retain(table, allowed):
+        if table not in candidate:
+            return
+        rows = candidate[table]
+        kept = []
+        for index, grant in enumerate(rows):
+            if allowed(grant):
+                kept.append(grant)
+            else:
+                removed.add((table, index))
+        if kept or not rows:
+            candidate[table] = kept
+        else:
+            del candidate[table]
+
+    # Mirror native activation replacement: retain existing approvals only if
+    # the selected exact manifest still requests them. Also reconcile profiles
+    # that already point at the new artifact after an earlier interrupted refresh.
+    retain('runtime_permissions', lambda grant: grant['permission'] in permissions(grant).get('runtime', []))
+    http_owners = {(owner(grant), grant['component-id']) for grant in candidate.get('runtime_permissions', [])
+                   if grant['permission'] == 'http-request'}
+    retain('http_loopback_origins', lambda grant: (owner(grant), grant['component-id']) in http_owners)
+
+    def secret_requested(grant):
+        secret_path = grant['path']
+        return any(pattern == secret_path
+                   or (pattern.endswith('.*') and secret_path.startswith(pattern[:-1]))
+                   for pattern in permissions(grant).get('secret-read', []))
+
+    retain('secret_read_grants', secret_requested)
+    if not edits and not removed:
         return False
-    # Preserve every byte of preferences, grants, slots and identities. Only the
-    # artifact field in the two known tables may change; validate the full result.
+    # Preserve all unrelated profile bytes, including preferences and identities.
+    # Remove only invalid approval records, never secret values or World data.
     section = None
     indexes = {}
     lines = []
@@ -186,15 +242,18 @@ def refresh_profile(path, home, replacements):
         elif line.lstrip().startswith('['):
             section = None
         key = (section, indexes.get(section, -1))
+        if key in removed:
+            applied.add(key)
+            continue
         if key in edits and re.match(r'^artifact\s*=', line):
             line = re.sub(r'"sha256:[0-9a-f]{64}"', json.dumps(edits[key]), line, count=1)
             applied.add(key)
         lines.append(line)
     updated = ''.join(lines)
-    if applied != set(edits) or tomllib.loads(updated) != candidate:
+    if applied != set(edits) | removed or tomllib.loads(updated) != candidate:
         raise RuntimeError(f'Cannot safely refresh profile {path}')
     atomic_write(path, updated.encode())
-    print(f'rtwKit: refreshed {path.relative_to(home)} ({len(edits)} selections).', flush=True)
+    print(f'rtwKit: refreshed {path.relative_to(home)} ({len(edits)} selections, {len(removed)} obsolete approvals).', flush=True)
     return True
 
 
@@ -378,9 +437,11 @@ def main():
     arguments = arguments or ['run']
     core_root = args.core_source.resolve()
     env = environment(core_root)
-    run(['cargo', 'build', '--locked', '--manifest-path', core_root / 'Cargo.toml', '-p', 'rintawa', '--bin', 'rintawa'], env=env, cwd=core_root)
+    # The launcher is the user-facing app, not a native debug session.
+    # Cranelift itself must be optimized as well as the generated guest code.
+    run(['cargo', 'build', '--release', '--locked', '--manifest-path', core_root / 'Cargo.toml', '-p', 'rintawa', '--bin', 'rintawa'], env=env, cwd=core_root)
     metadata = json.loads(run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=core_root, env=env, capture=True))
-    core = Path(metadata['target_directory']) / 'debug/rintawa'
+    core = Path(metadata['target_directory']) / 'release/rintawa'
     if command_name(arguments) == 'run' and not any(arg in ('--help', '-h') for arg in arguments):
         selected = next((arguments[i + 1] for i, arg in enumerate(arguments[:-1]) if arg == '--home'), None)
         selected = selected or next((arg.split('=', 1)[1] for arg in arguments if arg.startswith('--home=')), None)
