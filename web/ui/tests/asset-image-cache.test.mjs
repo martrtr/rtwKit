@@ -13,3 +13,12 @@ test('unmount while opening a reader closes it without reading or publishing byt
  const lease=acquireImage(client,ref);const rejected=assert.rejects(lease.url,{name:'AbortError'});lease.release();opened('late-reader');await rejected;
  assert.deepEqual(calls,['asset-store.open-asset','asset-store.close-asset']);
 });
+test('viewer retains original immutable bytes without a second asset read',async()=>{
+ const f=fixture(),lease=acquireImage(f.client,ref);
+ const [url,blob]=await Promise.all([lease.url,lease.blob]);
+ assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),Uint8Array.from([1,2,3]));
+ assert.equal(blob.type,ref.mediaType);
+ assert.equal(f.calls.filter(x=>x.endsWith('open-asset')).length,1);
+ lease.release();await assert.rejects(fetch(url));
+ assert.equal(blob.size,3,'a retained viewer blob survives source preview URL cleanup');
+});

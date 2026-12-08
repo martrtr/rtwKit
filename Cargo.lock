@@ -620,6 +620,7 @@ dependencies = [
  "rintawa-guest-sdk",
  "serde",
  "serde_json",
+ "sha2",
  "uuid",
 ]
 

@@ -57,3 +57,17 @@ npm pack --workspace @rintawa/bridge --workspace @rintawa/domain --workspace @ri
 Install the resulting tarballs together; `@rintawa/ui` also needs its declared React peer dependency. A JavaScript-only panel can import `@rintawa/bridge/browser` or bundle the generated `dist/index.js`. Contribution, action and draft helpers have public `@rintawa/ui/contributions`, `/actions` and `/drafts` entry points.
 
 The libraries are distributed by Git revision and npm tarball until registry releases are published. The [examples](../examples) demonstrate independent service owners.
+
+### Image viewer
+
+`AssetImage` opens the shell image viewer by default; use `viewable={false}` for navigation icons. For custom image rendering, `previewImageProps(client, { blob, reference, url, name })` supplies the click and keyboard handlers. Only `blob` is required (PNG, JPEG, WebP, GIF or AVIF, up to 64 MiB for previews). Reuse the already loaded immutable bytes; `url` is an optional original HTTP(S) link, not a fetch instruction.
+
+To contribute an image action, add a contribution to the UI component's web bundle manifest:
+
+```toml
+[[contributions]]
+point = "rintawa/ui/image-actions/v1"
+payload = '{"id":"set-background","label":"Set as background","order":100,"scope":"world"}'
+```
+
+The scope is optional (`global`, `world` or `all`). Only the exact live UI component attested by the query reply is eligible. Contributions are discovered for asset-backed images when the context menu opens. Selecting an action opens that component with initial state `{digest, size, mediaType, action}` (all strings), where `action` is its declared ID. This is an untrusted contextual asset reference, not an asset grant: the recipient must validate it and use its own authorized operations. No external URL or image bytes are sent to contributors during discovery or invocation.

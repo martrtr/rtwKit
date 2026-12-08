@@ -1,13 +1,16 @@
 import { decodeBytes, type AssetRef } from '@rintawa/bridge';
 
 export type AssetClient = { request(method: string, args: Record<string, unknown>): Promise<unknown> };
-export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
-type Entry = { users: number; promise: Promise<string>; url?: string };
+export { MAX_ASSET_BYTES } from '@rintawa/bridge';
+// Persisted originals can be much larger than a sensible automatic preview.
+export const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
+export const MAX_PREVIEW_PIXELS = 64 * 1024 * 1024;
+type Entry = { users: number; promise: Promise<string>; url?: string; blob?: Blob };
 // The client is the authority boundary. Never share data between UI channels,
 // even when their content-addressed references have the same digest.
 const panels = new WeakMap<AssetClient, Map<string, Entry>>();
 export function imageKey(reference: AssetRef): string { return `${reference.digest}/${reference.size}/${reference.mediaType}`; }
-export function acquireImage(client: AssetClient, reference: AssetRef): { url: Promise<string>; release(): void } {
+export function acquireImage(client: AssetClient, reference: AssetRef): { url: Promise<string>; blob: Promise<Blob>; release(): void } {
   let cache = panels.get(client);
   if (!cache) { cache = new Map(); panels.set(client, cache); }
   const key = imageKey(reference);
@@ -17,27 +20,28 @@ export function acquireImage(client: AssetClient, reference: AssetRef): { url: P
     const created: Entry = { users: 1, promise: Promise.resolve('') };
     created.promise = (async () => {
       const size = Number(reference.size);
-      if (reference.mediaType !== 'image/png' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_IMAGE_BYTES) throw Error('Invalid image');
+      if (!['image/png','image/jpeg','image/webp','image/gif','image/avif'].includes(reference.mediaType) || !Number.isSafeInteger(size) || size <= 0 || size > MAX_PREVIEW_BYTES) throw Error('Invalid image');
       const handle = await client.request('asset-store.open-asset', { reference });
-      const bytes = new Uint8Array(size); let offset = 0;
+      const chunks: Uint8Array<ArrayBuffer>[] = []; let offset = 0;
       try {
         while (created.users > 0) {
           const chunk = decodeBytes(await client.request('asset-store.read-asset', { handle, maximumBytes: 32768 }));
           if (!chunk.length) break;
           if (offset + chunk.length > size) throw Error('Invalid image size');
-          bytes.set(chunk, offset); offset += chunk.length;
+          chunks.push(chunk); offset += chunk.length;
         }
         if (!created.users) throw new DOMException('Image no longer visible', 'AbortError');
         if (offset !== size) throw Error('Incomplete image');
       } finally { await client.request('asset-store.close-asset', { handle }); }
       if (!created.users) throw new DOMException('Image no longer visible', 'AbortError');
-      created.url = URL.createObjectURL(new Blob([bytes], { type: reference.mediaType }));
+      created.blob = new Blob(chunks, { type: reference.mediaType });
+      created.url = URL.createObjectURL(created.blob);
       return created.url;
     })().catch(error => { if (cache!.get(key) === created) cache!.delete(key); throw error; });
     entry = created; cache.set(key, entry);
   }
   const lease = entry; let released = false;
-  return { url: lease.promise, release() {
+  return { url: lease.promise, get blob() { return lease.promise.then(() => lease.blob!); }, release() {
     if (released) return; released = true;
     if (--lease.users === 0) {
       if (cache!.get(key) === lease) cache!.delete(key);

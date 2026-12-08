@@ -507,6 +507,7 @@ mod tests {
                     revision: "0".into(),
                     role: model::Role::User,
                     text: "A quiet morning".into(),
+                    attachments: vec![],
                 },
             }],
             next_entry_id: Some(id(4)),

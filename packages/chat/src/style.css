@@ -18,7 +18,7 @@
 .transcript { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0; overflow-anchor: none; }
 .message-column { width: 100%; max-width: 1000px; padding: 20px 30px 24px; margin: 0 auto; }
 .conversation-start { padding: 20px 0 30px; margin-bottom: 10px; border-bottom: 1px solid var(--rtw-border); }.conversation-start-icon { width: 60px; height: 60px; display: grid; place-items: center; border-radius: 20px; background: var(--rtw-accent-surface); color: var(--rtw-accent); margin-bottom: 17px; }.conversation-start h2 { font-size: 25px; line-height: 1.25; font-weight: 600; letter-spacing: -.7px; margin: 0 0 8px; overflow-wrap: anywhere; }.conversation-start p { color: var(--rtw-muted); font-size: 12px; margin: 0; }
-.message { display: flex; align-items: flex-start; gap: 14px; padding: 14px 0; }.message-avatar { flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--rtw-raised); color: var(--rtw-muted); }.message-avatar.assistant { color: var(--rtw-accent); background: var(--rtw-accent-surface); }.message-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }.message-body { min-width: 0; flex: 1; }.message strong { font-size: 12px; font-weight: 550; color: var(--rtw-text); }.message p { font-size: 14px; line-height: 1.7; margin: 4px 0 0; color: var(--rtw-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.message { display: flex; align-items: flex-start; gap: 14px; padding: 14px 0; }.message-avatar { flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--rtw-raised); color: var(--rtw-muted); }.message-avatar.assistant { color: var(--rtw-accent); background: var(--rtw-accent-surface); }.message-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }.message-body { min-width: 0; flex: 1; }.message-body > strong { font-size: 12px; font-weight: 550; color: var(--rtw-text); }.message-markdown p { font-size: 14px; line-height: 1.7; margin: 4px 0 0; color: var(--rtw-text); overflow-wrap: anywhere; }
 .chat-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; text-align: center; padding: 35px; }.chat-empty-icon { display: grid; place-items: center; width: 76px; height: 76px; border-radius: 24px; background: var(--rtw-accent-surface); border: 1px solid var(--rtw-border); color: var(--rtw-accent); margin-bottom: 24px; }.chat-empty h2 { margin: 0; font-weight: 500; font-size: 24px; letter-spacing: -.65px; }.chat-empty p { margin: 11px 0 25px; color: var(--rtw-muted); font-size: 12px; }
 .thread-notices { flex-shrink: 0; width: 100%; max-width: 1000px; max-height: 130px; overflow: auto; margin: 0 auto; padding: 0 26px; }.unknown { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--rtw-muted); overflow-wrap: anywhere; padding-bottom: 10px; }.unknown summary { cursor: pointer; }.unknown p { margin: 6px 0; }
 .composer-area { flex-shrink: 0; padding: 0 26px 14px; max-width: 1000px; width: 100%; margin: 0 auto; }.composer { display: flex; align-items: flex-end; gap: 12px; border: 1px solid var(--rtw-border); background: var(--rtw-surface); border-radius: 9px; padding: 12px 12px 12px 15px; }.composer:focus-within { border-color: var(--rtw-accent); }.composer textarea { display: block; flex: 1; width: 100%; min-width: 0; max-height: 160px; min-height: 24px; resize: none; padding: 2px 0; background: transparent; border: 0; outline: none; color: var(--rtw-text); font: inherit; font-size: 13px; line-height: 1.6; }.composer textarea::placeholder { color: var(--rtw-placeholder); }.send-button { width: 31px; height: 31px; display: grid; place-items: center; flex-shrink: 0; background: var(--rtw-accent); color: var(--rtw-on-accent); border: 0; border-radius: 6px; cursor: pointer; }.send-button:disabled { background: var(--rtw-raised); color: var(--rtw-muted); opacity: 1; }
@@ -39,7 +39,7 @@
 .reply-error .rtw-button { padding: 4px 9px; }
 .reply-live-status { padding: 14px 0 4px 48px; color: var(--rtw-muted); font-size: 12px; }
 .reply-preview { opacity: .9; }
-.reply-preview .message-body strong { color: var(--rtw-accent); }
+.reply-preview .message-body > strong { color: var(--rtw-accent); }
 .reply-typing { display: flex; align-items: center; gap: 4px; height: 24px; margin-top: 4px; }
 .reply-typing i { width: 4px; height: 4px; border-radius: 50%; background: var(--rtw-muted); animation: reply-pulse 1.2s ease-in-out infinite; }
 .reply-typing i:nth-child(2) { animation-delay: .15s; }.reply-typing i:nth-child(3) { animation-delay: .3s; }
@@ -69,10 +69,64 @@
 .message-body { position:relative; }
 .message-body > strong { display:block; font-size:13px; padding-right:36px; }
 .message-avatar.assistant + .message-body > strong { color:var(--rtw-accent); }
-.message p { font-size:15px; line-height:1.75; }
+.message-markdown p { font-size:15px; line-height:1.75; }
 .history-menu { margin-top:0; }
 .history-menu summary { position:absolute; top:-3px; right:0; color:var(--rtw-muted); }
 .history-menu:not([open]) summary { opacity:.55; }
 .message:hover .history-menu summary, .history-menu:focus-within summary { opacity:1; }
 .history-menu:not([open]) > div { display:none; }
 .history-menu[open] > div { margin-top:8px; }
+
+/* Markdown typography is scoped to message content, not speaker labels or views. */
+.message-markdown { min-width: 0; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; color: var(--rtw-text); }
+.message-markdown > :first-child { margin-top: 4px; }
+.message-markdown > :last-child { margin-bottom: 0; }
+.message-markdown p, .message-markdown ul, .message-markdown ol, .message-markdown blockquote, .message-markdown pre, .message-markdown table { margin: .65em 0; }
+.message-markdown h1, .message-markdown h2, .message-markdown h3, .message-markdown h4, .message-markdown h5, .message-markdown h6 { line-height: 1.3; margin: .85em 0 .4em; }
+.message-markdown h1 { font-size: 1.5em; }.message-markdown h2 { font-size: 1.35em; }.message-markdown h3 { font-size: 1.2em; }
+.message-markdown ul, .message-markdown ol { padding-inline-start: 1.6em; }
+.message-markdown li > p { margin: .2em 0; }
+.message-markdown blockquote { padding-inline-start: .9em; border-inline-start: 3px solid var(--rtw-border); color: var(--rtw-muted); }
+.message-markdown blockquote p { color: inherit; }
+.message-markdown a { color: var(--rtw-accent); text-decoration: underline; }
+.message-markdown code { font-family: monospace; background: var(--rtw-raised); padding: .1em .3em; border-radius: 3px; }
+.message-markdown pre { background: var(--rtw-raised); border: 1px solid var(--rtw-border); padding: .8em; border-radius: 6px; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.message-markdown pre code { padding: 0; background: none; }
+.message-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.message-markdown th, .message-markdown td { border: 1px solid var(--rtw-border); padding: .3em .65em; text-align: start; }
+.message-markdown th { background: var(--rtw-raised); }
+.message-markdown img { max-width: 100%; height: auto; }
+.message-markdown hr { border: 0; border-top: 1px solid var(--rtw-border); }
+.message-markdown .task-list-item { list-style: none; }
+.message-markdown .reply-cursor { vertical-align: middle; }
+.history-excerpt .message-markdown { white-space: normal; }
+.attachments { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.attachments:empty { display: none; }
+.attachments > .attachment-image { display: block; min-width: 0; max-width: 100%; }
+.attachments > .attachment-image img { display: block; max-width: 100%; height: auto; }
+.attachment { min-width: 0; max-width: 100%; border: 1px solid var(--rtw-border); border-radius: 6px; padding: 8px; }
+.attachment img { display: block; max-width: 100%; max-height: 280px; object-fit: contain; }
+.attachment-info { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.attachment-info small { color: var(--rtw-muted); }
+.attachment-picker { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 31px; height: 31px; cursor: pointer; position: relative; border-radius: 6px; color: var(--rtw-muted); }
+.attachment-picker:not(:has(input:disabled)):hover { color: var(--rtw-text); background: var(--rtw-hover); }
+.attachment-picker:has(input:disabled) { cursor: default; opacity: .4; }
+.attachment-picker input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.attachment-picker:focus-within { outline: 2px solid var(--rtw-accent); }
+
+.message-markdown .attachment-image img { max-height: 480px; object-fit: contain; }
+.composer-area > progress { width: 100%; height: 5px; accent-color: var(--rtw-accent); }
+
+/* Speech stands out from narration in both palettes. Markdown emphasis retains
+   its semantic italic style, including emphasis inside a speech span. */
+.message-markdown em { color: var(--rtw-roleplay-emphasis, var(--rtw-muted)); }
+.message-markdown .rtw-dialogue { color: var(--rtw-roleplay-dialogue, var(--rtw-accent)); font-weight: 500; }
+.message-markdown :is(strong, b) .rtw-dialogue { font-weight: inherit; }
+.message-markdown blockquote { color: var(--rtw-muted); }
+.opening-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:5px 0 9px; color:var(--rtw-muted); font-size:12px; }
+.opening-controls .rtw-button { padding:3px 9px; }
+
+/* A quiet inline system note, not part of the character's narration. */
+.attachment-status { display:inline-flex; align-items:baseline; gap:6px; max-width:100%; padding:3px 8px; border-inline-start:2px solid var(--rtw-border-strong); border-radius:3px; background:var(--rtw-raised); color:var(--rtw-muted); font-size:12px; font-style:italic; line-height:1.5; overflow-wrap:anywhere; }
+.attachment-status-label { font-style:normal; }
+.message-markdown .attachment-image video { display:block; max-width:100%; max-height:480px; object-fit:contain; }

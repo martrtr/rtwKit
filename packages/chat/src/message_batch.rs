@@ -23,7 +23,7 @@ pub fn decode(ids: &[Uuid], raw: &str) -> Result<BTreeMap<Uuid, MessagePropertie
         let key = &property["key"];
         let slot = values.entry(id).or_default();
         match (key["id"].as_str(), key["version"].as_u64()) {
-            (Some("rintawa.chat.message"), Some(1)) if slot.0.is_none() => {
+            (Some("rintawa.chat.message"), Some(2)) if slot.0.is_none() => {
                 slot.0 = Some(
                     serde_json::from_value(property["data"].clone())
                         .map_err(|_| "invalid-stored-data")?,
@@ -81,7 +81,7 @@ mod tests {
         Uuid::from_u128(n)
     }
     fn message(id: Uuid) -> Value {
-        json!({"item":id,"key":{"id":"rintawa.chat.message","version":1},"data":{"role":"assistant","text":"Hello","revision":"1"}})
+        json!({"item":id,"key":{"id":"rintawa.chat.message","version":2},"data":{"role":"assistant","text":"Hello","attachments":[],"revision":"1"}})
     }
     fn attribution(id: Uuid) -> Value {
         json!({"item":id,"key":{"id":"rintawa.chat.attribution","version":2},"data":{"kind":"actor","actorId":id,"name":"Ada","generatedBy":null}})

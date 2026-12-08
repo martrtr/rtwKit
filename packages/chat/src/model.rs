@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub const CONVERSATION: &str = "rintawa.chat.conversation@2";
-pub const MESSAGE: &str = "rintawa.chat.message@1";
+pub const MESSAGE: &str = "rintawa.chat.message@2";
 pub const ENTRY: &str = "rintawa.chat.entry@1";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub struct Append {
     pub message_id: Uuid,
     pub entry_id: Uuid,
     pub text: String,
+    pub attachments: Vec<Attachment>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -37,6 +38,65 @@ pub struct Message {
     pub revision: String,
     pub role: String,
     pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+pub const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssetRef {
+    pub digest: String,
+    pub size: String,
+    pub media_type: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Attachment {
+    pub id: Uuid,
+    pub name: String,
+    pub reference: AssetRef,
+}
+pub fn attachments_schema() -> Value {
+    json!({"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":255},"reference":{"type":"object","properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"size":{"type":"string","pattern":"^[1-9][0-9]{0,9}$"},"mediaType":{"type":"string","minLength":3,"maxLength":127}},"required":["digest","size","mediaType"],"additionalProperties":false}},"required":["id","name","reference"],"additionalProperties":false}})
+}
+impl Message {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let mut ids = std::collections::HashSet::new();
+        if (self.text.trim().is_empty() && self.attachments.is_empty())
+            || self.text.len() > 16 * 1024
+            || self.attachments.len() > 16
+            || self.attachments.iter().any(|a| {
+                let r = &a.reference;
+                a.id.is_nil()
+                    || !ids.insert(a.id)
+                    || a.name.trim().is_empty()
+                    || a.name.len() > 255
+                    || a.name.chars().any(char::is_control)
+                    || r.digest.strip_prefix("sha256:").is_none_or(|v| {
+                        v.len() != 64
+                            || !v
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    || r.size
+                        .parse::<u64>()
+                        .ok()
+                        .is_none_or(|n| n == 0 || n > MAX_ASSET_BYTES || n.to_string() != r.size)
+                    || r.media_type.len() > 127
+                    || r.media_type.split_once('/').is_none_or(|(a, b)| {
+                        a.is_empty()
+                            || b.is_empty()
+                            || !a.bytes().chain(b.bytes()).all(|c| {
+                                c.is_ascii_lowercase()
+                                    || c.is_ascii_digit()
+                                    || b"!#$%&'*+-.^_`|~".contains(&c)
+                            })
+                    })
+            })
+        {
+            return Err("invalid-message");
+        }
+        Ok(())
+    }
 }
 pub fn revision(value: &str) -> Result<u64, &'static str> {
     let counter = value.parse::<u64>().map_err(|_| "invalid-revision")?;
@@ -72,11 +132,11 @@ pub fn message_context(
     if message.revision != expected_revision {
         return Err("stale-context");
     }
-    if !matches!(message.role.as_str(), "user" | "assistant") || message.text.trim().is_empty() {
+    if !matches!(message.role.as_str(), "user" | "assistant") || message.validate().is_err() {
         return Err("invalid-stored-data");
     }
     Ok(
-        json!({"conversationId":conversation_id,"messageId":message_id,"revision":message.revision,"conversationRevision":conversation.revision,"role":message.role,"text":message.text}),
+        json!({"conversationId":conversation_id,"messageId":message_id,"revision":message.revision,"conversationRevision":conversation.revision,"role":message.role,"text":message.text,"attachments":message.attachments}),
     )
 }
 pub fn create_changes(
@@ -115,13 +175,13 @@ pub fn append_changes(
         revision: "1".into(),
         role: "user".into(),
         text: input.text.clone(),
+        attachments: input.attachments.clone(),
     };
-    if input.text.trim().is_empty()
-        || input.text.len() > 16 * 1024
-        || serde_json::to_vec(&message)
-            .map_err(|_| "invalid-message")?
-            .len()
-            > 48 * 1024
+    message.validate()?;
+    if serde_json::to_vec(&message)
+        .map_err(|_| "invalid-message")?
+        .len()
+        > 48 * 1024
     {
         return Err("invalid-message");
     }
@@ -147,7 +207,7 @@ pub fn append_changes(
         .to_string();
     Ok(json!({"changes":[
         {"operation":"create-object","id":input.message_id},
-        {"operation":"set-property","item":input.message_id,"key":key("rintawa.chat.message",1),"data":message},
+        {"operation":"set-property","item":input.message_id,"key":key("rintawa.chat.message",2),"data":message},
         {"operation":"create-relation","id":input.entry_id,"subject":input.conversation_id,"object":input.message_id},
         {"operation":"set-property","item":input.entry_id,"key":key("rintawa.chat.entry",1),"data":{}},
         {"operation":"set-property","item":input.conversation_id,"key":key("rintawa.chat.conversation",2),"data":updated}
@@ -162,8 +222,8 @@ pub fn property_schemas() -> Vec<(&'static str, u32, Value)> {
         ),
         (
             "rintawa.chat.message",
-            1,
-            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"role":{"type":"string","enum":["user","assistant"]},"text":{"type":"string","minLength":1}},"required":["revision","role","text"],"additionalProperties":false}),
+            2,
+            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"role":{"type":"string","enum":["user","assistant"]},"text":{"type":"string"},"attachments":attachments_schema()},"required":["revision","role","text","attachments"],"additionalProperties":false}),
         ),
         (
             "rintawa.chat.entry",
@@ -183,6 +243,42 @@ pub fn command_schemas() -> Vec<(&'static str, u32, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn attachment_only_message_is_native_and_validates_size_and_identity() {
+        let item = Attachment {
+            id: Uuid::from_u128(10),
+            name: "art.png".into(),
+            reference: AssetRef {
+                digest: format!("sha256:{}", "a".repeat(64)),
+                size: MAX_ASSET_BYTES.to_string(),
+                media_type: "image/png".into(),
+            },
+        };
+        let input = Append {
+            conversation_id: Uuid::from_u128(1),
+            message_id: Uuid::from_u128(2),
+            entry_id: Uuid::from_u128(3),
+            text: String::new(),
+            attachments: vec![item.clone()],
+        };
+        let c = Conversation {
+            title: "chat".into(),
+            last_entry_id: None,
+            revision: "0".into(),
+        };
+        let changes = append_changes(&input, &c, false, false).unwrap();
+        let mut message: Message =
+            serde_json::from_value(changes["changes"][1]["data"].clone()).unwrap();
+        assert_eq!(message.attachments, vec![item.clone()]);
+        assert!(message.text.is_empty());
+        message.attachments.push(item);
+        assert_eq!(message.validate(), Err("invalid-message"));
+        message.attachments.pop();
+        message.attachments[0].reference.size = (MAX_ASSET_BYTES + 1).to_string();
+        assert_eq!(message.validate(), Err("invalid-message"));
+        message.attachments.clear();
+        assert_eq!(message.validate(), Err("invalid-message"));
+    }
     #[test]
     fn create_can_attach_to_scene_and_repeat_exactly() {
         let id = Uuid::from_u128(1);

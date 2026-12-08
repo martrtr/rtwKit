@@ -6,7 +6,7 @@ use uuid::Uuid;
 pub const PROFILE: &str = "rintawa.character.profile@1";
 pub const WRITE: &str = "rintawa.character.write-profile@1";
 pub const MAX_TEXT: u64 = 4 * 1024 * 1024;
-pub const MAX_PORTRAIT: u64 = 16 * 1024 * 1024;
+pub const MAX_PORTRAIT: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

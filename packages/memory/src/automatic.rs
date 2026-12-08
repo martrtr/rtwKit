@@ -339,6 +339,7 @@ mod tests {
                         revision: "1".into(),
                         role: model::Role::Assistant,
                         text: "reply".into(),
+                        attachments: vec![],
                     },
                     attribution: None,
                 })

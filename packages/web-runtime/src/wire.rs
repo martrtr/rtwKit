@@ -10,6 +10,7 @@ pub const MAX_RESPONSE_BYTES: usize = 768 * 1024;
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 pub const MAX_CHUNK_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle(pub u64);
@@ -558,7 +559,7 @@ impl Request {
             }
             "asset-store.begin-upload" => {
                 let a: Upload = args(value)?;
-                if a.expected_size.0 == 0 || a.expected_size.0 > MAX_FILE_BYTES {
+                if a.expected_size.0 == 0 || a.expected_size.0 > MAX_ASSET_BYTES {
                     return Err("file too large");
                 }
                 Call::BeginAssetUpload {
@@ -863,7 +864,18 @@ mod tests {
                 ..
             }
         ));
-        for size in ["0", "33554433"] {
+        for size in ["33554433", "536870912"] {
+            assert!(matches!(
+                Request::decode(&request(
+                    "asset-store.begin-upload",
+                    json!({"mediaType":"application/octet-stream","name":null,"expectedSize":size})
+                ))
+                .unwrap()
+                .call,
+                Call::BeginAssetUpload { .. }
+            ));
+        }
+        for size in ["0", "536870913"] {
             assert!(
                 Request::decode(&request(
                     "asset-store.begin-upload",

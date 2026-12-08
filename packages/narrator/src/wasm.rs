@@ -16,6 +16,9 @@ use std::cell::RefCell;
 use uuid::Uuid;
 #[path = "context.rs"]
 mod context;
+#[path = "openings.rs"]
+mod openings;
+use openings::OpeningWork;
 const POINT: &str = "rintawa/narrator/v1";
 const WORKFLOW: &str = "rintawa/roleplay/v2";
 struct Narrator;
@@ -218,6 +221,7 @@ impl Rpc {
                 Some("conflicting-initialization") => "conflicting-initialization",
                 Some("setup-closed") => "setup-closed",
                 Some("invalid-opening") => "invalid-opening",
+                Some("opening-closed") => "opening-closed",
                 Some("access-denied") => "access-denied",
                 _ => "owner-request-failed",
             });
@@ -243,6 +247,7 @@ impl Rpc {
                     Some("conflicting-initialization") => "conflicting-initialization",
                     Some("stale-context") => "stale-context",
                     Some("invalid-opening") => "invalid-opening",
+                    Some("opening-closed") => "opening-closed",
                     Some("invalid-source") => "invalid-source",
                     Some("invalid-card") => "invalid-card",
                     Some("access-denied") => "access-denied",
@@ -520,7 +525,7 @@ impl Freeze {
                     return Err("invalid-opening");
                 }
                 let id = Uuid::nil();
-                rintawa_execution_contracts::encode(&json!({"method":"begin-ensure-attributed-append","conversationId":id,"messageId":id,"entryId":id,"expectedConversationRevision":"0","expectedLastEntryId":null,"text":text,"attribution":{"kind":"actor","actorId":id,"name":d.story.narrator.name,"generatedBy":null}})).map_err(|_|"opening-too-large")?;
+                rintawa_execution_contracts::encode(&json!({"method":"begin-select-opening","openingId":d.opening_id,"conversationId":id,"messageId":id,"entryId":id,"expectedConversationRevision":"0","expectedLastEntryId":null,"text":text,"attribution":{"kind":"actor","actorId":id,"name":d.story.narrator.name,"generatedBy":null}})).map_err(|_|"opening-too-large")?;
             }
             self.opening_checked = true;
             return Ok(None);
@@ -686,7 +691,7 @@ if let Some(a)=self.openings_upload.as_mut().unwrap().advance()?{self.openings_a
                 let i=n-6;self.rpc.advance("rintawa.world-atlas",1,"rintawa/world-atlas/v1",json!({"method":"begin-ensure-native-lore","itemId":ids.lore[i],"lore":({let mut lore=d.story.lore[i].clone();lore.as_object_mut().ok_or("invalid-lore")?.remove("id");lore["revision"]=json!("1");lore})}))?.is_some()
             }
             n if n==6+d.story.lore.len()=>{
-                if let Some(text)=&self.opening {self.rpc.advance("rintawa.chat",1,"rintawa/chat/v1",json!({"method":"begin-ensure-attributed-append","conversationId":ids.context,"messageId":ids.message,"entryId":ids.entry,"expectedConversationRevision":"0","expectedLastEntryId":null,"text":text,"attribution":{"kind":"actor","actorId":ids.narrator,"name":d.story.narrator.name,"generatedBy":null}}))?.is_some()}else{true}
+                if let Some(text)=&self.opening {self.rpc.advance("rintawa.chat",1,"rintawa/chat/v1",json!({"method":"begin-select-opening","openingId":d.opening_id,"conversationId":ids.context,"messageId":ids.message,"entryId":ids.entry,"expectedConversationRevision":"0","expectedLastEntryId":null,"text":text,"attribution":{"kind":"actor","actorId":ids.narrator,"name":d.story.narrator.name,"generatedBy":null}}))?.is_some()}else{true}
             }
             n if n==7+d.story.lore.len()=>{
                 if let Some(v)=self.rpc.advance("rintawa.character",2,"rintawa/character/v2",json!({"method":"get","itemId":ids.narrator}))?{if v["profile"]!=json!(d.story.narrator.character()){return Err("conflicting-initialization")}true}else{false}
@@ -757,6 +762,7 @@ struct Lifecycle {
     request: Value,
     stage: u8,
     rpc: Rpc,
+    opening: Option<OpeningWork>,
 }
 impl Lifecycle {
     fn advance(&mut self) -> R<Option<Value>> {
@@ -785,6 +791,12 @@ impl Lifecycle {
                 }
                 Ok(None)
             }
+            _ if self.source.is_none() => {
+                if self.opening.is_none() {
+                    self.opening = Some(OpeningWork::new(self.id, None, "0".into(), None)?);
+                }
+                self.opening.as_mut().unwrap().advance()
+            }
             _ => Ok(Some(
                 json!({"status":"committed","conversationId":self.id,"itemIds":[self.id]}),
             )),
@@ -806,6 +818,7 @@ enum Work {
     Store(ImportDoc),
     Finalize(Box<Finalize>),
     Lifecycle(Lifecycle),
+    Opening(OpeningWork),
     Import {
         rpc: Rpc,
         resource: Value,
@@ -858,6 +871,7 @@ impl State {
                 .map(|r| vec![r.context])
                 .unwrap_or_default(),
             Work::Lifecycle(l) => vec![l.id],
+            Work::Opening(o) => vec![o.conversation_id],
             _ => vec![],
         };
         self.operations
@@ -1025,6 +1039,29 @@ impl State {
                             })),
                         )
                     }
+                    "begin-select-opening" => {
+                        let conversation_id = decode(&v["conversationId"])?;
+                        let opening_id = v["openingId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 128)
+                            .ok_or("invalid-opening")?
+                            .to_owned();
+                        let revision = v["expectedConversationRevision"]
+                            .as_str()
+                            .ok_or("invalid-request")?
+                            .to_owned();
+                        model::revision(&revision)?;
+                        let head: Uuid = decode(&v["expectedLastEntryId"])?;
+                        self.begin(
+                            p,
+                            Work::Opening(OpeningWork::new(
+                                conversation_id,
+                                Some(opening_id),
+                                revision,
+                                Some(head),
+                            )?),
+                        )
+                    }
                     "begin-create" | "begin-fork" => {
                         let _ = roles()?;
                         let id = if v["conversationId"].is_null() {
@@ -1052,6 +1089,7 @@ impl State {
                                 request,
                                 stage: 0,
                                 rpc: Rpc::default(),
+                                opening: None,
                             }),
                         )
                     }
@@ -1136,7 +1174,7 @@ impl exports::rintawa::engine::task_handler::Guest for Narrator {
 // A transient unavailable clock is not a deadline. Leave all work and
         // terminal receipts intact, and reconsider on the next periodic tick.
         let Ok(now)=host::monotonic_millis() else{return};queries::flush();s.operations.retain_terminal(|t|t.expires>now);
-        for token in s.operations.pending_ids(){let w=s.operations.work_mut(&token).unwrap();let result=if now>=w.deadline{Err("outcome-unknown")}else{match &mut w.work{Work::Write{command,ticket}=>write_tick(command,ticket),Work::Freeze(f)=>f.advance(),Work::SaveDraft{base,asset,document,ticket}=>save_draft_tick(base,asset,document,ticket),Work::Store(d)=>d.advance(),Work::Finalize(f)=>f.advance(),Work::Lifecycle(l)=>l.advance(),Work::Import{rpc,resource}=>{if setup().is_ok_and(|s|s.phase=="draft"){rpc.advance("rintawa.world-setup.source",1,"rintawa/world-setup/sources/v1",json!({"method":"begin-decode","resource":resource}))}else{Err("setup-closed")}}}};
+        for token in s.operations.pending_ids(){let w=s.operations.work_mut(&token).unwrap();let result=if now>=w.deadline{Err("outcome-unknown")}else{match &mut w.work{Work::Write{command,ticket}=>write_tick(command,ticket),Work::Freeze(f)=>f.advance(),Work::SaveDraft{base,asset,document,ticket}=>save_draft_tick(base,asset,document,ticket),Work::Store(d)=>d.advance(),Work::Finalize(f)=>f.advance(),Work::Lifecycle(l)=>l.advance(),Work::Opening(o)=>o.advance(),Work::Import{rpc,resource}=>{if setup().is_ok_and(|s|s.phase=="draft"){rpc.advance("rintawa.world-setup.source",1,"rintawa/world-setup/sources/v1",json!({"method":"begin-decode","resource":resource}))}else{Err("setup-closed")}}}};
             let terminal=match result{Ok(None)=>continue,Ok(Some(v))=>v,Err(e)=>json!({"status":if e=="outcome-unknown"{"unknown"}else{"failed"},"reason":e,"itemIds":w.item_ids})};let _=s.operations.finish(&token,Terminal{value:terminal,expires:now+120000});}
         s.context.tick(now,s.operations.len());
         for point in [POINT,WORKFLOW]{let declaration=if point==POINT{&mut s.declaration}else{&mut s.workflow};let Some(d)=*declaration else{*declaration=transport::declare_polled(point).ok();continue};for _ in 0..4{if !s.replies.flush(){break}

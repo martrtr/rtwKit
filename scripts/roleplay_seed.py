@@ -98,7 +98,7 @@ def execution_properties(slots):
             rule('execution', ['capture', 'page', 'revalidate', 'finalize']),
             rule('chat', chat_ui, 'ui'),
             rule('narrator', ['allocate', 'begin-ensure-create',
-                              'begin-ensure-attributed-append', 'begin-ensure-fork'])])),
+                              'begin-ensure-attributed-append', 'begin-ensure-fork', 'begin-select-opening'])])),
         ('character', ROOT, 'rintawa.character.admission@1', acl([
             rule('execution', ['collect', 'page', 'revalidate']),
             rule('character', character_ui, 'ui'),
@@ -110,7 +110,7 @@ def execution_properties(slots):
         ('narrator', ROOT, 'rintawa.narrator.admission@1', acl([
             rule('execution', ['collect', 'revalidate']),
             rule('narrator', narrator_ui, 'ui'),
-            rule('chat', ['begin-create', 'begin-fork'], 'ui')])),
+            rule('chat', ['begin-create', 'begin-fork', 'begin-select-opening'], 'ui')])),
         ('narrative-direction', ROOT, 'rintawa.direction.admission@1', acl([rule('execution', ['choose'])])),
         ('ai-provider', ROOT, 'rintawa.ai-provider.admission@2', acl([
             {'target': subject('ai-provider'), **rule('execution', ['generate'])},

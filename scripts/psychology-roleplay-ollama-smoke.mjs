@@ -199,7 +199,7 @@ try{
   assert.ok(rows.every(row=>row.message.role==='assistant'&&eligibleActors.has(row.attribution?.actorId)&&row.message.text.trim()),'each publication is a nonempty eligible actor message');
  }
  const beforeGroup=await cc('recent',{conversationId}),groupIds=await cc('allocate',{count:2});
- await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:groupIds[0],entryId:groupIds[1],expectedConversationRevision:beforeGroup.conversation.revision,expectedLastEntryId:beforeGroup.conversation.lastEntryId,text:(process.env.RTWKIT_ACTOR_STATE==='1'?'[ACTOR_STATE_EVENT] ':'')+'Кая, Кор, поговорите друг с другом: Кор хочет уйти одна под дождь, а Кая против. Я пока послушаю.',attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
+ await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:groupIds[0],entryId:groupIds[1],expectedConversationRevision:beforeGroup.conversation.revision,expectedLastEntryId:beforeGroup.conversation.lastEntryId,text:(process.env.RTWKIT_ACTOR_STATE==='1'?'[ACTOR_STATE_EVENT] ':'')+'Кая, Кор, поговорите друг с другом: Кор хочет уйти одна под дождь, а Кая против. Я пока послушаю.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
  const groupOperation=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:configuration.config,request:{conversationId,trigger:{kind:'message',messageId:groupIds[0]}}}});
  let groupAfter=null,groupResult;
  try{await eventually(async()=>{groupResult=await call(chat,ep,'status',{operation:groupOperation.operation,after:groupAfter});if(groupResult.progress?.length){timeline.push(...groupResult.progress);groupAfter=groupResult.next;return false;}return groupResult.status!=='pending';},'Group inference',920000);}finally{await call(chat,ep,'release',{operation:groupOperation.operation}).catch(()=>{});}
@@ -216,7 +216,7 @@ try{
   let userMessageId=null;
   if(intervention){
    const previous=await cc('recent',{conversationId}),ids=await cc('allocate',{count:2});
-   await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:previous.conversation.revision,expectedLastEntryId:previous.conversation.lastEntryId,text:intervention,attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
+   await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:previous.conversation.revision,expectedLastEntryId:previous.conversation.lastEntryId,text:intervention,attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
    userMessageId=ids[0];
   }
   const basis=await cc('recent',{conversationId});

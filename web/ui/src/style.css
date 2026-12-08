@@ -20,3 +20,5 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 .rtw-pane-handle { position: relative; min-height: 0; cursor: col-resize; touch-action: none; user-select: none; background: var(--rtw-background); outline-offset: -2px; }
 .rtw-pane-handle::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 1px; background: var(--rtw-border); }
 .rtw-pane-handle:hover::after, .rtw-pane-handle:focus-visible::after { background: var(--rtw-accent); }
+
+img[data-image-preview] { cursor: zoom-in; }

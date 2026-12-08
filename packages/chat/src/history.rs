@@ -25,6 +25,7 @@ pub enum Action {
 pub struct Replacement {
     pub message_id: Uuid,
     pub text: String,
+    pub attachments: Vec<model::Attachment>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -81,8 +82,8 @@ pub fn command_schemas() -> Vec<(&'static str, Value)> {
                 "action":{"type":"string","enum":["fork","edit","delete","truncate","regenerate"]},
                 "replacement":{"type":["object","null"],"properties":{
                     "messageId":{"type":"string","format":"uuid"},
-                    "text":{"type":"string","minLength":1,"maxLength":16384}
-                },"required":["messageId","text"],"additionalProperties":false},
+                    "text":{"type":"string","maxLength":16384},"attachments":model::attachments_schema()
+                },"required":["messageId","text","attachments"],"additionalProperties":false},
                 "entryIds":{"type":"array","items":{"type":"string","format":"uuid"},"maxItems":max_entries()}
             },
             "required":["sourceConversationId","conversationId","title","expectedConversationRevision","expectedLastEntryId","targetEntryId","targetMessageId","expectedMessageRevision","action","replacement","entryIds"],
@@ -92,7 +93,7 @@ pub fn command_schemas() -> Vec<(&'static str, Value)> {
 }
 
 fn property(id: &str) -> Value {
-    json!({"id":id,"version":if id=="rintawa.chat.conversation" {2}else{1}})
+    json!({"id":id,"version":if id=="rintawa.chat.conversation" || id=="rintawa.chat.message" {2}else{1}})
 }
 
 /// Maximum relation pairs that fit after reserving room for metadata and one body.
@@ -207,7 +208,7 @@ pub fn changes(
     if new_items_exist {
         return Err("item-exists");
     }
-    if !matches!(target.role.as_str(), "user" | "assistant") || target.text.trim().is_empty() {
+    if !matches!(target.role.as_str(), "user" | "assistant") || target.validate().is_err() {
         return Err("invalid-stored-data");
     }
     if input.action == Action::Regenerate && target.role != "assistant" {
@@ -242,13 +243,13 @@ pub fn changes(
                 revision: "1".into(),
                 role: target.role.clone(),
                 text: value.text.clone(),
+                attachments: value.attachments.clone(),
             };
-            if body.text.trim().is_empty()
-                || body.text.len() > 16 * 1024
-                || serde_json::to_vec(&body)
-                    .map_err(|_| "invalid-message")?
-                    .len()
-                    > 48 * 1024
+            body.validate()?;
+            if serde_json::to_vec(&body)
+                .map_err(|_| "invalid-message")?
+                .len()
+                > 48 * 1024
             {
                 return Err("invalid-message");
             }
@@ -328,6 +329,7 @@ mod tests {
             revision: "1".into(),
             role: role.into(),
             text: "old".into(),
+            attachments: vec![],
         }
     }
     fn scanned(action: Action, at: usize, n: usize) -> Vec<Entry> {
@@ -344,6 +346,7 @@ mod tests {
             input.replacement = Some(Replacement {
                 message_id: id(99),
                 text: "replacement".into(),
+                attachments: vec![],
             });
         }
         let count = retained(&input, &entries(n)).unwrap().len();
@@ -356,6 +359,42 @@ mod tests {
         value["changes"].as_array().unwrap()
     }
 
+    #[test]
+    fn edit_creates_new_attachment_snapshot_without_rewriting_original() {
+        let mut command = command(Action::Edit, 1, 4);
+        let mut original = target("user");
+        original.attachments = vec![model::Attachment {
+            id: id(200),
+            name: "original.txt".into(),
+            reference: model::AssetRef {
+                digest: format!("sha256:{}", "a".repeat(64)),
+                size: "123".into(),
+                media_type: "text/plain".into(),
+            },
+        }];
+        let mut replacement = original.attachments[0].clone();
+        replacement.id = id(201);
+        replacement.name = "new.txt".into();
+        command.input.replacement.as_mut().unwrap().text.clear();
+        command.input.replacement.as_mut().unwrap().attachments = vec![replacement.clone()];
+        let tx = changes(
+            &command,
+            &source(4),
+            &original,
+            &scanned(Action::Edit, 1, 4),
+            false,
+            false,
+        )
+        .unwrap();
+        let body = changes_of(&tx)
+            .iter()
+            .find(|row| row["key"]["id"] == "rintawa.chat.message")
+            .unwrap();
+        assert_eq!(body["key"]["version"], 2);
+        assert_eq!(body["data"]["attachments"], json!([replacement]));
+        assert_eq!(body["data"]["text"], "");
+        assert_eq!(original.attachments[0].name, "original.txt");
+    }
     #[test]
     fn independent_fork_shares_bodies_and_keeps_source_unwritten() {
         let command = command(Action::Fork, 1, 4);
@@ -399,6 +438,7 @@ mod tests {
             command.input.replacement = Some(Replacement {
                 message_id: id(99),
                 text: "replacement".into(),
+                attachments: vec![],
             });
             command.entry_ids = (0..=at).map(|i| id(10_000 + i as u128)).collect();
             let tx = changes(

@@ -173,7 +173,7 @@ function App() {
     {info && <h3 className="ai-shared-heading">Providers</h3>}
     {info && <div className="ai-toolbar"><Button className="primary" disabled={locked || !!info.catalogError || (info.connections?.length ?? 0) >= 32} onClick={() => setAdding(true)}>Add provider</Button></div>}
     <div className="ai-connections">{info?.connections?.map(connection => <article className="ai-connection" key={connection.id}>
-      <div className="ai-connection-name"><ProviderLogo preset={recognizeProvider(connection.label, connection.template, connection.config.baseUrl)}/><h3>{connection.label}</h3>{connection.localOnly&&<span className="ai-selected">{info?.worldId ? "World only" : "Baseline only"}</span>}<ConnectionHealth domain={domain.current} connection={connection} enabled={!draft} revision={revision} queue={queue} onAccess={requestAccess} />{info.defaultConnectionId === connection.id && <span className="ai-selected">Primary</span>}</div>
+      <div className="ai-connection-name"><ProviderLogo client={client.current} preset={recognizeProvider(connection.label, connection.template, connection.config.baseUrl)}/><h3>{connection.label}</h3>{connection.localOnly&&<span className="ai-selected">{info?.worldId ? "World only" : "Baseline only"}</span>}<ConnectionHealth domain={domain.current} connection={connection} enabled={!draft} revision={revision} queue={queue} onAccess={requestAccess} />{info.defaultConnectionId === connection.id && <span className="ai-selected">Primary</span>}</div>
       <p>{connection.config.model || 'No model'} <span>· {connection.template === 'ollama' ? 'Ollama' : 'OpenAI-compatible'}</span></p><code>{connection.config.baseUrl}</code>
       <div className="ai-connection-actions">{info.defaultConnectionId !== connection.id && <Button disabled={locked} onClick={() => void mutate('set-default', { expected: connection, expectedDefault: info.defaultConnectionId })}>Make primary</Button>}<Button disabled={locked} onClick={() => { setKeyChoice({value: ''}); setDraft({ id: crypto.randomUUID(), localOnly: connection.localOnly, expected: connection, label: connection.label, template: connection.template, config: { ...connection.config } }); }}>Edit</Button><Button disabled={locked} onClick={() => setRemoving(connection)}>Delete</Button></div>
 
@@ -182,7 +182,7 @@ function App() {
     {info && !!info.connections?.length && !selected && <Status>Choose a primary provider.</Status>}
     {error && <Status error>{error}</Status>}{notice && <Status>{notice}</Status>}
     </div>
-    <ProviderPicker open={adding} preserve={!!draft && !draft.expected} onClose={() => setAdding(false)} onSelect={start}/>
+    <ProviderPicker client={client.current} open={adding} preserve={!!draft && !draft.expected} onClose={() => setAdding(false)} onSelect={start}/>
     <div className="ai-provider-editor"><Dialog open={!!draft} title={draft?.expected ? 'Edit provider' : 'New provider'} headerActions={draft && !draft.expected && <button type="button" className="icon-button ai-provider-back" aria-label="Back to providers" disabled={locked} onClick={() => {setKeyChoice({value: ''}); setDraft(null); setAdding(true);}}><Icon name="arrow"/></button>} onClose={() => { if (!busy && !keyBusy) {setDraft(null); setKeyChoice({value: ''});} }}>
       {draft && <div className="ai-form" role="form" aria-label="Provider">
         <label htmlFor="ai-label">Name</label><Input id="ai-label" value={draft.label} disabled={locked} onChange={e => setDraft({ ...draft, label: e.target.value })} autoFocus />

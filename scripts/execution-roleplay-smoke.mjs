@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {appendFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -11,10 +11,14 @@ if(!core||!artifacts)throw Error('Set RINTAWA_BINARY and RTWKIT_SMOKE_ARTIFACTS'
 const root=await mkdtemp(join(process.env.RTWKIT_EVIDENCE_ROOT??tmpdir(),'execution-roleplay-')),home=join(root,'home');
 console.log('EVIDENCE',root);
 const checks=[],requests=[],analysisRequests=[],timeline=[],counts=new Map(),held=new Map();
+const image64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=';
+const remoteImage=await readFile(new URL('../packages/web-ui/src/assets/logo.png',import.meta.url));
+const video64='GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAMeEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggE0TbuMU6uEHFO7a1OsggMI7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjMuMTYuMTAwV0GNTGF2ZjYzLjE2LjEwMESJiECAQAAAAAAAFlSua9euAQAAAAAAAE7XgQFzxYie1F4rLOOqqZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAJiWgDgkLCBQLqBQJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAAASVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjMuMTYuMTAwc3PWY8CLY8WIntReKyzjqqlnyKFFo4dFTkNPREVSRIeUTGF2YzYzLjI0LjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjUyMDAwMDAwMAAfQ7Z1QU3ngQCjqIEAAIDwAgCdASpAAEAAAEcIhYWIhYSIAgIABnBJ2W9UFqQl4gD+aACjloEAKADRAQAFEKwAGAAYWC/0AAiOgACjloEAUADRAQAFEKwAGAAYWC/0AAiOgACjloEAeADRAQAFEKwAGAAYWC/0AAiOgACjloEAoADRAQAFEKwAGAAYWC/0AAiOgACjloEAyADRAQAFEKwAGAAYWC/0AAiOgACjloEA8ADRAQAFEKwAGAAYWC/0AAiOgACjloEBGADRAQAFEBAUYABhYL/QACI6AACjloEBQADRAQAFEKwAGAAYWC/0AAiOgACjloEBaADRAQAFEKwAGAAYWC/0AAiOgACjloEBkADRAQAFEKwAGAAYWC/0AAiOgACjloEBuADRAQAFEKwAGAAYWC/0AAiOgACjloEB4ADRAQAFEKwAGAAYWC/0AAiOgAAcU7trkbuPs4EAt4r3gQHxggG18IED';
+let remoteImageRequests=0,remoteVideoRequests=0,remoteVideoResponse;
 const recordCheck=checks.push.bind(checks);checks.push=(...items)=>{console.log('PASS',...items);return recordCheck(...items);};
 let host,chrome,cdp,rpc,admin,world,hostLog='',chromeLog='';
 const emit=(response,text,finish=true,finishReason='stop')=>{response.write(`data: ${JSON.stringify({choices:[{index:0,delta:{content:text},finish_reason:finish?finishReason:null}]})}\n\n`);if(finish)response.end('data: [DONE]\n\n');};
-const server=createServer((request,response)=>{let bytes='';request.on('data',b=>bytes+=b);request.on('end',()=>{
+const server=createServer((request,response)=>{if(request.method==='GET'&&request.url==='/chat-fixture.webm'){remoteVideoRequests++;const bytes=Buffer.from(video64,'base64');response.writeHead(200,{'content-type':'video/webm','content-length':bytes.length});response.flushHeaders();remoteVideoResponse=()=>response.end(bytes);return;}if(request.method==='GET'&&request.url==='/chat-missing.png'){response.writeHead(404);response.end();return;}if(request.method==='GET'&&request.url==='/chat-fixture.png'){remoteImageRequests++;response.writeHead(200,{'content-type':'image/png'});response.end(remoteImage);return;}let bytes='';request.on('data',b=>bytes+=b);request.on('end',()=>{
  try{
  const body=JSON.parse(bytes);
  if(body.response_format?.type==='json_schema'){
@@ -42,6 +46,7 @@ const server=createServer((request,response)=>{let bytes='';request.on('data',b=
   emit(response,mode==='group'?'```json\n'+JSON.stringify(choice)+'\n```':JSON.stringify(choice));return;
  }
  index.output++;
+ if(mode==='markdown-stream'){emit(response,'**Live bold**\n\n- streamed',false);held.set(mode,response);return;}
  if(mode==='request-timeout'&&index.output===2){emit(response,'TIMEOUT_VISIBLE_PREFIX',false);held.set(mode,response);return;}
  if(mode==='stream-pair'){emit(response,index.output===1?'[Interrupter] FIRST_LIVE_PREFIX':'[Responder]: SECOND_LIVE_PREFIX',false);held.set(mode+'-'+index.output,response);return;}
  if(mode==='stop-output'){emit(response,'CANCEL_VISIBLE_PREFIX',false);held.set(mode,response);return;}
@@ -115,14 +120,16 @@ async function freshWorld(){
  return /^world = (.+)$/m.exec(cli('world-create','--template',digest,'--approve-runtime-permissions'))[1];
 }
 try{
- install('web-runtime',{runtime:['background-task','loopback-listen']});
+ const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
+ await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
- world=await freshWorld();const initialWorld=world,tavernWorld=await freshWorld(),wizardWorld=await freshWorld();
+ world=await freshWorld();const initialWorld=world,tavernWorld=(process.env.RTWKIT_ATTACHMENTS_ONLY==='1'||process.env.RTWKIT_GREETINGS_ONLY==='1')?null:await freshWorld(),wizardWorld=(process.env.RTWKIT_ATTACHMENTS_ONLY==='1'||process.env.RTWKIT_GREETINGS_ONLY==='1')?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
  cli('grant-http-origin',ai,'backend',origin,'--scope','world:'+world);
+ if(process.env.RTWKIT_ATTACHMENTS_ONLY==='1'){const chatInstance=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.chat"')))[1];cli('grant-http-origin',chatInstance,'backend',origin,'--scope','world:'+world);}
  host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});host.stdout.on('data',b=>hostLog+=b);host.stderr.on('data',b=>hostLog+=b);
  const launch=await eventually(()=>{if(host.exitCode!==null)throw Error(hostLog);return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog)?.[1];},'Host launch',60000);
  const profile=await mkdtemp(join(tmpdir(),'rtw-native-roleplay-chrome-'));
@@ -185,7 +192,16 @@ try{
  const initial=await nc('get-setup');assert.equal(initial.setup.phase,'draft');
  const opening=await document('Hello {{player.name}}, I am {{narrator.name}}.');
  const instructions=await document('You are a thoughtful narrator.');
- const draft={title:'Native story',story:{narrator:{name:'Guide',description:null,personality:null,portrait:null,promptName:'Guide',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Morgan',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'A quiet room',acceptedLimitations:false};
+ let draft={title:'Native story',story:{narrator:{name:'Guide',description:null,personality:null,portrait:null,promptName:'Guide',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Morgan',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'A quiet room',acceptedLimitations:false};
+ if(process.env.RTWKIT_GREETINGS_ONLY==='1'){
+  const provider=(await sources(narrator)).find(row=>JSON.parse(Buffer.from(row.payload,'base64').toString()).value.id==='tavern-v2-v3').provider;
+  const card={spec:'chara_card_v2',spec_version:'2.0',data:{name:'Guide',description:'A guide.',personality:'Kind',scenario:'A quiet room.',first_mes:'Hello {{user}}, I am {{char}}.',alternate_greetings:['*Guide smiles.* «Welcome, {{user}}!»','“A third greeting.”'],mes_example:''}};
+  const resource=await upload(narrator,JSON.stringify(card),'greetings.json','application/json');
+  const imported=await mutate(narrator,np,'begin-import',{resource,provider});
+  const story=JSON.parse(await readAsset(narrator,imported.draft));
+  assert.equal(story.openings.length,3);
+  draft={...draft,story,acceptedLimitations:true,openingId:'primary'};
+ }
  const draftRef=await document(JSON.stringify(draft),'application/json');
  await mutate(narrator,np,'begin-save-draft',{expectedRevision:initial.setup.revision,draft:draftRef});
  const saved=await nc('get-setup');assert.equal(saved.setup.phase,'draft');
@@ -202,7 +218,259 @@ try{
  assert.equal(recent.items[0].attribution.actorId,roles.narratorId);
  assert.equal(recent.conversation.participants,undefined);
  checks.push('Custom setup creates exactly Narrator and player Character, one editable Scene and attributed opening');
- if(process.env.RTWKIT_ENROLLMENT_ONLY==='1'){
+ if(process.env.RTWKIT_GREETINGS_ONLY==='1'){
+  await admin('world-sessions.set-metadata',{worldId:world,title:'Greeting selection',description:null,cover:null});
+  await cdp.openWorld('Greeting selection');await cdp.openPanel('Chat');
+  let frame;
+  await eventually(async()=>{try{frame=(await cdp.panelContexts('.chat'))[0];if(!frame)return false;if(!await cdp.evaluate('!!document.querySelector(".conversation.selected")',frame))await cdp.selectConversation('Native story',frame);return (await cdp.body(frame)).includes('Greeting 1 / 3');}catch{return false}},'first imported greeting selector',60000);
+  await cdp.click('Next greeting',frame);
+  await eventually(()=>cdp.evaluate('document.querySelector(".opening-controls")?.textContent.includes("Greeting 2 / 3")&&document.querySelector(".message-markdown .rtw-dialogue")?.textContent.includes("Welcome, Morgan")&&!!document.querySelector(".message-markdown em")',frame),'switch to alternate with roleplay colors',30000);
+  const switched=await cc('recent',{conversationId});assert.equal(switched.items.length,1);assert.notEqual(switched.items[0].messageId,recent.items[0].messageId);
+  await cdp.click('Previous greeting',frame);await cdp.waitText('Greeting 1 / 3',frame);
+  checks.push('Imported alternate greetings switch in the same unstarted chat with colored speech and italics');
+  await cdp.openConversationDialog(frame);await cdp.setInput('#new-title','Another greeting chat',frame);
+  await cdp.evaluate(`document.querySelector('dialog:modal button.primary').click()`,frame,true);
+  const newChat=await eventually(async()=>{const rows=await cc('list');return rows.items.find(row=>row.conversation.title==='Another greeting chat')},'new chat created',30000);
+  await eventually(()=>cdp.evaluate('document.querySelector(".chat-heading h2")?.textContent==="Another greeting chat"&&document.querySelector(".opening-controls")?.textContent.includes("Greeting 1 / 3")',frame),'new chat starts with default greeting',30000);
+  await cdp.click('Next greeting',frame);await cdp.waitText('Greeting 2 / 3',frame);
+  const before=await cc('recent',{conversationId:newChat.id}),head=before.items[0];
+  const ids=await cc('allocate',{count:2});
+  await mutate(chat,cp,'begin-attributed-append',{conversationId:newChat.id,messageId:ids[0],entryId:ids[1],expectedConversationRevision:before.conversation.revision,expectedLastEntryId:before.conversation.lastEntryId,text:'Started now.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+  await eventually(()=>cdp.evaluate('document.body.innerText.includes("Started now.")&&!document.querySelector(".opening-controls")',frame),'greeting selector hides after first user turn',30000);
+  const after=await cc('recent',{conversationId:newChat.id});assert.equal(after.items.length,2);assert.equal(after.items[0].messageId,head.messageId);
+  assert.equal((await cc('get-opening',{conversationId:newChat.id})).opening,null);
+  const rejected=await call(chat,np,'begin-select-opening',{conversationId:newChat.id,expectedConversationRevision:after.conversation.revision,expectedLastEntryId:after.conversation.lastEntryId,openingId:'primary'});
+  try{const result=await eventually(async()=>{const r=await call(chat,np,'status',{operation:rejected.operation});return r.status==='pending'?false:r},'started chat rejects opening selection');assert.equal(result.status,'failed');}finally{await call(chat,np,'release',{operation:rejected.operation}).catch(()=>{});}
+  checks.push('New chat receives greeting automatically; started chat hides controls and rejects selection');
+ }else if(process.env.RTWKIT_ATTACHMENTS_ONLY==='1'){
+  await admin('world-sessions.set-metadata',{worldId:world,title:'Markdown attachments',description:null,cover:null});
+  await cdp.openWorld('Markdown attachments');await cdp.openPanel('Chat');
+  let frame;
+  await eventually(async()=>{
+    try {
+      frame=(await cdp.panelContexts('.chat'))[0];
+      if(!frame)return false;
+      if(!await cdp.evaluate('!!document.querySelector(".conversation.selected")',frame))await cdp.selectConversation('Native story',frame);
+      return (await cdp.body(frame)).includes('Hello Morgan, I am Guide.');
+    }catch{return false;}
+  },'stable visible Chat conversation',60000);
+  console.log('ATTACHMENTS_UI_READY');
+  await cdp.evaluate(`(()=>{const input=document.querySelector('.composer input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File(['attachment content'],'notes.txt',{type:'text/plain'}));transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image64)}),c=>c.charCodeAt(0))],'art.png',{type:'image/png'}));transfer.items.add(new File(['invalid PNG'],'broken.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,frame,true);
+  await eventually(()=>cdp.evaluate('document.querySelectorAll(".composer-area .attachment").length===3 && !document.querySelector(".composer-area progress")',frame),'three uploaded files',30000);
+  await cdp.click('Send',frame);
+  const saved=await eventually(async()=>{const value=await cc('recent',{conversationId});return value.items.length===2&&value;},'attachment-only message committed',30000);
+  const original=saved.items.at(-1),files=original.message.attachments;
+  assert.equal(original.message.text,'');assert.equal(files.length,3);
+  assert.equal(await readAsset(chat,files[0].reference),'attachment content');
+  assert.equal(requests.length,0,'attachment-only send does not invoke inference');
+  await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.transcript .attachment-info')).some(e=>e.textContent.includes('broken.png')&&e.textContent.includes('Image unavailable')&&e.querySelector('button')?.textContent==='Download')`,frame),'failed image remains downloadable',30000);
+  checks.push('An unpreviewable attached image keeps a download action without adding controls to normal images');
+
+  const ids=await cc('allocate',{count:2});
+  const text='# Markdown heading\n\n**bold** and *italic* «spoken text»\n\n| Name | Value |\n| --- | --- |\n| A | B |\n\n![art](attachment:'+files[1].id+')\n\n![remote]('+origin+'/chat-fixture.png)\n\n![remote video]('+origin+'/chat-fixture.webm)\n\n![missing]('+origin+'/chat-missing.png)';
+  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:saved.conversation.revision,expectedLastEntryId:saved.conversation.lastEntryId,text,attachments:[files[1]],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+  await eventually(()=>cdp.evaluate('!!document.querySelector(".message-markdown h1") && !!document.querySelector(".message-markdown table") && !!document.querySelector(".message-markdown strong")',frame),'semantic Markdown in real Chat',30000);
+  await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.message-markdown > p img')).some(img=>img.alt==='art'&&img.complete&&img.naturalWidth>0)`,frame),'inline image paints',30000);
+  await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.message-markdown > p img')).some(img=>img.alt==='remote'&&img.complete&&img.naturalWidth>0)`,frame),'authorized remote image paints',30000);
+  assert.equal(remoteImageRequests,1);
+  await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.attachment-status')).some(e=>e.textContent.includes('remote video')&&e.textContent.includes('Loading media'))`,frame),'styled remote video loading state',30000);
+  await eventually(()=>remoteVideoResponse,'remote video request received',30000);remoteVideoResponse();
+  await eventually(()=>cdp.evaluate(`document.querySelector('video[aria-label="remote video"]')?.readyState>=1`,frame),'remote WebM metadata loaded',30000);
+  await cdp.evaluate(`document.querySelector('video[aria-label="remote video"]').play()`,frame,true);
+  await eventually(()=>cdp.evaluate(`document.querySelector('video[aria-label="remote video"]')?.currentTime>0`,frame),'remote WebM playback',10000);
+  await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.attachment-status')).some(e=>e.textContent.includes('missing')&&e.textContent.includes('Media unavailable')&&getComputedStyle(e).fontStyle==='italic')`,frame),'styled missing-media note',30000);
+  // Opening cached media transfers its immutable blob over the bound panel port.
+  await cdp.evaluate("document.querySelector('img[alt=remote]').click()",frame,true);
+  await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-popup:modal img')?.getBoundingClientRect().width>0"),'root image viewer opens remote media',10000);
+  const center=await cdp.evaluate("(()=>{const r=document.querySelector('.image-viewer-stage img').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+  const translation=()=>cdp.evaluate("(()=>{const m=new DOMMatrix(getComputedStyle(document.querySelector('.image-viewer-stage img')).transform);return [m.e,m.f]})()");
+  await pause(100);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...center,button:'left',buttons:1,clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:center.x+30,y:center.y+25,button:'left',buttons:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:center.x+30,y:center.y+25,button:'left',buttons:0,clickCount:1});
+  assert.deepEqual(await translation(),[0,0],'fitted image cannot pan');
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:2});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...center,button:'left',buttons:1,clickCount:1,modifiers:2});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:center.x+80,y:center.y-60,button:'left',buttons:1,modifiers:2});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:center.x+80,y:center.y-60,button:'left',buttons:0,clickCount:1,modifiers:2});
+  await eventually(async()=>{const [x,y]=await translation();return Math.abs(x-80)<1&&Math.abs(y+60)<1;},'Ctrl+LMB freely pans even a fitted image');
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:0});
+  await eventually(async()=>{const [x,y]=await translation();return x===0&&y===0;},'fitted Ctrl drag springs back on release');
+
+  const zoomScale=()=>cdp.evaluate("new DOMMatrix(getComputedStyle(document.querySelector('.image-viewer-stage img')).transform).a");
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:2});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:center.x+100,y:center.y-100,deltaX:0,deltaY:-400,modifiers:2});
+  await eventually(async()=>{const [x,y]=await translation();return x<-50&&y>50;},'held Ctrl allows corner zoom outside normal bounds');
+  const inspectionScale=await zoomScale(),inspectionOffset=await translation();
+  const inspectionBounds=await cdp.evaluate(`(()=>{const stage=document.querySelector('.image-viewer-stage'),image=stage.querySelector('img'),scale=new DOMMatrix(getComputedStyle(image).transform).a;return [Math.max(0,(parseFloat(image.style.width)*scale-stage.clientWidth)/2),Math.max(0,(parseFloat(image.style.height)*scale-stage.clientHeight)/2)]})()`);
+  const expectedOffset=inspectionOffset.map((offset,i)=>Math.max(-inspectionBounds[i],Math.min(inspectionBounds[i],offset)));
+  assert.notDeepEqual(inspectionOffset,expectedOffset,'Ctrl inspection must exceed at least one bound');
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:0});
+  await pause(250);
+  console.log('CTRL_INSPECTION',JSON.stringify({inspectionOffset,inspectionBounds,expectedOffset,after:await translation()}));
+  await eventually(async()=>{const after=await translation();return after.every((offset,i)=>Math.abs(offset-expectedOffset[i])<.1);},'release Ctrl springs back within bounds');
+  assert.equal(await zoomScale(),inspectionScale,'spring back keeps zoom level');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...center,deltaX:0,deltaY:400});
+  await eventually(async()=>Math.abs(await zoomScale()-1)<.00001,'return to initial scale');
+
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...center,deltaX:0,deltaY:-1800});
+  await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-stage img').style.transform.includes('scale(1)')===false"),'wheel zoom');
+  const beforePan=await translation();
+  await pause(150);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...center,button:'middle',buttons:4,clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:center.x+50,y:center.y+30,button:'middle',buttons:4});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:center.x+50,y:center.y+30,button:'middle',buttons:0,clickCount:1});
+  await eventually(async()=>{const after=await translation();return Math.abs(after[0]-beforePan[0]-50)<1&&Math.abs(after[1]-beforePan[1]-30)<1;},'middle button pan');
+  const panned=await translation(),actualCenter=await cdp.evaluate("(()=>{const r=document.querySelector('.image-viewer-stage img').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...actualCenter,button:'left',buttons:1,clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:actualCenter.x+20,y:actualCenter.y+20,button:'left',buttons:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:actualCenter.x+20,y:actualCenter.y+20,button:'left',buttons:0,clickCount:1});
+  await eventually(async()=>{const after=await translation();return Math.abs(after[0]-panned[0]-20)<1&&Math.abs(after[1]-panned[1]-20)<1;},'left button pan');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...center,deltaX:0,deltaY:1800});
+  await eventually(async()=>{const after=await translation();return after[0]===0&&after[1]===0;},'wheel zoom out recenters image');
+
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',x:center.x+50,y:center.y+30,button:'right',clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:center.x+50,y:center.y+30,button:'right',clickCount:1});
+  await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-menu')?.innerText.includes('Copy Image Link')"),'remote image context menu');
+  assert.equal(await cdp.evaluate("document.querySelector('.image-viewer-menu').innerText.includes('Reset zoom')"),false);
+  await cdp.call('Browser.grantPermissions',{origin:new URL(launch).origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+  await cdp.click('Copy Image Link');
+  assert.equal(await cdp.evaluate('navigator.clipboard.readText()',undefined,true),origin+'/chat-fixture.png');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',x:center.x+50,y:center.y+30,button:'right',clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:center.x+50,y:center.y+30,button:'right',clickCount:1});
+  await cdp.click('Copy Image');
+  await eventually(()=>cdp.evaluate("navigator.clipboard.read().then(items=>items.some(item=>item.types.includes('image/png')))",undefined,true),'image copied to clipboard');
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await eventually(()=>cdp.evaluate("!document.querySelector('.image-viewer-popup')"),'Escape closes viewer');
+  await cdp.evaluate("document.querySelector('img[alt=art]').click()",frame,true);
+  await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-popup:modal img')?.naturalWidth>0"),'local attachment preview');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',x:10,y:10,button:'right',clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:10,y:10,button:'right',clickCount:1});
+  await eventually(()=>cdp.evaluate("!!document.querySelector('.image-viewer-menu')"),'local image context menu');
+  assert.equal(await cdp.evaluate("document.querySelector('.image-viewer-menu').innerText.includes('Copy Image Link')"),false);
+  const viewerDownloads=join(root,'viewer-downloads');
+  await cdp.call('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:viewerDownloads});
+  await cdp.click('Download image');
+  await eventually(async()=>{try{return(await readFile(join(viewerDownloads,'art.png'))).equals(Buffer.from(image64,'base64'));}catch{return false;}},'original image downloaded');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',x:10,y:10,button:'left',clickCount:1});
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:10,y:10,button:'left',clickCount:1});
+  await eventually(()=>cdp.evaluate("!document.querySelector('.image-viewer-popup')"),'outside click closes viewer');
+  assert.equal(remoteImageRequests,1);
+  checks.push('Root image viewer uses cached bytes, wheel zoom, Ctrl corner zoom/free drag and spring back, bounded left/middle drag, clipboard image/link, original download, Escape and outside click');
+  if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw'){
+    await cdp.evaluate("document.querySelector('img[alt=art]').click()",frame,true);
+    await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-popup:modal img')?.getBoundingClientRect().width>0"),'contributed action viewer');
+    await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',x:10,y:10,button:'right',clickCount:1});
+    await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:10,y:10,button:'right',clickCount:1});
+    await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-menu')?.innerText.includes('Set as background (fixture)')"),'independent contribution discovered');
+    await cdp.click('Set as background (fixture)');
+    const inspector=await eventually(async()=>(await cdp.panelContexts('.message-view-fixture'))[0],'contribution view opens');
+    const context=await eventually(()=>cdp.evaluate('window.__imageFixture',inspector),'contribution receives image context');
+    assert.deepEqual(context,{...files[1].reference,action:'set-background'});
+    assert.equal(await cdp.evaluate("!document.querySelector('.image-viewer-popup')"),true);
+    await cdp.openPanel('Chat');
+    frame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'return to Chat');
+    checks.push('Independent declarative image action opens its exact view with contextual AssetRef and no added permission');
+  }
+  const firstVideoUrl=await cdp.evaluate(`document.querySelector('video[aria-label="remote video"]').src`,frame);
+  checks.push('Native remote video plays from a Blob URL, loading and failure use styled status notes');
+  checks.push('Real picker uploads multiple immutable assets; attachment-only messages and semantic Markdown render without inference');
+  const beforeEdit=await cc('recent',{conversationId}),target=beforeEdit.items.at(-1),newIds=await cc('allocate',{count:2});
+  await mutate(chat,np,'begin-fork',{sourceConversationId:conversationId,conversationId:newIds[0],title:'Edited attachments',expectedConversationRevision:beforeEdit.conversation.revision,expectedLastEntryId:beforeEdit.conversation.lastEntryId,targetEntryId:target.entryId,targetMessageId:target.messageId,expectedMessageRevision:target.message.revision,action:'edit',replacement:{messageId:newIds[1],text:'',attachments:[files[0]]}});
+  assert.deepEqual((await cc('recent',{conversationId:newIds[0]})).items.at(-1).message.attachments,[files[0]]);
+  assert.deepEqual((await cc('recent',{conversationId})).items.at(-1).message.attachments,[files[1]]);
+  checks.push('Fork edit replaces attachment snapshot without mutating original');
+  await cdp.selectConversation('Edited attachments',frame);
+  await cdp.selectConversation('Native story',frame);
+  await eventually(()=>cdp.evaluate(`document.querySelector('video[aria-label="remote video"]')?.src===${JSON.stringify(firstVideoUrl)}`,frame),'same cached video object URL across chat switching',30000);
+  assert.equal(remoteVideoRequests,1);
+  checks.push('Reopening a conversation reuses the decoded video Blob, not only the disk reference');
+  const downloadDir=join(root,'downloads');
+  await cdp.call('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloadDir});
+  // The headless test uses the browser's normal download path rather than a native file picker.
+  await cdp.evaluate('window.showSaveFilePicker=undefined;window.confirm=()=>true');
+  await eventually(()=>cdp.evaluate('(()=>{const button=Array.from(document.querySelectorAll(".message-markdown .attachment")).find(a=>a.textContent.includes("notes.txt"))?.querySelector("button");if(!button)return false;button.click();return true;})()',frame,true),'download attachment');
+  await eventually(async()=>{try{return (await readFile(join(downloadDir,'notes.txt'),'utf8'))==='attachment content'}catch{return false}},'root-mediated file download',30000);
+  checks.push('User download saves exact file bytes through authorized root bridge');
+  await cdp.setInput('textarea[aria-label="Message"]','CASE:markdown-stream Send formatted reply.',frame);
+  await cdp.click('Send',frame);
+  await eventually(()=>cdp.evaluate('document.querySelector(".reply-preview .message-markdown strong")?.textContent==="Live bold"',frame),'live semantic Markdown',60000);
+  emit(held.get('markdown-stream'),' item',true);held.delete('markdown-stream');
+  await eventually(()=>cdp.evaluate('!document.querySelector(".reply-preview")&&Array.from(document.querySelectorAll(".message-markdown li")).some(e=>e.textContent==="streamed item")',frame),'canonical formatted reply replaces streaming preview',60000);
+  assert.equal(remoteImageRequests,1,'unrelated stream updates do not re-fetch cached images');
+  checks.push('Streaming Markdown transitions to the same formatted saved response without reloading earlier images');
+  const roleplayColors=[];
+  for(const mode of ['light','dark']){
+   await cdp.openSettingsSection('Appearance','general');
+   const appearance=await eventually(async()=>(await cdp.panelContexts('.settings-general'))[0],'appearance panel',30000);
+   await cdp.evaluate(`(()=>{const e=document.querySelector('#settings-theme');e.value=${JSON.stringify(mode)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`,appearance);
+   await eventually(()=>cdp.evaluate(`document.documentElement.style.colorScheme===${JSON.stringify(mode)}`),'shell theme',30000);
+   await cdp.click('Close dialog');
+   frame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'visible themed Chat',30000);
+   await eventually(()=>cdp.evaluate(`document.documentElement.style.colorScheme===${JSON.stringify(mode)}&&!!document.querySelector('.message-markdown li')`,frame),'formatted Chat at selected theme',30000);
+   const colors=await cdp.evaluate(`(()=>{const em=document.querySelector('.message-markdown em'),speech=document.querySelector('.message-markdown .rtw-dialogue'),prose=em.closest('p');const token=name=>{const probe=document.createElement('span');probe.style.color='var('+name+')';prose.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color;};return {plain:getComputedStyle(prose).color,italic:getComputedStyle(em).color,speech:getComputedStyle(speech).color,expectedItalic:token('--rtw-roleplay-emphasis'),expectedSpeech:token('--rtw-roleplay-dialogue')};})()`,frame);
+   assert.equal(colors.italic,colors.expectedItalic);assert.equal(colors.speech,colors.expectedSpeech);assert.equal(new Set([colors.plain,colors.italic,colors.speech]).size,3);
+   roleplayColors.push({mode,...colors});
+   const shot=await cdp.call('Page.captureScreenshot',{format:'png'});await writeFile(join(root,mode+'-markdown.png'),Buffer.from(shot.data,'base64'));
+  }
+  assert.notEqual(roleplayColors[0].italic,roleplayColors[1].italic);assert.notEqual(roleplayColors[0].speech,roleplayColors[1].speech);await writeFile(join(root,'roleplay-colors.json'),JSON.stringify(roleplayColors,null,2));
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:430,height:720,deviceScaleFactor:1,mobile:false});
+  await eventually(()=>cdp.evaluate('innerWidth<=430',frame),'narrow Chat viewport',10000);
+  if(await cdp.evaluate('document.querySelector(".chat").dataset.open==="true"',frame))await cdp.click('Toggle conversations',frame);
+  await eventually(()=>cdp.evaluate('(()=>{const t=document.querySelector(".transcript");return t&&t.clientWidth>0&&t.scrollWidth<=t.clientWidth+1})()',frame),'no horizontal transcript overflow at narrow width',10000);
+  const narrow=await cdp.call('Page.captureScreenshot',{format:'png'});await writeFile(join(root,'narrow-markdown.png'),Buffer.from(narrow.data,'base64'));
+  await cdp.call('Emulation.clearDeviceMetricsOverride');
+  checks.push('Markdown renders in both themes without horizontal overflow in a narrow window');
+  if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw'){
+    await cdp.openSettingsSection('Ai Provider','general');
+    const provider=await eventually(async()=>(await cdp.panelContexts('.ai-settings'))[0],'AI provider settings');
+    await cdp.click('Add provider',provider);
+    await eventually(()=>cdp.evaluate("document.querySelector('.ai-provider-row img[data-image-preview]')?.complete",provider),'provider icon loaded');
+    await cdp.evaluate("document.querySelector('.ai-provider-row img[data-image-preview]').click()",provider,true);
+    await eventually(()=>cdp.evaluate("(()=>{const i=document.querySelector('.image-viewer-popup:modal img');return i&&Math.max(i.naturalWidth,i.naturalHeight)===512})()"),'provider logo raster preview');
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await eventually(()=>cdp.evaluate("!document.querySelector('.image-viewer-popup')"),'provider preview closes');
+    assert.equal(await cdp.evaluate("!!document.querySelector('.ai-provider-picker dialog:modal')",provider),true,'clicking icon did not select provider');
+    await cdp.click('Close dialog',provider);
+    await cdp.click('Close dialog');
+    checks.push('AI provider icon opens root preview from sandboxed picker without selecting provider');
+    await cdp.click('New World');
+    await eventually(()=>cdp.evaluate("!!document.querySelector('dialog:modal input[accept=\"image/png\"]')"),'world creation cover input');
+    await cdp.evaluate(`(()=>{const input=document.querySelector('dialog:modal input[accept="image/png"]'),transfer=new DataTransfer();transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image64)}),c=>c.charCodeAt(0))],'cover.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,undefined,true);
+    await eventually(()=>cdp.evaluate("document.querySelector('.world-cover-preview')?.naturalWidth>0"),'world cover preview');
+    await cdp.evaluate("document.querySelector('.world-cover-preview').click()",undefined,true);
+    await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-popup:modal img')?.naturalWidth>0"),'world creation cover viewer');
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await eventually(()=>cdp.evaluate("!document.querySelector('.image-viewer-popup')&&!!document.querySelector('dialog:modal #world-name')"),'return to world creation form');
+    await cdp.click('Cancel');
+    checks.push('Unsaved world cover opens the same viewer over the creation form without uploading');
+
+  }
+  await admin('world-sessions.set-active',{worldId:world,active:false});
+  await eventually(async()=>!(await admin('ui.list')).some(row=>row.worldId===world),'World stopped',30000);
+  await admin('world-sessions.set-active',{worldId:world,active:true});
+  channels.delete(String(world)+'Chat');
+  const cachedChat=await channel('Chat',world);
+  const cached=await call(cachedChat,cp,'begin-media',{url:origin+'/chat-fixture.png'});
+  assert.equal(cached.status,'ready');assert.ok(cached.reference.digest);assert.equal(remoteImageRequests,1);
+  const cachedVideo=await call(cachedChat,cp,'begin-media',{url:origin+'/chat-fixture.webm'});assert.equal(cachedVideo.status,'ready');assert.equal(cachedVideo.reference.mediaType,'video/webm');assert.equal(remoteVideoRequests,1);
+  checks.push('Remote image reference is persisted and returned without HTTP after World restart');
+  await admin('world-sessions.set-active',{worldId:world,active:false});
+  await eventually(async()=>!(await admin('ui.list')).some(row=>row.worldId===world),'World stopped after cache check',30000);
+  const exported=join(root,'AttachmentExport.rtw');cli('world-export',world,exported);
+  const digest=/^digest = (sha256:[0-9a-f]+)$/m.exec(cli('package-install',exported))[1];
+  const restored=/^world = (.+)$/m.exec(cli('world-create','--template',digest,'--approve-runtime-permissions'))[1];
+  await admin('world-sessions.set-active',{worldId:restored,active:true});
+  const restoredChat=await channel('Chat',restored),restoredNarrator=await channel('Narrator',restored);
+  const restoredNative=await call(restoredNarrator,np,'get-narrator');
+  const restoredRows=await call(restoredChat,cp,'recent',{conversationId:restoredNative.world.initialContextId});
+  assert.deepEqual(restoredRows.items[1].message.attachments,files);
+  assert.equal(await readAsset(restoredChat,files[0].reference),'attachment content');
+  checks.push('Export and reopen preserve attachment identity and content through portable AssetRefs');
+ }else if(process.env.RTWKIT_ENROLLMENT_ONLY==='1'){
   // Use committed Character/Scenes owner operations through real browser RPC.
   // No Psychology panel is opened or setup action requested; its mounted owner
   // channel below is read-only inspection until the explicit preservation test.
@@ -246,7 +514,7 @@ try{
   checks.push('Rejoin preserves paused settings and new fork has independent defaults without inference');
  }else{
  const ids=await cc('allocate',{count:2});
- await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:recent.conversation.revision,expectedLastEntryId:recent.conversation.lastEntryId,text:'Tell me a short story.',attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+ await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:recent.conversation.revision,expectedLastEntryId:recent.conversation.lastEntryId,text:'Tell me a short story.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
  const configuration=await cc('get-execution');
  const executionSettings=await channel('Execution'),settingsPoint='rintawa/execution-settings/v1';
  const profiles=await call(executionSettings,settingsPoint,'list',{after:null});
@@ -299,7 +567,7 @@ try{
  const updatedScene=await sc('get-scene',{sceneId:conversationId});
  await mutate(scenes,sp,'begin-add-member',{sceneId:conversationId,expectedRevision:updatedScene.scene.revision,itemId:secondActorId});
  const beforeGroup=await cc('recent',{conversationId}),groupIds=await cc('allocate',{count:2});
- await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:groupIds[0],entryId:groupIds[1],expectedConversationRevision:beforeGroup.conversation.revision,expectedLastEntryId:beforeGroup.conversation.lastEntryId,text:'CASE:group Talk to each other.',attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+ await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:groupIds[0],entryId:groupIds[1],expectedConversationRevision:beforeGroup.conversation.revision,expectedLastEntryId:beforeGroup.conversation.lastEntryId,text:'CASE:group Talk to each other.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
  const groupOperation=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:configuration.config,request:{conversationId,trigger:{kind:'message',messageId:groupIds[0]}}}});
  let groupAfter=null,groupResult;
  try{await eventually(async()=>{groupResult=await call(chat,ep,'status',{operation:groupOperation.operation,after:groupAfter});if(groupResult.progress?.length){timeline.push(...groupResult.progress);groupAfter=groupResult.next;return false;}return groupResult.status!=='pending';},'Group inference',120000);}finally{await call(chat,ep,'release',{operation:groupOperation.operation}).catch(()=>{});}
@@ -314,7 +582,7 @@ try{
  assert.equal(configuration.config.maxOutputs,3,'stock profile bounds each public reply burst to three');
  for(const [mode,expectedStatus,expectedReplies] of [['group-limit','completed',3],['invalid-direction','partial',1],['routing-rate-limit','partial',1],['routing-token-limit','partial',1],['output-rate-limit','partial',1]]){
   const basis=await cc('recent',{conversationId}),ids=await cc('allocate',{count:2});
-  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:basis.conversation.revision,expectedLastEntryId:basis.conversation.lastEntryId,text:'CASE:'+mode+' Continue the conversation.',attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:basis.conversation.revision,expectedLastEntryId:basis.conversation.lastEntryId,text:'CASE:'+mode+' Continue the conversation.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
   const operation=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:configuration.config,request:{conversationId,trigger:{kind:'message',messageId:ids[0]}}}});
   let after=null,result;
   try{await eventually(async()=>{result=await call(chat,ep,'status',{operation:operation.operation,after});if(result.progress?.length){timeline.push(...result.progress);after=result.next;return false;}return result.status!=='pending';},mode,120000);}finally{await call(chat,ep,'release',{operation:operation.operation}).catch(()=>{});}
@@ -333,7 +601,7 @@ try{
  }
  const appendCase=async(mode)=>{
   const basis=await cc('recent',{conversationId}),ids=await cc('allocate',{count:2});
-  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:basis.conversation.revision,expectedLastEntryId:basis.conversation.lastEntryId,text:'CASE:'+mode+' Let Interrupter and Responder talk.',attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:basis.conversation.revision,expectedLastEntryId:basis.conversation.lastEntryId,text:'CASE:'+mode+' Let Interrupter and Responder talk.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
   return {basis,messageId:ids[0]};
  };
  await eventually(()=>cdp.evaluate(`(()=>{const button=document.querySelector('.world-button .active-dot')?.closest('button');if(!button)return false;button.click();return true;})()`),'open active fixture World');

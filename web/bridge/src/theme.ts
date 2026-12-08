@@ -5,6 +5,12 @@ const palettes = {
   dark: { background: '#000000', surface: '#080808', text: '#eeeeef', muted: '#85858f', accent: '#c9a6db', border: '#1b1b1f', hover: '#131315', raised: '#101012', error: '#e58a8a', positive: '#8cbaa2', 'on-accent': '#170f1c', 'accent-hover': '#dfc1ed', 'accent-surface': '#1b1421', selected: '#211927', 'selected-text': '#eadcf2', 'border-strong': '#514758', placeholder: '#85808e', selection: '#634871', 'selection-text': '#ffffff', 'error-surface': '#190d10', overlay: '#000b', shadow: '#0009' },
 };
 export type Palette = typeof palettes.light;
+// Optional semantic colors, propagated with the existing extensible palette.
+// Independent older views can consume or ignore these without a required-token change.
+const roleplayColors = {
+  light: { 'roleplay-dialogue': '#594862', 'roleplay-emphasis': '#64646d' },
+  dark: { 'roleplay-dialogue': '#cbbbd5', 'roleplay-emphasis': '#a6a6af' },
+};
 const design = {
   'font-family': "ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
   'font-size': '14px', 'line-height': '1.5',
@@ -15,7 +21,7 @@ const design = {
 export type DesignTokens = typeof design;
 export type ResolvedTheme = Theme & { palette: Palette & Record<string,string>; design: DesignTokens & Record<string,string> };
 export function resolveTheme(theme: Theme, overrides: { palette?: Record<string,string>; design?: Record<string,string> } = {}): ResolvedTheme {
-  const resolved = { mode: theme.mode, palette: { ...palettes[theme.mode], ...overrides.palette }, design: { ...design, ...overrides.design } };
+  const resolved = { mode: theme.mode, palette: { ...palettes[theme.mode], ...roleplayColors[theme.mode], ...overrides.palette }, design: { ...design, ...overrides.design } };
   if (!isResolvedTheme(resolved)) throw new TypeError('Invalid theme tokens');
   return resolved;
 }

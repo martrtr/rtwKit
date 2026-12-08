@@ -7,7 +7,7 @@ use crate::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub const FORMAT: &str = "rintawa.chat.source@3";
+pub const FORMAT: &str = "rintawa.chat.source@4";
 pub const MAX_ROWS: usize = 32;
 pub const MAX_REPLY: usize = 64 * 1024;
 
@@ -78,7 +78,7 @@ pub fn window(
     for entry in &entries[..in_window] {
         let (message, attribution) = load_message(entry.message_id)?;
         if !matches!(message.role.as_str(), "user" | "assistant")
-            || message.text.trim().is_empty()
+            || message.validate().is_err()
             || message.text.len() > 16 * 1024
             || model::revision(&message.revision).is_err()
         {
@@ -130,6 +130,7 @@ mod tests {
                 role: "user".into(),
                 revision: "1".into(),
                 text,
+                attachments: vec![],
             },
             None,
         )
@@ -148,7 +149,7 @@ mod tests {
             Ok((message, attribution))
         })
         .unwrap();
-        assert_eq!(page["format"], "rintawa.chat.source@3");
+        assert_eq!(page["format"], "rintawa.chat.source@4");
         assert_eq!(
             page["items"][0]["attribution"],
             json!({"subject":id(101),"label":"Same Name","kind":"actor"})

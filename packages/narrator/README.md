@@ -10,7 +10,7 @@ The stock template seeds an explicit `draft` setup marker. The setup UI offers c
 
 Setup retains an explicit dependency closure of its JSON draft assets in native property data, so portable exports include nested opening/lore text assets. AssetRefs use the existing `browser-v1` serialization declaration. The UI reads a bounded setup summary.
 
-Setup proceeds `draft -> finalizing -> ready`. Finalizing freezes a validated draft and reserves object/message/lore IDs once. Native owner ensure operations are exact and idempotent. Resume repeats those operations with the same IDs, verifies owner reads and publishes a chosen opening once. A partial failure keeps the World non-ready. This is recovery of the current format, not migration. Owner commits are separate; no cross-owner atomic snapshot is promised.
+Setup proceeds `draft -> finalizing -> ready`. Finalizing freezes a validated draft and reserves object/message/lore IDs once. Native owner ensure operations are exact and idempotent. Resume repeats those operations with the same IDs, verifies owner reads and publishes a chosen opening once. A partial failure keeps the World non-ready. New roleplay conversations seed the first usable non-group native opening; Chat can request another opening only until its initial greeting is followed by another message. This is recovery of the current format, not migration. Owner commits are separate; no cross-owner atomic snapshot is promised.
 
 Ready permanently closes source import and reapplication in the backend and UI. Native profiles, instructions and lore remain editable. Unknown old Worlds are unsupported; there are no converters, compatibility readers or automatic data deletion.
 

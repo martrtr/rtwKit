@@ -720,7 +720,7 @@ pub fn prompt(
                     Ok(json!({"target":targets.index(a.subject)?,"label":a.label,"kind":a.kind}))
                 })
                 .transpose()?;
-            Ok(json!({"sourceIndex":source_index,"message":r.message,"attribution":attribution}))
+            Ok(json!({"sourceIndex":source_index,"message":{"revision":r.message.revision,"role":r.message.role,"text":r.message.text},"attribution":attribution}))
         })
         .collect::<Result<Vec<_>>>()?;
     let data = json!({"observerTarget":1,"observerProfile":profile,"targets":targets.table(w,profile),"settings":s.enabled.then_some(s),"cycleState":cycle,"cognitionState":prior,"transcript":transcript});
@@ -855,6 +855,7 @@ mod tests {
                         revision: "0".into(),
                         role: model::Role::User,
                         text: "I prefer tea".into(),
+                        attachments: vec![],
                     },
                 },
                 model::Entry {
@@ -865,6 +866,7 @@ mod tests {
                         revision: "1".into(),
                         role: model::Role::Assistant,
                         text: "I will remember that preference".into(),
+                        attachments: vec![],
                     },
                 },
             ],

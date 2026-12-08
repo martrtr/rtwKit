@@ -2,7 +2,7 @@
 use crate::{
     attribution, history,
     model::{self, Conversation, Create, Message},
-    source,
+    opening, source,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{registration, runtime_tasks};
@@ -19,6 +19,8 @@ use std::cell::RefCell;
 use uuid::Uuid;
 #[path = "execution_runtime.rs"]
 mod execution_service;
+#[path = "remote_media.rs"]
+mod remote_media;
 const POINT: &str = "rintawa/chat/v1";
 const CONTRACT: &str = "rintawa.chat";
 const CONVERSATION: &str = model::CONVERSATION;
@@ -45,6 +47,7 @@ struct State {
     declaration: Option<u64>,
     operations: Operations<Pending>,
     execution: execution_service::Service,
+    media: remote_media::MediaLoads,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 struct Chat;
@@ -57,6 +60,17 @@ struct Chat;
 )]
 enum Call {
     Describe,
+    BeginMedia {
+        url: String,
+        #[serde(default)]
+        refresh: bool,
+    },
+    MediaStatus {
+        operation: String,
+    },
+    ReleaseMedia {
+        operation: String,
+    },
     GetExecution,
     Allocate {
         count: u32,
@@ -77,6 +91,7 @@ enum Call {
         expected_conversation_revision: String,
         expected_last_entry_id: Option<Uuid>,
         text: String,
+        attachments: Vec<model::Attachment>,
         attribution: attribution::Attribution,
     },
     BeginEnsureAttributedAppend {
@@ -87,7 +102,21 @@ enum Call {
         expected_conversation_revision: String,
         expected_last_entry_id: Option<Uuid>,
         text: String,
+        attachments: Vec<model::Attachment>,
         attribution: attribution::Attribution,
+    },
+    BeginSelectOpening {
+        conversation_id: Uuid,
+        message_id: Uuid,
+        entry_id: Uuid,
+        expected_conversation_revision: String,
+        expected_last_entry_id: Option<Uuid>,
+        opening_id: String,
+        text: String,
+        attribution: attribution::Attribution,
+    },
+    GetOpening {
+        conversation_id: Uuid,
     },
     #[serde(alias = "begin-ensure-fork")]
     BeginFork {
@@ -203,6 +232,7 @@ impl exports::rintawa::engine::guest::Guest for Chat {
         for (name, version, schema) in model::property_schemas()
             .into_iter()
             .chain(attribution::property_schemas())
+            .chain([("rintawa.chat.opening", 1, opening::property_schema())])
         {
             world_registration::register_world_schema(
                 name,
@@ -216,10 +246,11 @@ impl exports::rintawa::engine::guest::Guest for Chat {
         for (name, version, schema) in model::command_schemas()
             .into_iter()
             .chain(attribution::command_schemas())
+            .chain([("rintawa.chat.select-opening", 1, opening::command_schema())])
             .chain(
                 history::command_schemas()
                     .into_iter()
-                    .map(|(n, s)| (n, 1, s)),
+                    .map(|(n, s)| (n, 2, s)),
             )
         {
             world_registration::register_world_schema(
@@ -259,6 +290,7 @@ impl exports::rintawa::engine::task_handler::Guest for Chat {
                 return;
             }
             s.poll_operations();
+            s.media.tick();
             s.execution
                 .tick(host::monotonic_millis().ok(), s.operations.len());
             let declaration = match s.declaration {
@@ -324,7 +356,7 @@ impl State {
                 match prepare_fork(prep) {
                     Ok(None) => continue,
                     Ok(Some(v)) => {
-                        match world_data::submit("rintawa.chat.fork@1", &v.to_string()) {
+                        match world_data::submit("rintawa.chat.fork@2", &v.to_string()) {
                             Ok(ticket) => {
                                 work.ticket = Some(ticket);
                                 work.preparation = None
@@ -471,7 +503,15 @@ impl State {
             principal,
             raw["method"].as_str().ok_or("invalid-request")?,
         );
+        let own_ui = principal.instance_id == context.principal.instance_id
+            && principal.component_id == "ui";
         match call {
+            Call::BeginMedia { url, refresh } if own_ui => self.media.begin(who, url, refresh),
+            Call::MediaStatus { operation } if own_ui => self.media.status(who, &operation),
+            Call::ReleaseMedia { operation } if own_ui => self.media.release(who, &operation),
+            Call::BeginMedia { .. } | Call::MediaStatus { .. } | Call::ReleaseMedia { .. } => {
+                Err("access-denied")
+            }
             Call::Describe => {
                 Ok(json!({"instanceId":context.principal.instance_id,"componentId":"ui"}))
             }
@@ -487,6 +527,53 @@ impl State {
                 )?;
                 config.validate()?;
                 Ok(serde_json::to_value(config).unwrap())
+            }
+            Call::GetOpening { conversation_id } => {
+                let conversation = read_chat(conversation_id)?;
+                let marker = read_opening(conversation_id)?;
+                Ok(
+                    json!({"opening":marker.filter(|m|Some(m.entry_id)==conversation.last_entry_id)}),
+                )
+            }
+            Call::BeginSelectOpening {
+                conversation_id,
+                message_id,
+                entry_id,
+                expected_conversation_revision,
+                expected_last_entry_id,
+                opening_id,
+                text,
+                attribution,
+            } => {
+                if !writer {
+                    return Err("access-denied");
+                }
+                let input = opening::Selection {
+                    conversation_id,
+                    message_id,
+                    entry_id,
+                    expected_conversation_revision,
+                    expected_last_entry_id,
+                    opening_id,
+                    text,
+                    attribution,
+                };
+                if read_opening(conversation_id)?.as_ref() == Some(&input.marker())
+                    && exact_opening(&input.append())?
+                {
+                    return self.completed(
+                        who,
+                        conversation_id,
+                        vec![message_id.to_string(), entry_id.to_string()],
+                    );
+                }
+                self.begin(
+                    who,
+                    conversation_id,
+                    opening::COMMAND,
+                    json!(input),
+                    vec![message_id.to_string(), entry_id.to_string()],
+                )
             }
             Call::List { after } => list_conversations(after),
             Call::Page {
@@ -579,6 +666,7 @@ impl State {
                 expected_conversation_revision,
                 expected_last_entry_id,
                 text,
+                attachments,
                 attribution,
             }
             | Call::BeginEnsureAttributedAppend {
@@ -588,6 +676,7 @@ impl State {
                 expected_conversation_revision,
                 expected_last_entry_id,
                 text,
+                attachments,
                 attribution,
             } => {
                 if !writer {
@@ -601,14 +690,15 @@ impl State {
                     expected_conversation_revision,
                     expected_last_entry_id,
                     text,
+                    attachments,
                     attribution,
                 };
                 let schema = if raw["method"] == "begin-ensure-attributed-append" {
-                    "rintawa.chat.ensure-attributed-append@1"
+                    "rintawa.chat.ensure-attributed-append@2"
                 } else {
-                    "rintawa.chat.attributed-append@2"
+                    "rintawa.chat.attributed-append@3"
                 };
-                if schema == "rintawa.chat.ensure-attributed-append@1" && exact_opening(&input)? {
+                if schema == "rintawa.chat.ensure-attributed-append@2" && exact_opening(&input)? {
                     return self.completed(
                         who,
                         conversation_id,
@@ -1005,6 +1095,67 @@ fn get_message(
     Ok(result)
 }
 
+fn read_opening(id: Uuid) -> Result<Option<opening::Opening>, &'static str> {
+    world_data::load_property(&id.to_string(), opening::KEY)
+        .map_err(world_error)?
+        .map(|raw| serde_json::from_value(property_data(raw)?).map_err(|_| "invalid-stored-data"))
+        .transpose()
+}
+fn evaluate_opening(payload: &Value) -> Result<Value, String> {
+    let input: opening::Selection =
+        serde_json::from_value(payload.clone()).map_err(|_| "invalid-command")?;
+    let conversation = snapshot_conversation(input.conversation_id)?;
+    let rows = world_system_snapshot::find_relations(
+        &[input.conversation_id.to_string()],
+        world_system_snapshot::Direction::Outgoing,
+        Some(ENTRY),
+        None,
+        2,
+    )
+    .map_err(|_| "snapshot-unavailable")?;
+    let entries = rows
+        .iter()
+        .map(|r| parse_entry(r, input.conversation_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let marker: Option<opening::Opening> =
+        world_system_snapshot::load_property(&input.conversation_id.to_string(), opening::KEY)
+            .map_err(|_| "snapshot-unavailable")?
+            .map(property_data)
+            .transpose()?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "invalid-stored-data")?;
+    let previous = if let [entry] = entries.as_slice() {
+        let read = |key: &str| -> Result<Value, String> {
+            world_system_snapshot::load_property(&entry.message_id.to_string(), key)
+                .map_err(|_| "snapshot-unavailable")?
+                .map(property_data)
+                .transpose()?
+                .ok_or("invalid-stored-data".into())
+        };
+        Some((
+            serde_json::from_value::<Message>(read(MESSAGE)?).map_err(|_| "invalid-stored-data")?,
+            serde_json::from_value::<attribution::Attribution>(read(attribution::ATTRIBUTION)?)
+                .map_err(|_| "invalid-stored-data")?,
+        ))
+    } else {
+        None
+    };
+    if !system_item(input.attribution.actor_id)?.is_some_and(|v| v["kind"] == "object") {
+        return Err("speaker-not-found".into());
+    }
+    opening::changes(
+        &input,
+        &conversation,
+        &entries,
+        previous.as_ref().map(|(m, a)| (m, a)),
+        marker.as_ref(),
+        system_item(input.message_id)?.is_some(),
+        system_item(input.entry_id)?.is_some(),
+    )
+    .map_err(str::to_owned)
+}
+
 fn read_attribution(id: Uuid) -> Result<Option<attribution::Attribution>, &'static str> {
     world_data::load_property(&id.to_string(), attribution::ATTRIBUTION)
         .map_err(world_error)?
@@ -1239,7 +1390,10 @@ fn exact_fork(input: &history::Fork) -> Result<bool, &'static str> {
             .ok_or("conflicting-initialization")?;
         let message: Message =
             serde_json::from_value(property_data(raw)?).map_err(|_| "invalid-stored-data")?;
-        if message.text != replacement.text || message.revision != "1" {
+        if message.text != replacement.text
+            || message.attachments != replacement.attachments
+            || message.revision != "1"
+        {
             return Err("conflicting-initialization");
         }
     }
@@ -1308,8 +1462,8 @@ impl exports::rintawa::engine::world_system::Guest for Chat {
                     model::create_changes(&input, item.is_some(), existing.as_ref())?
                         .ok_or("conflicting-initialization".into())
                 }
-                Some("rintawa.chat.attributed-append@2")
-                | Some("rintawa.chat.ensure-attributed-append@1") => {
+                Some("rintawa.chat.attributed-append@3")
+                | Some("rintawa.chat.ensure-attributed-append@2") => {
                     let input: attribution::AttributedAppend =
                         serde_json::from_value(envelope["payload"].clone())
                             .map_err(|_| "invalid-command")?;
@@ -1327,7 +1481,8 @@ impl exports::rintawa::engine::world_system::Guest for Chat {
                     )
                     .map_err(str::to_owned)
                 }
-                Some("rintawa.chat.fork@1") => evaluate_fork(&envelope["payload"]),
+                Some(opening::COMMAND) => evaluate_opening(&envelope["payload"]),
+                Some("rintawa.chat.fork@2") => evaluate_fork(&envelope["payload"]),
                 _ => Err("invalid-command".into()),
             }
         })();

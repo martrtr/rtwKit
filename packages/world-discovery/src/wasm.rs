@@ -583,7 +583,7 @@ impl Job {
             Step::SourceWindow => {
                 let captured = self.captured_head.ok_or("invalid-source-response")?;
                 let previous = self.current.as_ref().map(|j| j.head);
-                match self.lane.read(CHAT,json!({"method":"source-window","conversationId":self.id,"format":"rintawa.chat.source@3","headEntryId":captured,"afterEntryId":previous}),now){
+                match self.lane.read(CHAT,json!({"method":"source-window","conversationId":self.id,"format":"rintawa.chat.source@4","headEntryId":captured,"afterEntryId":previous}),now){
                     Ok(None)=>return Ok(false),
                     Ok(Some(v))=>{
                         if v["headEntryId"]!=json!(captured){return Err("invalid-source-response")}

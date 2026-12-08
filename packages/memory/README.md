@@ -219,7 +219,7 @@ state, settings, and an attributed captured source window. Output contains
 (or [] for disabled recollections). Enabled cognition must explicitly return
 `{"kind":"no-change"}` or `{"kind":"replace","value":...}`. No-change does
 not increment its revision. Affected source/record/command contracts use
-Chat source@3, Memory subscription@2, record@2, author@2, cycle-process@2,
+Chat source@4, Memory subscription@2, record@2, author@2, cycle-process@2,
 recollection@2 and extraction-process@2. There are no readers or migrations for
 the previous formats.
 
@@ -275,6 +275,3 @@ automatic analysis (target eight messages), and actor-only narration disclosure
 in one transaction. Setup captures the current Chat head and makes no inference
 call. Existing pairs, including disabled ones, are never reset or reenrolled;
 every new or forked conversation is distinct.
-
-See [automatic psychology enrollment](../../docs/specs/automatic-psychology-enrollment.md)
-for the owner contracts, explicit settings and lifecycle guarantees.

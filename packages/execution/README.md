@@ -50,4 +50,4 @@ The optional `rintawa.execution-maintenance@1` service serializes a short
 independent context mutation with foreground Begin, scoped to the exact
 activated caller. It is not a Scene-specific switch or permission grant.
 The lease is bounded; unknown writes retain their normal reconciliation
-semantics. See [foreground consistency](../../docs/specs/discovery-contributors.md#foreground-consistency).
+semantics.

@@ -209,13 +209,16 @@ pub fn collection(
             let mut rows = Vec::new();
             for r in &recent.items {
                 if !matches!(r.message.role.as_str(), "user" | "assistant")
-                    || r.message.text.trim().is_empty()
+                    || r.message.validate().is_err()
                     || model::revision(&r.message.revision).is_err()
                 {
                     return Err("invalid-history");
                 }
                 if let Some(a) = &r.attribution {
                     a.validate()?;
+                }
+                if r.message.text.trim().is_empty() {
+                    continue;
                 }
                 rows.push(json!({"role":r.message.role,"subject":r.attribution.as_ref().map(|a|a.actor_id),"label":r.attribution.as_ref().map(|a|&a.name),"text":r.message.text}));
             }
@@ -289,6 +292,7 @@ pub fn publication_changes(
             expected_conversation_revision: p.capture.revision.clone(),
             expected_last_entry_id: p.capture.head,
             text: p.text.clone(),
+            attachments: vec![],
             attribution: a,
         },
         conversation,
@@ -306,7 +310,7 @@ mod tests {
     fn owner_page_reuse_requires_exact_head_and_order() {
         fn row(n: u128) -> Value {
             json!({"entryId":Uuid::from_u128(n),"messageId":Uuid::from_u128(n+100),
-            "message":{"revision":"1","role":"assistant","text":"Story"},"attribution":null})
+            "message":{"revision":"1","role":"assistant","text":"Story","attachments":[]},"attribution":null})
         }
         let page = |head, items| json!({"conversation":{"title":"S","revision":"2","lastEntryId":head},"items":items});
         assert!(recent_page(page(Some(Uuid::from_u128(2)), vec![row(1), row(2)])).is_ok());

@@ -28,7 +28,7 @@ impl Asset {
         {
             return Err("invalid-asset");
         }
-        self.validate(&self.media_type, 32 * 1024 * 1024)
+        self.validate(&self.media_type, 512 * 1024 * 1024)
     }
     pub fn validate(&self, kind: &str, max: u64) -> Result<()> {
         let size = self.size.parse::<u64>().map_err(|_| "invalid-asset")?;
@@ -65,7 +65,7 @@ impl Character {
             a.validate("text/plain", 4 * 1024 * 1024)?;
         }
         if let Some(a) = &self.portrait {
-            a.validate("image/png", 16 * 1024 * 1024)?;
+            a.validate("image/png", 512 * 1024 * 1024)?;
         }
         Ok(())
     }

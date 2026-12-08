@@ -20,6 +20,7 @@ const paths = {
   menu: 'M4 6h16M4 12h16M4 18h16',
   logout: 'M9 4H4v16h5M9 12h12m-5-5 5 5-5 5',
   send: 'm3 3 18 9-18 9 4-9-4-9Zm4 9h14',
+  paperclip: 'm21 10-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8L14.5 1.9a3.7 3.7 0 0 1 5.2 5.2L9.2 17.6a1.9 1.9 0 0 1-2.7-2.7l9.2-9.2',
   pin: 'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0ZM15 10a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
   book: 'M4 4h6a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H4V4Zm16 0h-6a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h6V4Z',
   world: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
@@ -40,6 +41,9 @@ export function Status({ children, error = false }: { children: ReactNode; error
 }
 
 export { SplitPane } from './SplitPane';
-export { AssetImage, uploadImage } from './AssetImage';
+export { AssetImage, uploadImage, uploadAsset } from './AssetImage';
 
 export { userError } from './errors';
+
+export { MAX_ASSET_BYTES, MAX_PREVIEW_BYTES } from "./asset-image-cache";
+export { previewImageProps, rasterIcon } from './image-preview';

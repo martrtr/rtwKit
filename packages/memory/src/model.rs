@@ -25,7 +25,7 @@ pub fn narration_enabled(g: &impl Graph, id: Uuid) -> Result<bool> {
     v["enabled"].as_bool().ok_or("invalid-stored-data")
 }
 pub const COMMAND: &str = "rintawa.memory.author@2";
-pub const FORMAT: &str = "rintawa.chat.source@3";
+pub const FORMAT: &str = "rintawa.chat.source@4";
 pub const MAX_REPLY: usize = 64 * 1024;
 pub const MAX_TRANSACTION: usize = 1024 * 1024;
 pub const MAX_ROWS: usize = 32;
@@ -195,6 +195,7 @@ pub struct Message {
     pub revision: String,
     pub role: Role,
     pub text: String,
+    pub attachments: Vec<serde_json::Value>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -243,7 +244,7 @@ impl Window {
             if previous.is_some_and(|p| e.entry_id <= p)
                 || captured.head_entry_id.is_none_or(|head| e.entry_id > head)
                 || source_revision(&e.message.revision).is_none()
-                || e.message.text.trim().is_empty()
+                || (e.message.text.trim().is_empty() && e.message.attachments.is_empty())
                 || e.message.text.len() > 16 * 1024
                 || e.attribution
                     .as_ref()
@@ -496,6 +497,9 @@ pub(crate) fn process_changes(g: &impl Graph, m: Mutation) -> Result<Value> {
             s.revision = next(&s.revision, &expected.revision)?;
             s.last_entry_id = window.next_entry_id;
             for (id, e) in record_ids.into_iter().zip(window.items) {
+                if e.message.text.trim().is_empty() {
+                    continue;
+                }
                 write_record(
                     &mut tx,
                     g,
@@ -606,7 +610,7 @@ pub(crate) fn process_schema() -> Value {
         json!({"format":{"const":FORMAT},"conversationId":id_schema(),"headEntryId":optional_id()}),
     );
     let entry = obj(
-        json!({"entryId":id_schema(),"messageId":id_schema(),"message":obj(json!({"revision":source_revision_schema(),"role":role_schema(),"text":body_schema()})),"attribution":attribution_schema()}),
+        json!({"entryId":id_schema(),"messageId":id_schema(),"message":obj(json!({"revision":source_revision_schema(),"role":role_schema(),"text":body_schema(),"attachments":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":id_schema(),"name":{"type":"string","minLength":1,"maxLength":255},"reference":{"type":"object","properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"size":{"type":"string","pattern":"^[1-9][0-9]{0,9}$"},"mediaType":{"type":"string","minLength":3,"maxLength":127}},"required":["digest","size","mediaType"],"additionalProperties":false}},"required":["id","name","reference"],"additionalProperties":false}}})),"attribution":attribution_schema()}),
     );
     let window = obj(
         json!({"format":{"const":FORMAT},"conversationId":id_schema(),"headEntryId":optional_id(),"items":{"type":"array","maxItems":MAX_ROWS,"items":entry},"nextEntryId":optional_id(),"complete":{"type":"boolean"}}),
@@ -682,6 +686,7 @@ mod tests {
                     revision: "0".into(),
                     role: Role::User,
                     text: "hello".into(),
+                    attachments: vec![],
                 },
                 attribution: Some(Attribution {
                     subject: id(40),

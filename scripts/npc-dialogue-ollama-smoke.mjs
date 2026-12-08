@@ -141,7 +141,7 @@ try{
  const updatedScene=await sc('get-scene',{sceneId:conversationId});
  await mutate(scenes,sp,'begin-add-member',{sceneId:conversationId,expectedRevision:updatedScene.scene.revision,itemId:secondActorId});
  const beforeGroup=await cc('recent',{conversationId}),groupIds=await cc('allocate',{count:2});
- await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:groupIds[0],entryId:groupIds[1],expectedConversationRevision:beforeGroup.conversation.revision,expectedLastEntryId:beforeGroup.conversation.lastEntryId,text:'А теперь поговорите пожалуйста друг с другом',attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
+ await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:groupIds[0],entryId:groupIds[1],expectedConversationRevision:beforeGroup.conversation.revision,expectedLastEntryId:beforeGroup.conversation.lastEntryId,text:'А теперь поговорите пожалуйста друг с другом',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
  const groupOperation=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:configuration.config,request:{conversationId,trigger:{kind:'message',messageId:groupIds[0]}}}});
  let groupAfter=null,groupResult;
  try{await eventually(async()=>{groupResult=await call(chat,ep,'status',{operation:groupOperation.operation,after:groupAfter});if(groupResult.progress?.length){timeline.push(...groupResult.progress);groupAfter=groupResult.next;return false;}return groupResult.status!=='pending';},'Group inference',920000);}finally{await call(chat,ep,'release',{operation:groupOperation.operation}).catch(()=>{});}

@@ -35,6 +35,7 @@ pub struct AttributedAppend {
     pub expected_conversation_revision: String,
     pub expected_last_entry_id: Option<Uuid>,
     pub text: String,
+    pub attachments: Vec<model::Attachment>,
     pub attribution: Attribution,
 }
 impl Attribution {
@@ -74,6 +75,7 @@ pub fn append_changes(
             message_id: input.message_id,
             entry_id: input.entry_id,
             text: input.text.clone(),
+            attachments: input.attachments.clone(),
         },
         conversation,
         message_exists,
@@ -102,6 +104,7 @@ pub fn ensure_exact(
     if entry != Some((input.conversation_id, input.message_id, true))
         || conversation.last_entry_id != Some(input.entry_id)
         || message.text != input.text
+        || message.attachments != input.attachments
         || message.role
             != if input.attribution.kind == Kind::Player {
                 "user"
@@ -122,10 +125,10 @@ pub fn property_schemas() -> Vec<(&'static str, u32, Value)> {
     )]
 }
 pub fn command_schemas() -> Vec<(&'static str, u32, Value)> {
-    let schema = json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"entryId":{"type":"string","format":"uuid"},"expectedConversationRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"expectedLastEntryId":{"type":["string","null"],"format":"uuid"},"text":{"type":"string","minLength":1,"maxLength":16384},"attribution":property_schemas()[0].2},"required":["conversationId","messageId","entryId","expectedConversationRevision","expectedLastEntryId","text","attribution"],"additionalProperties":false});
+    let schema = json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"entryId":{"type":"string","format":"uuid"},"expectedConversationRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"expectedLastEntryId":{"type":["string","null"],"format":"uuid"},"text":{"type":"string","maxLength":16384},"attachments":model::attachments_schema(),"attribution":property_schemas()[0].2},"required":["conversationId","messageId","entryId","expectedConversationRevision","expectedLastEntryId","text","attachments","attribution"],"additionalProperties":false});
     vec![
-        ("rintawa.chat.attributed-append", 2, schema.clone()),
-        ("rintawa.chat.ensure-attributed-append", 1, schema),
+        ("rintawa.chat.attributed-append", 3, schema.clone()),
+        ("rintawa.chat.ensure-attributed-append", 2, schema),
     ]
 }
 #[cfg(test)]

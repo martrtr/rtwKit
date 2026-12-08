@@ -14,6 +14,7 @@ rintawa-guest-sdk = { path = "../../crates/guest-sdk" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
+sha2.workspace = true
 uuid = { version = "1.26", features = ["serde"] }
 rintawa-domain-operations = { path = "../../crates/domain-operations" }
 

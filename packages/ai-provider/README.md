@@ -44,7 +44,6 @@ from the configured OpenAI-compatible endpoint. Unsupported schemas or endpoint
 rejections fail explicitly, with no retry as prose. The output remains
 `rintawa.inference.result@1` streamed text; domain consumers are responsible for
 strict completed-output validation. No @1 input reader or migration is retained.
-See [structured inference](../../docs/specs/structured-inference.md).
 
 Model discovery accepts JSON catalogs up to 4 MiB and 4096 records. Model IDs and optional model names, owners and context lengths are retained for search. Sorted, deduplicated choices use a 48 KiB JSON budget, prioritizing IDs over optional metadata; any omitted IDs are counted in the UI.
 
@@ -69,4 +68,4 @@ operation. The stock provider limits concurrent background generation per
 saved connection and gives recent interactive work a bounded preference.
 No preemption or automatic replay of submitted HTTP calls is implied;
 `background-deferred` and `provider-cooldown` are explicit zero-admission
-outcomes. See [inference scheduling](../../docs/specs/inference-scheduling.md).
+outcomes.

@@ -1,3 +1,4 @@
+import type { Client } from '@rintawa/bridge';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dialog, Icon } from '@rintawa/ui';
 import { capabilities, searchProviders, matchesFilter, filterProviders, type ProviderFilter, type ProviderTemplate } from './provider-catalog';
@@ -5,8 +6,8 @@ import { ProviderLogo } from './ProviderLogo';
 
 const filters: ProviderFilter[] = ['Local', ...capabilities];
 
-export function ProviderPicker({ open, preserve, onClose, onSelect }: {
-  open: boolean; preserve: boolean; onClose: () => void; onSelect: (preset: ProviderTemplate) => void;
+export function ProviderPicker({ open, preserve, onClose, onSelect, client }: {
+  client: Client | null; open: boolean; preserve: boolean; onClose: () => void; onSelect: (preset: ProviderTemplate) => void;
 }) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<ProviderFilter[]>([]);
@@ -37,7 +38,7 @@ export function ProviderPicker({ open, preserve, onClose, onSelect }: {
       <div className="ai-template-list" ref={list}>
         {results.map(preset => {
           return <button type="button" className="ai-provider-row" aria-label={preset.label} key={preset.label} onClick={() => onSelect(preset)}>
-            <ProviderLogo preset={preset}/>
+            <ProviderLogo client={client} preset={preset}/>
             <span className="ai-provider-details">
               <strong>{preset.label}</strong>
               <span className="ai-provider-description">{preset.description}</span>

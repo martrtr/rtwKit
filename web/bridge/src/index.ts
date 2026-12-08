@@ -16,7 +16,30 @@ export type View = WorkspaceView & { id: string; activation: string; provides: {
 export type Caller = { instanceId: string; componentId: string; activation: string };
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
 export type InboundQuery = { handle: string; caller: Caller; payload: Uint8Array };
+export const MAX_ASSET_BYTES = 512 * 1024 * 1024;
 export type AssetRef = { digest: string; size: string; mediaType: string };
+/** In-memory image preview, transferred directly over the bound frame port. */
+export type ImagePreview = { blob: Blob; name?: string; reference?: AssetRef; url?: string };
+export function imagePreview(value: unknown): ImagePreview {
+  const invalid = () => new BridgeError('invalid-request', 'not-started');
+  if (!record(value) || Object.keys(value).some(key => !['blob','name','reference','url'].includes(key)) ||
+      !(value.blob instanceof Blob) || !['image/png','image/jpeg','image/webp','image/gif','image/avif'].includes(value.blob.type) ||
+      !value.blob.size || value.blob.size > 64 * 1024 * 1024) throw invalid();
+  if (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 255)) throw invalid();
+  if (value.reference !== undefined) {
+    const r = value.reference;
+    if (!record(r) || Object.keys(r).sort().join(',') !== 'digest,mediaType,size' ||
+        typeof r.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(r.digest) ||
+        r.size !== String(value.blob.size) || r.mediaType !== value.blob.type) throw invalid();
+  }
+  if (value.url !== undefined) {
+    if (typeof value.url !== 'string' || value.url.length > 4096) throw invalid();
+    let url: URL; try { url = new URL(value.url); } catch { throw invalid(); }
+    if (!['http:','https:'].includes(url.protocol) || url.username || url.password) throw invalid();
+  }
+  return value as ImagePreview;
+}
+
 /** Value-derived hints are opt-in. Zero or omission reveals no secret characters. */
 export type CredentialDisplay = { suffixChars?: 0 | 1 | 2 | 3 | 4 };
 export type CredentialEntry = { id: string; label: string; revision: number; suffix: string | null; owned?: boolean };
@@ -95,7 +118,7 @@ export class Rpc {
     const message = { v: 1, id, ...(channel === undefined ? {} : { channel }), method, args };
     if (new TextEncoder().encode(JSON.stringify(message)).length > 96 * 1024) return Promise.reject(new BridgeError('message-too-large', 'not-started'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); }, this.#timeout);
+      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); }, ['asset-store.open-asset','asset-store.finish-upload','ui.open-link','ui.asset-download'].includes(method) ? Math.max(this.#timeout, 120_000) : this.#timeout);
       this.#pending.set(id, { channel, resolve, reject, timer });
       try { this.#send(message); } catch { clearTimeout(timer); this.#pending.delete(id); reject(new BridgeError('channel-closed')); }
     });
@@ -386,14 +409,26 @@ export class Client {
       return await this.request('user-resources.finish-upload', { handle: upload }) as ResourceRef;
     } catch (error) { void this.request('user-resources.cancel-upload', { handle: upload }).catch(() => {}); throw error; }
   }
-  async image(reference: AssetRef): Promise<{ url: string; revoke: () => void }> {
+  async image(reference: AssetRef): Promise<{ url: string; blob: Blob; revoke: () => void }> {
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'].includes(reference.mediaType)) throw new BridgeError('invalid-asset', 'not-started');
-    const reader = handle(await this.request('asset-store.open-asset', { reference })); const parts: Uint8Array<ArrayBuffer>[] = [];
-    try { for (;;) { const bytes = decodeBytes(await this.request('asset-store.read-asset', { handle: reader, maximumBytes: 32768 })); if (!bytes.length) break; parts.push(bytes); } }
-    finally { await this.request('asset-store.close-asset', { handle: reader }); }
+    return this.media(reference);
+  }
+  /** Read one bounded, immutable raster or video asset into a channel-owned object URL. */
+  async media(reference: AssetRef): Promise<{ url: string; blob: Blob; revoke: () => void }> {
+    const size=Number(reference.size);
+    if (!['image/png','image/jpeg','image/webp','image/gif','image/avif','video/mp4','video/webm'].includes(reference.mediaType) || !Number.isSafeInteger(size) || size<=0 || size>64*1024*1024) throw new BridgeError('invalid-asset','not-started');
+    const reader = handle(await this.request('asset-store.open-asset', { reference }));
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    try {
+      for (let offset=0;offset<size;) {
+        const bytes=decodeBytes(await this.request('asset-store.read-asset',{handle:reader,maximumBytes:Math.min(32768,size-offset)}));
+        if(!bytes.length||bytes.length>size-offset) throw new BridgeError('invalid-asset');
+        parts.push(bytes);offset+=bytes.length;
+      }
+    } finally { await this.request('asset-store.close-asset', { handle: reader }); }
     if (this.#closed) throw new BridgeError('channel-closed');
-    const url = URL.createObjectURL(new Blob(parts, { type: reference.mediaType })); this.#urls.add(url);
-    return { url, revoke: () => { URL.revokeObjectURL(url); this.#urls.delete(url); } };
+    const blob=new Blob(parts,{type:reference.mediaType}); const url=URL.createObjectURL(blob);this.#urls.add(url);
+    return {url,blob,revoke:()=>{URL.revokeObjectURL(url);this.#urls.delete(url);}};
   }
   dispose(): void { if (this.#slots.size) void this.#call('ui.slot.clear', {}).catch(() => {}); for (const cleanup of this.#slots.values()) cleanup(); this.#slots.clear(); this.#policyListeners.clear(); this.#visibilityListeners.clear(); this.#closed = true; this.#stop.abort(); for (const url of this.#urls) URL.revokeObjectURL(url); this.#urls.clear(); }
 }
@@ -440,7 +475,7 @@ export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => 
 
 type Rectangle = { x: number; y: number; width: number; height: number };
 type Slot = { rect: Rectangle; clip?: Rectangle; box: HTMLDivElement; abort: AbortController; close?: () => Promise<void>; frame?: HTMLIFrameElement };
-type FrameBinding = { view: View; state: ViewState; frame: HTMLIFrameElement; channel: string; nonce: string; parent?: FrameBinding; slots: Map<string, Slot>; bootstrap?: ReturnType<typeof setTimeout>; port?: MessagePort; loaded: boolean; used: boolean; closed: boolean; pending: Set<string>; visible?: boolean; visibilityEvents?: boolean; themePending?: number; onClosed: () => void; onCloseRequest?: () => void };
+type FrameBinding = { download?: { status: "pending" | "ready" | "failed" }; view: View; state: ViewState; frame: HTMLIFrameElement; channel: string; nonce: string; parent?: FrameBinding; slots: Map<string, Slot>; bootstrap?: ReturnType<typeof setTimeout>; port?: MessagePort; loaded: boolean; used: boolean; closed: boolean; pending: Set<string>; visible?: boolean; visibilityEvents?: boolean; themePending?: number; onClosed: () => void; onCloseRequest?: () => void };
 export class RootBridge {
   #socket: WebSocket;
   #rpc: Rpc;
@@ -477,6 +512,11 @@ export class RootBridge {
   onOpenView(handler: (view: View, request: OpenViewRequest, source: View) => () => void): () => void {
     this.#presentation = handler;
     return () => { if (this.#presentation === handler) this.#presentation = null; };
+  }
+  #imagePreview: ((preview: ImagePreview, source: Client, view: View) => void) | null = null;
+  onImagePreview(handler: (preview: ImagePreview, source: Client, view: View) => void): () => void {
+    this.#imagePreview = handler;
+    return () => { if (this.#imagePreview === handler) this.#imagePreview = null; };
   }
   #permissionRequest: ((view: View, request: PermissionRequest) => boolean) | null = null;
   onPermissionRequest(handler: (view: View, request: PermissionRequest) => boolean): () => void { this.#permissionRequest = handler; return () => { if (this.#permissionRequest === handler) this.#permissionRequest = null; }; }
@@ -643,7 +683,83 @@ export class RootBridge {
     binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), theme: this.#theme, themeRevision: this.#themeRevision }, '*', [ports.port2]);
     if (data.themeReady !== true) ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#theme });
   }
+  // Downloads remain bound to the requesting frame's asset-read authority.
+  // The root owns the file save operation; no iframe gains download/navigation permissions.
+  async #downloadAsset(binding: FrameBinding, reference: AssetRef, name: string): Promise<void> {
+    const request = (method: string, args: Record<string, unknown>) => this.#rpc.request(method, args, binding.channel);
+    const size = Number(reference.size);
+    const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{ createWritable(): Promise<{ write(bytes: Uint8Array): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> }> }).showSaveFilePicker;
+    let writer: Awaited<ReturnType<Awaited<ReturnType<NonNullable<typeof picker>>>['createWritable']>> | undefined;
+    let reader: string | undefined;
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    try {
+      if (picker && navigator.userActivation?.isActive) {
+        try { writer = await (await picker.call(window, { suggestedName: name })).createWritable(); }
+        catch (error) {
+          // Some browser versions disallow native pickers from relayed gestures.
+          // Cancellation is not a request for an automatic fallback download.
+          if (!(error instanceof DOMException) || error.name !== 'SecurityError') throw error;
+        }
+      }
+      if (binding.closed) throw new BridgeError('channel-closed');
+      reader = handle(await request('asset-store.open-asset', { reference }));
+      for (let offset = 0; offset < size;) {
+        if (binding.closed) throw new BridgeError('channel-closed');
+        const bytes = decodeBytes(await request('asset-store.read-asset', { handle: reader, maximumBytes: Math.min(32768, size - offset) }));
+        if (!bytes.length || bytes.length > size - offset) throw new BridgeError('protocol-error');
+        if (writer) await writer.write(bytes); else chunks.push(bytes);
+        offset += bytes.length;
+      }
+      if (binding.closed) throw new BridgeError('channel-closed');
+      if (writer) await writer.close();
+      else {
+        const url = URL.createObjectURL(new Blob(chunks, { type: 'application/octet-stream' }));
+        const link = document.createElement('a'); link.href = url; link.download = name; document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+    } catch (error) {
+      await writer?.abort().catch(() => {});
+      throw error;
+    } finally {
+      if (reader) await request('asset-store.close-asset', { handle: reader }).catch(() => {});
+    }
+  }
   async #callFrame(binding: FrameBinding, method: string, args: Record<string, unknown>): Promise<unknown> {
+    if (method === 'ui.image-preview') {
+      if (binding.closed || !this.#frameVisible(binding) || !this.#imagePreview) throw new BridgeError('unavailable','not-started');
+      const preview = imagePreview(args);
+      const source = new Client((method, args) => binding.closed
+        ? Promise.reject(new BridgeError('channel-closed','not-started')) : this.#callFrame(binding, method, args));
+      this.#imagePreview(preview, source, binding.view);
+      return null;
+    }
+    if (method === 'ui.open-link') {
+      if (binding.closed || !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
+      if (Object.keys(args).join(',') !== 'url' || typeof args.url !== 'string' || args.url.length > 4096) throw new BridgeError('invalid-request','not-started');
+      let url: URL;
+      try { url = new URL(args.url); } catch { throw new BridgeError('invalid-request','not-started'); }
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new BridgeError('invalid-request','not-started');
+      if (window.confirm(`Open external link?\n${url.href}`)) window.open(url.href, '_blank', 'noopener,noreferrer');
+      return null;
+    }
+    if (method === 'ui.asset-download') {
+      if (binding.closed || !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
+      if (Object.keys(args).sort().join(',') !== 'name,reference' || typeof args.name !== 'string' || !args.name.trim() || args.name.length > 255 || !record(args.reference)) throw new BridgeError('invalid-request','not-started');
+      const r = args.reference;
+      if (Object.keys(r).sort().join(',') !== 'digest,mediaType,size' || typeof r.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(r.digest) || typeof r.size !== 'string' || !/^[1-9][0-9]{0,9}$/.test(r.size) || Number(r.size)>MAX_ASSET_BYTES || typeof r.mediaType !== 'string' || r.mediaType.length>127) throw new BridgeError('invalid-request','not-started');
+      const name = args.name.replace(/[\\/:*?"<>|\p{Cc}]/gu, '_');
+      if (binding.download) throw new BridgeError('limit-exceeded','not-started');
+      if (!window.confirm(`Download ${name} (${(Number(r.size)/1024/1024).toFixed(2)} MiB)?`)) return null;
+      binding.download = { status: 'pending' };
+      void this.#downloadAsset(binding, r as AssetRef, name).then(() => { binding.download = { status: 'ready' }; }, () => { binding.download = { status: 'failed' }; });
+      return null;
+    }
+    if (method === 'ui.asset-download-status') {
+      if (Object.keys(args).length) throw new BridgeError('invalid-request','not-started');
+      const value = binding.download;
+      if (value?.status !== 'pending') binding.download = undefined;
+      return value ?? { status: 'idle' };
+    }
     // Releasing a bound child is idempotent and needs no fresh catalog authority.
     if (method === 'ui.slot.close' || method === 'ui.slot.clear') return this.#slot(binding, method, args, []);
     if (binding.parent) { await this.list(); if (binding.closed) throw new BridgeError('channel-closed', 'not-started'); }

@@ -103,7 +103,7 @@ try{
         const input={sourceConversationId:source.id??conv,conversationId:ids[0],title,
           expectedConversationRevision:source.conversation.revision,expectedLastEntryId:source.conversation.lastEntryId,
           targetEntryId:target.entryId,targetMessageId:target.messageId,expectedMessageRevision:target.message.revision,
-          action,replacement:action==='edit'?{messageId:ids[1],text:'Replacement in independent fork'}:null,...overrides};
+          action,replacement:action==='edit'?{messageId:ids[1],text:'Replacement in independent fork',attachments:[]}:null,...overrides};
         let result;
         try { result=await finish(await call('begin-fork',input)); }
         catch(error) {
@@ -124,7 +124,7 @@ try{
         return {id:input.conversationId,input,result,...(result.status==='committed'?await call('page',{conversationId:input.conversationId}):{})};
       }
       const aliasIds=await call('allocate',{count:2});let aliasRejected=false;
-      try { await call('begin-fork',{sourceConversationId:conv,conversationId:aliasIds[0],title:'Alias rejected',expectedConversationRevision:page.conversation.revision,expectedLastEntryId:page.conversation.lastEntryId,targetEntryId:page.items[0].entryId,targetMessageId:page.items[0].messageId,expectedMessageRevision:page.items[0].message.revision,action:'edit',replacement:{messageId:'urn:uuid:'+aliasIds[1],text:'Must reject noncanonical nested UUID'}}); }
+      try { await call('begin-fork',{sourceConversationId:conv,conversationId:aliasIds[0],title:'Alias rejected',expectedConversationRevision:page.conversation.revision,expectedLastEntryId:page.conversation.lastEntryId,targetEntryId:page.items[0].entryId,targetMessageId:page.items[0].messageId,expectedMessageRevision:page.items[0].message.revision,action:'edit',replacement:{messageId:'urn:uuid:'+aliasIds[1],text:'Must reject noncanonical nested UUID',attachments:[]}}); }
       catch(error) { aliasRejected=error.message==='begin-fork: invalid-request'; }
       if(!aliasRejected)throw Error('noncanonical replacement UUID was not rejected before admission');
       const original=JSON.stringify(page);

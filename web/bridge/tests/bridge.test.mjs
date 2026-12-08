@@ -285,3 +285,16 @@ test('mount rejects a retired activation before admitting a native channel',asyn
     assert.deepEqual(calls,['ui.list']);
   }finally{bridge.disconnect();globalThis.window=prior;}
 });
+
+test('image preview admits bounded inert raster bytes and validated optional source metadata', async () => {
+  const { imagePreview } = await import('../src/index.ts');
+  const blob = new Blob([new Uint8Array([1,2,3])], {type:'image/png'});
+  const reference = {digest:'sha256:'+'1'.repeat(64),size:'3',mediaType:'image/png'};
+  const valid = {blob,reference,url:'https://example.test/image.png',name:'Image'};
+  assert.deepEqual(imagePreview(structuredClone(valid)),valid);
+  for (const bad of [{...valid,blob:new Blob(['x'],{type:'image/svg+xml'})},{...valid,blob:new Blob([],{type:'image/png'})},
+    {...valid,reference:{...reference,size:'4'}},{...valid,reference:{...reference,digest:'unknown'}},
+    {...valid,url:'javascript:alert(1)'},{...valid,url:'https://a:b@example.test/x'},{...valid,unknown:true}]) {
+    assert.throws(()=>imagePreview(bad), error=>error.code==='invalid-request'&&error.outcome==='not-started');
+  }
+});

@@ -122,10 +122,9 @@ the same `rintawa.inference.request@3` input and result lifecycle. A consumer
 requiring background admission does not silently fall back to interactive.
 `inference::background_deferral` recognizes only the exact terminal
 not-started/no-receipt response; it never authorizes replay of an unknown
-admission or submitted inference. See [scheduling semantics and evidence](../../docs/specs/inference-scheduling.md).
+admission or submitted inference.
 
 `rintawa.execution-maintenance@1` is an optional separate World-scoped
 contract on the same selected Execution activation. Its `acquire`, `renew`
 and `release` accept an exact caller-owned UUID token. A held lease prevents
 new execution admission; it does not grant any foreign write permission.
-See [foreground consistency](../../docs/specs/discovery-contributors.md#foreground-consistency).

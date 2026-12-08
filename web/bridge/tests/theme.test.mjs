@@ -77,3 +77,14 @@ test('new frame stays hidden until its latest bound theme revision is acknowledg
     await pause();assert.equal(frame.style.visibility,'');
   }finally{init?.port.close();bridge.disconnect();restore();}
 });
+
+test('roleplay colors are optional semantic palette tokens and change with the theme',()=>{
+  const el={style:style()};
+  applyTheme({mode:'light'},el);
+  const light=['--rtw-roleplay-dialogue','--rtw-roleplay-emphasis'].map(key=>el.style.values.get(key));
+  assert.equal(new Set([...light,el.style.values.get('--rtw-text')]).size,3);
+  applyTheme({mode:'dark'},el);
+  const dark=['--rtw-roleplay-dialogue','--rtw-roleplay-emphasis'].map(key=>el.style.values.get(key));
+  assert.equal(new Set([...dark,el.style.values.get('--rtw-text')]).size,3);
+  assert.notDeepEqual(light,dark);
+});
