@@ -1,0 +1,6 @@
+entry = "web/settings.html"
+title = "Package Manager"
+launchable = false
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"id":"package-manager","title":"Package Manager","order":30,"scope":"global"}'

@@ -9,6 +9,8 @@ pub const MAX_REQUEST_BYTES: usize = 96 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 768 * 1024;
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 pub const MAX_CHUNK_BYTES: usize = 32 * 1024;
+// Base64-encoded asset reads must fit within MAX_RESPONSE_BYTES.
+pub const MAX_ASSET_READ_BYTES: usize = 512 * 1024;
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -583,7 +585,7 @@ impl Request {
             "asset-store.open-asset" => Call::OpenAsset(args::<Open>(value)?.reference),
             "asset-store.read-asset" => {
                 let a: Read = args(value)?;
-                if !(1..=MAX_CHUNK_BYTES as u32).contains(&a.maximum_bytes) {
+                if !(1..=MAX_ASSET_READ_BYTES as u32).contains(&a.maximum_bytes) {
                     return Err("invalid read bound");
                 }
                 Call::ReadAsset {
@@ -1032,6 +1034,28 @@ mod tests {
             ))
             .is_err()
         );
+    }
+    #[test]
+    fn asset_reads_allow_batched_responses_without_expanding_uploads() {
+        for bound in [1, MAX_ASSET_READ_BYTES] {
+            assert!(
+                Request::decode(&request(
+                    "asset-store.read-asset",
+                    json!({"handle":"1","maximumBytes":bound})
+                ))
+                .is_ok()
+            );
+        }
+        for bound in [0, MAX_ASSET_READ_BYTES + 1] {
+            assert!(
+                Request::decode(&request(
+                    "asset-store.read-asset",
+                    json!({"handle":"1","maximumBytes":bound})
+                ))
+                .is_err()
+            );
+        }
+        assert!(encode_bytes(&vec![0; MAX_ASSET_READ_BYTES]).len() + 1024 < MAX_RESPONSE_BYTES);
     }
     #[test]
     fn methods_preserve_bounds_and_shell_authority() {

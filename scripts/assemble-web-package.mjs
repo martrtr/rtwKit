@@ -17,16 +17,17 @@ for (const name of ['rtw.toml', 'manifest.toml', 'web-bundle.toml']) await cp(re
 const extraFiles = {
   'web-ui': ['home-bundle.toml'],
   'settings-ui': ['appearance-bundle.toml', 'world-portability.json'],
+  'package-manager': ['settings-bundle.toml'],
 };
 for (const name of extraFiles[slug] ?? []) await cp(resolve(root, 'packages', slug, name), resolve(target, name));
 await cp(resolve(root, 'LICENSE'), resolve(target, 'LICENSE'));
-const names = ['react', 'react-dom', 'scheduler', ...(slug === 'web-ui' ? ['dockview-react', 'dockview', 'dockview-core'] : [])];
+const names = ['react', 'react-dom', 'scheduler', ...(slug === 'web-ui' ? ['dockview-react', 'dockview', 'dockview-core'] : []), ...(['package-manager','chat'].includes(slug) ? ['react-markdown','remark-gfm','remark-breaks'] : [])];
 let notices = '';
 for (const name of names) {
   const directory = resolve(root, 'node_modules', name);
   const pkg = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
   let license;
-  for (const file of ['LICENSE', 'LICENSE.md', 'LICENCE.md']) { try { license = await readFile(resolve(directory, file), 'utf8'); break; } catch {} }
+  for (const file of ['LICENSE', 'LICENSE.md', 'LICENCE.md', 'license', 'license.md']) { try { license = await readFile(resolve(directory, file), 'utf8'); break; } catch {} }
   if (!license) throw new Error(`Missing bundled license for ${name}`);
   notices += `${name} ${pkg.version}\n${license}\n\n`;
 }

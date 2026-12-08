@@ -985,7 +985,17 @@ impl State {
             Call::FinishAssetUpload(handle)=>{let h=require(resources,Kind::AssetUpload,*handle)?;let reference=host_result(asset_store::finish_upload(h))?;resources.remove(Kind::AssetUpload,h);json!({"digest":reference.digest,"size":reference.size.to_string(),"mediaType":reference.media_type})}
             Call::CancelAssetUpload(handle)=>{let h=require(resources,Kind::AssetUpload,*handle)?;host_result(asset_store::cancel_upload(h))?;resources.remove(Kind::AssetUpload,h);Value::Null}
             Call::OpenAsset(reference)=> {let h=host_result(asset_store::open_asset(&asset(reference.clone())))?;resources.insert(Kind::Reader,h,None);json!(Handle(h))}
-            Call::ReadAsset {handle,maximum_bytes}=>{let h=require(resources,Kind::Reader,*handle)?;json!(wire::encode_bytes(&host_result(asset_store::read_asset(h,*maximum_bytes))?))}
+            Call::ReadAsset {handle,maximum_bytes}=>{
+                let h=require(resources,Kind::Reader,*handle)?;
+                let mut bytes=Vec::with_capacity(*maximum_bytes as usize);
+                while bytes.len()<*maximum_bytes as usize {
+                    let remaining=(*maximum_bytes as usize-bytes.len()).min(64*1024);
+                    let chunk=host_result(asset_store::read_asset(h,remaining as u32))?;
+                    if chunk.is_empty(){break;}
+                    bytes.extend_from_slice(&chunk);
+                }
+                json!(wire::encode_bytes(&bytes))
+            }
             Call::CloseAsset(h)=>{let h=require(resources,Kind::Reader,*h)?;host_result(asset_store::close_asset(h))?;resources.remove(Kind::Reader,h);Value::Null}
             Call::BeginPackageUpload(size)=>{let h=host_result(world_sessions::begin_package_upload(*size))?;resources.package(h,time);json!(Handle(h))}
             Call::AppendPackageUpload {handle,offset,bytes}=>{let h=package_handle(resources,*handle,time)?;json!(Handle(host_result(world_sessions::append_package_upload(h,*offset,bytes))?))}
@@ -1411,11 +1421,19 @@ impl State {
         if queued + socket.output.len() - socket.sent > BUFFER_BYTES {
             return false;
         }
-        if socket.sent < socket.output.len() {
+        for _ in 0..8 {
+            if socket.sent == socket.output.len() {
+                break;
+            }
             let end = (socket.sent + 64 * 1024).min(socket.output.len());
             match network::write(id, &socket.output[socket.sent..end]) {
-                Ok(count) => socket.sent += count as usize,
-                Err(network::Error::WouldBlock) => {}
+                Ok(count) => {
+                    socket.sent += count as usize;
+                    if socket.sent < end {
+                        break;
+                    }
+                }
+                Err(network::Error::WouldBlock) => break,
                 Err(_) => return false,
             }
         }

@@ -2,6 +2,25 @@
 pub use rintawa_package_manager::presentation::icon_descriptor;
 use std::io::Cursor;
 
+/// Resolve a relative Markdown image within the exact archive; never a network URL.
+pub fn readme_image_path(readme: &str, image: &str) -> Option<String> {
+    if image.is_empty() || image.starts_with('/') || image.contains([':', '\\', '?', '#', '%']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = readme.split('/').collect();
+    parts.pop();
+    for part in image.split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            "" => return None,
+            _ => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
 pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.is_empty() || bytes.len() > 256 * 1024 {
         return None;
@@ -25,6 +44,21 @@ pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readme_images_stay_inside_archive() {
+        assert_eq!(
+            readme_image_path("docs/README.md", "../assets/logo.png").as_deref(),
+            Some("assets/logo.png")
+        );
+        for path in [
+            "../logo.png",
+            "https://example.com/a.png",
+            "/logo.png",
+            "a%2fb.png",
+        ] {
+            assert!(readme_image_path("README.md", path).is_none());
+        }
+    }
     #[test]
     fn optional_descriptor() {
         assert_eq!(

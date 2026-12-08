@@ -60,6 +60,7 @@ struct Chat;
 )]
 enum Call {
     Describe,
+    CachedMedia,
     BeginMedia {
         url: String,
         #[serde(default)]
@@ -506,12 +507,14 @@ impl State {
         let own_ui = principal.instance_id == context.principal.instance_id
             && principal.component_id == "ui";
         match call {
+            Call::CachedMedia if own_ui => Ok(self.media.cached_media()),
             Call::BeginMedia { url, refresh } if own_ui => self.media.begin(who, url, refresh),
             Call::MediaStatus { operation } if own_ui => self.media.status(who, &operation),
             Call::ReleaseMedia { operation } if own_ui => self.media.release(who, &operation),
-            Call::BeginMedia { .. } | Call::MediaStatus { .. } | Call::ReleaseMedia { .. } => {
-                Err("access-denied")
-            }
+            Call::CachedMedia
+            | Call::BeginMedia { .. }
+            | Call::MediaStatus { .. }
+            | Call::ReleaseMedia { .. } => Err("access-denied"),
             Call::Describe => {
                 Ok(json!({"instanceId":context.principal.instance_id,"componentId":"ui"}))
             }

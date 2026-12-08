@@ -1,5 +1,6 @@
 schema = 2
 [package]
+readme = "README.md"
 id = "rintawa.rtwkit.ai-provider"
 name = "AI Provider"
 version = "0.1.0"

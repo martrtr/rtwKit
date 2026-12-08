@@ -1,5 +1,6 @@
 schema = 2
 [package]
+readme = "README.md"
 id = "rintawa.rtwkit.character"
 name = "Characters"
 version = "0.1.0"

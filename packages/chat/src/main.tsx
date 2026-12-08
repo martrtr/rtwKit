@@ -10,6 +10,7 @@ import { AttachmentList, uploadAttachment, type Attachment } from './Attachments
 import { attachmentImageMarkdown } from './markdown';
 import { OpeningControls } from './OpeningControls';
 import { MessageMarkdown } from './MessageMarkdown';
+import { primeRemoteMediaCache } from './remote-media-cache';
 import { MessageView, useMessageViews } from './MessageViews';
 import { useMessageActions } from './useMessageActions';
 import { Draft } from '@rintawa/ui/drafts';
@@ -153,6 +154,7 @@ function Chat() {
       if (!mounted.current) { client.dispose(); return; }
       bridge.current = client;
       chat.current = new DomainClient(client, 'rintawa/chat/v1');
+      primeRemoteMediaCache(client);
       workflow.current = new DomainClient(client, 'rintawa/roleplay/v2');
       characters.current = new DomainClient(client, 'rintawa/character/v2');
       execution.current = new ExecutionClient(client);

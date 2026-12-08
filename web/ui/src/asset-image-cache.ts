@@ -1,7 +1,7 @@
-import { decodeBytes, type AssetRef } from '@rintawa/bridge';
+import { ASSET_READ_CHUNK_BYTES, decodeBytes, type AssetRef } from '@rintawa/bridge';
 
-export type AssetClient = { request(method: string, args: Record<string, unknown>): Promise<unknown> };
 export { MAX_ASSET_BYTES } from '@rintawa/bridge';
+export type AssetClient = { request(method: string, args: Record<string, unknown>): Promise<unknown> };
 // Persisted originals can be much larger than a sensible automatic preview.
 export const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
 export const MAX_PREVIEW_PIXELS = 64 * 1024 * 1024;
@@ -24,8 +24,8 @@ export function acquireImage(client: AssetClient, reference: AssetRef): { url: P
       const handle = await client.request('asset-store.open-asset', { reference });
       const chunks: Uint8Array<ArrayBuffer>[] = []; let offset = 0;
       try {
-        while (created.users > 0) {
-          const chunk = decodeBytes(await client.request('asset-store.read-asset', { handle, maximumBytes: 32768 }));
+        while (created.users > 0 && offset < size) {
+          const chunk = decodeBytes(await client.request('asset-store.read-asset', { handle, maximumBytes: Math.min(ASSET_READ_CHUNK_BYTES, size - offset) }));
           if (!chunk.length) break;
           if (offset + chunk.length > size) throw Error('Invalid image size');
           chunks.push(chunk); offset += chunk.length;

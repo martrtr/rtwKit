@@ -81,15 +81,13 @@ with zipfile.ZipFile(source) as src,zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLA
  await cdp.evaluate("document.querySelector('.package-table tbody tr').click()",packages,true);
  const rowState=()=>cdp.evaluate(`(()=>{const row=document.querySelector('.package-table tbody tr');return {name:row.querySelector('.package-name').textContent,digests:row.dataset.archiveDigests.split(' '),selected:document.querySelector('select[aria-label="Package version"]').value}})()`,packages);
  let state=await rowState();
- assert.equal(state.name,'Panel Probe Latest');assert.equal(state.selected,latestDigest);assert.ok(!state.digests.includes(oldDigest),'old build is not on the first page');
+ assert.equal(state.name,'Panel Probe Latest');assert.equal(state.selected,latestDigest);assert.ok(state.digests.includes(oldDigest),'old build is loaded automatically');
  assert.equal((await eventually(inspectIcon,'latest same-version icon')).width,48);
- await cdp.click('Load more packages',packages);
- await eventually(async()=>{state=await rowState();return state.digests.includes(oldDigest);},'historical build appears on next page');
  assert.equal(state.name,'Panel Probe Latest');assert.equal(state.selected,latestDigest);
  await cdp.evaluate(`(()=>{const s=document.querySelector('select[aria-label="Package version"]');s.value=${JSON.stringify(oldDigest)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`,packages,true);
  assert.equal(await cdp.evaluate('document.querySelector(".package-details h2").textContent',packages),'Panel Probe Old');
  await pause(300);assert.equal(await inspectIcon(),null);
- checks.push('latest same-version name and logo appear on first page; paging preserves representative and exact older details');
+ checks.push('latest same-version name and logo are preserved while all historical builds load automatically');
  async function select(version){await cdp.evaluate(`(()=>{const s=document.querySelector('select[aria-label="Package version"]');s.value=[...s.options].find(o=>o.textContent.startsWith(${JSON.stringify(version)})).value;s.dispatchEvent(new Event('change',{bubbles:true}));})()`,packages,true);}
  await select('0.2.0');const first=await eventually(inspectIcon,'auto icon');assert.equal(first.rendering,'auto');
  await select('0.3.0');const second=await eventually(async()=>{const i=await inspectIcon();return i&&i.rendering==='pixelated'&&i.url!==first.url?i:null;},'selected exact version icon');
@@ -99,8 +97,8 @@ with zipfile.ZipFile(source) as src,zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLA
  await cdp.evaluate("document.querySelector('.details-actions .primary').click()",packages,true);
  await cdp.waitText('Install extension',packages);
  await cdp.evaluate("document.querySelector('dialog .primary').click()",packages,true);
- await eventually(()=>cdp.evaluate("[...document.querySelectorAll('.details-actions button')].some(b=>b.textContent==='Remove from scope')",packages),'install despite broken icon');
- await cdp.click('Remove from scope',packages);
+ await eventually(()=>cdp.evaluate("[...document.querySelectorAll('.details-actions button')].some(b=>b.textContent==='Delete')",packages),'install despite broken icon');
+ await cdp.click('Delete',packages);
  await eventually(()=>cdp.evaluate('!document.querySelector(".packages-status .working")',packages),'remove despite broken icon');
  await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",packages,true);
  await cdp.setInput('input[aria-label="Search packages"]','Panel Probe',packages);

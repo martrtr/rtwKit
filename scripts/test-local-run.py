@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 import zipfile
 
 spec = importlib.util.spec_from_file_location('local_run', Path(__file__).with_name('local-run.py'))
@@ -25,6 +26,57 @@ class LocalRunTests(unittest.TestCase):
         stored.parent.mkdir(parents=True, exist_ok=True)
         stored.write_bytes(path.read_bytes())
         return digest
+
+    def test_existing_profile_does_not_reinstall_removed_baseline_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            old = self.package(home, 'rintawa.rtwkit.web-ui', 'old-ui')
+            new = self.package(home, 'rintawa.rtwkit.web-ui', 'web-ui')
+            self.package(home, 'rintawa.rtwkit.package-manager', 'package-manager')
+            self.package(home, 'rintawa.rtwkit.web-runtime', 'web-runtime')
+            (home / 'sources.json').write_text(json.dumps({'artifacts': {
+                slug + '.rtw': '' for slug in ('web-ui', 'package-manager', 'web-runtime')}}))
+            profile = home / 'profiles/baseline.toml'
+            profile.parent.mkdir()
+            profile.write_text(f'''schema = 8
+[[activations]]
+subject = "rintawa.rtwkit.web-ui"
+artifact = "{old}"
+instance-id = "rintawa.rtwkit.web-ui"
+scope-id = "host"
+enabled = false
+''')
+            calls = []
+            def cli(args, **kwargs):
+                calls.append(args[3:])
+                return 'instance = fixture\n'
+            with patch.object(local, 'run', side_effect=cli), patch.object(local, 'refuse_running_host'), patch.object(local, 'archive_stock_templates'):
+                local.sync_home('fixture-core', home, home)
+            self.assertEqual([Path(args[1]).stem for args in calls if args[0] == 'install'], ['web-ui'])
+            saved = tomllib.loads(profile.read_text())['activations']
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0]['artifact'], new)
+            self.assertFalse(saved[0]['enabled'])
+
+    def test_first_bootstrap_installs_stock_packages_but_empty_saved_profile_does_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.package(home, 'rintawa.rtwkit.package-manager', 'package-manager', '\n[[components]]\nid = "backend"\n[components.permissions]\nruntime = ["background-task"]\n')
+            (home / 'sources.json').write_text(json.dumps({'artifacts': {'package-manager.rtw': ''}}))
+            calls = []
+            def cli(args, **kwargs):
+                calls.append(args[3:])
+                return 'instance = fixture\n'
+            with patch.object(local, 'run', side_effect=cli), patch.object(local, 'refuse_running_host'), patch.object(local, 'archive_stock_templates'):
+                local.sync_home('fixture-core', home, home)
+                self.assertEqual([Path(args[1]).stem for args in calls if args[0] == 'install'], ['package-manager'])
+                profile = home / 'profiles/baseline.toml'
+                profile.parent.mkdir(exist_ok=True)
+                profile.write_text('schema = 8\n')
+                calls.clear()
+                local.sync_home('fixture-core', home, home)
+                self.assertFalse(any(args[0] == 'install' for args in calls))
+                self.assertEqual(tomllib.loads(profile.read_text()), {'schema': 8})
 
     def test_repoint_preserves_named_copies_settings_and_world_data(self):
         with tempfile.TemporaryDirectory() as directory:

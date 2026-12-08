@@ -18,12 +18,12 @@ Message bodies (`rintawa.chat.message@2`) contain raw Markdown text and an order
 `AssetRef` `reference`; file bytes remain in Asset Store (up to 512 MiB per file).
 A message may contain only attachments (up to 16 files). Append requests and edit replacements
 must supply the attachments array, including an empty array for text-only messages.
-Markdown supports CommonMark/GFM and local images via `![alt](attachment:<id>)`.
+Markdown supports CommonMark/GFM; saved and streaming messages display unfinished inline formatting while keeping the stored text intact. Local images use `![alt](attachment:<id>)`.
 External HTTPS (or explicitly granted local HTTP) images load under the host HTTP policy.
 Remote raster images and MP4/WebM embeds share the same cache and permission gate.
 Successful remote loads are cached by URL hash in the Chat owner’s local World preferences,
 with a bounded index of 128 references to immutable Asset Store bytes. Cached images need
-no HTTP request when the World is reopened. A bounded channel-local cache also retains recently
+no HTTP request when the World is reopened. Chat loads the bounded URL-hash index alongside the initial transcript so cached media can read the existing asset directly. A bounded channel-local cache also retains recently
 shown media object URLs so switching conversations does not reread their bytes. Remote media
 uses the host’s 32 MiB response bound (16 MiB if an exact size is unavailable). Ordinary files can be downloaded through the root UI. Automatic image previews are limited to
 64 MiB and 64 megapixels; larger originals remain downloadable. Inference receives only message text.

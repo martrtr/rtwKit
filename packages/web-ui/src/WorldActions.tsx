@@ -6,10 +6,10 @@ type World = { worldId: string; title: string; active: boolean; pendingActive: b
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Operation unavailable';
 const cancelled = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
-export function WorldActions({closeView, canCloseView, bridge, world, reset, refresh, deleted, stopping, fail, settings }: {closeView: () => void; canCloseView: boolean;
+export function WorldActions({closeView, canCloseView, bridge, world, reset, refresh, deleted, stopping, fail, settings, hostTools }: {closeView: () => void; canCloseView: boolean;
   bridge: RootBridge; world: World | null;
   reset: () => Promise<void>; refresh: () => Promise<unknown>;
-  settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
+  hostTools: {id:string;title:string;open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
   const menu = useRef<HTMLDivElement>(null); const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false); const [remove, setRemove] = useState<World | null>(null);
@@ -102,6 +102,7 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
       if (event.key === 'Escape') { hideMenu(); trigger.current?.focus(); }
     }}>
       <button role="menuitem" onClick={() => menuAction(settings)}><Icon name="settings" size={15} />Settings</button>
+      {hostTools.map(tool=><button key={tool.id} role="menuitem" onClick={()=>menuAction(tool.open)}>{tool.title}</button>)}
       {world && <>
       <button role="menuitem" disabled={!canCloseView} onClick={()=>menuAction(closeView)}>Close active view</button>
       <button role="menuitem" disabled={!world} onClick={() => menuAction(() => { setError(''); setJob({ world: world!, phase: 'review' }); })}>Export World…</button>

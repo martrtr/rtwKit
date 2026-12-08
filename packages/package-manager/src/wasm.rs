@@ -2,11 +2,14 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
 wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
 use rintawa::engine::{
-    artifact_store, asset_store, registration, runtime_policy, runtime_tasks, scoped_composition,
-    world_sessions,
+    artifact_store, asset_store, composition, preferences, registration, runtime_policy,
+    runtime_tasks, scoped_composition, world_sessions,
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
 const POINT: &str = "rintawa/packages/v1";
@@ -20,6 +23,10 @@ struct State {
     task: Option<u64>,
     declaration: Option<u64>,
     uploads: BTreeMap<String, Upload>,
+    cleanup_at: u64,
+    cleanup_cursor: Option<String>,
+    cleanup_seen: BTreeSet<String>,
+    cleanup_pending: VecDeque<String>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 struct Manager;
@@ -32,7 +39,21 @@ struct Manager;
 )]
 enum Call {
     Describe,
+    ConfirmBaselineRestart {
+        token: String,
+    },
+    Settings,
+    SetAutoCleanup {
+        enabled: bool,
+    },
+    ReadmeImage {
+        digest: String,
+        path: String,
+    },
     Presentation {
+        digest: String,
+    },
+    Details {
         digest: String,
     },
     Inventory {
@@ -90,6 +111,20 @@ fn error<E: std::fmt::Debug>(error: E) -> String {
 fn selection(a: scoped_composition::Activation) -> Value {
     json!({"subject":a.subject,"slot":a.slot,"name":a.name,"version":a.version,"digest":a.digest,"instanceId":a.instance_id,"scopeId":a.scope_id,"enabled":a.enabled})
 }
+fn selected_host_roles() -> BTreeMap<String, Vec<&'static str>> {
+    let mut roles = BTreeMap::<String, Vec<&'static str>>::new();
+    for (contract, label) in crate::important::ROLES {
+        if let Ok(providers) = runtime_context::selected_providers(contract, 1) {
+            for provider in providers {
+                let labels = roles.entry(provider.instance_id).or_default();
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+    }
+    roles
+}
 fn counter(value: &str) -> Result<u64, String> {
     value
         .parse::<u64>()
@@ -98,19 +133,33 @@ fn counter(value: &str) -> Result<u64, String> {
         .ok_or_else(|| "invalid-request".into())
 }
 fn world_rows() -> Result<Vec<Value>, String> {
-    Ok(world_sessions::list_worlds().map_err(error)?.into_iter().map(|w|json!({"worldId":w.world_id,"title":w.title,"active":w.active,"pendingActive":w.pending_active})).collect())
+    Ok(world_sessions::list_worlds().map_err(error)?.into_iter().map(|w|json!({"worldId":w.world_id,"title":w.title,"cover":w.cover.map(|a|json!({"digest":a.digest,"size":a.size.to_string(),"mediaType":a.media_type})),"active":w.active,"pendingActive":w.pending_active})).collect())
 }
 fn check_scope(scope: &str, mutation: bool) -> Result<(), String> {
-    if scope == "host" || scope == "default-world" {
+    let context = runtime_context::current().map_err(error)?;
+    if context.world_id.is_some() {
+        if scope != context.scope_id {
+            return Err("access-denied".into());
+        }
+        return if mutation {
+            Err("Stop the World before changing its packages.".into())
+        } else {
+            Ok(())
+        };
+    }
+    if scope == "host" {
         return Ok(());
     }
     let world = scope.strip_prefix("world:").ok_or("invalid-scope")?;
+    if !mutation {
+        return Ok(());
+    }
     let worlds = world_sessions::list_worlds().map_err(error)?;
     let row = worlds
         .iter()
         .find(|w| w.world_id == world)
         .ok_or("world-not-found")?;
-    if mutation && (row.active || row.pending_active.is_some()) {
+    if row.active || row.pending_active.is_some() {
         return Err("Stop the World before changing its packages.".into());
     }
     Ok(())
@@ -157,9 +206,8 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
         let Ok(context) = runtime_context::current() else {
             return;
         };
-        if context.world_id.is_some()
-            || !runtime_context::selected_providers("rintawa.packages", 1)
-                .is_ok_and(|v| v.len() == 1 && same(&v[0], &context.principal))
+        if !runtime_context::selected_providers("rintawa.packages", 1)
+            .is_ok_and(|v| v.len() == 1 && same(&v[0], &context.principal))
         {
             return;
         }
@@ -195,7 +243,7 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                     _ => break,
                 };
                 let result = if query.caller.instance_id != context.principal.instance_id
-                    || query.caller.component_id != "ui"
+                    || !matches!(query.caller.component_id.as_str(), "ui" | "settings")
                 {
                     Err("access-denied".into())
                 } else {
@@ -203,10 +251,55 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 };
                 let _ = transport::reply_query(query.handle, Some(&answer(result)));
             }
+            if context.world_id.is_none() && s.uploads.is_empty() && now >= s.cleanup_at {
+                s.cleanup_step(now);
+            }
         });
     }
 }
 impl State {
+    fn cleanup_step(&mut self, now: u64) {
+        // One bounded inventory page or one deletion per cooperative interval.
+        self.cleanup_at = now.saturating_add(250);
+        if !preferences::get("auto-cleanup").is_ok_and(|v| v.as_deref() != Some("false")) {
+            self.cleanup_cursor = None;
+            self.cleanup_seen.clear();
+            self.cleanup_pending.clear();
+            self.cleanup_at = now.saturating_add(30_000);
+            return;
+        }
+        if let Some(digest) = self.cleanup_pending.pop_front() {
+            let _ = artifact_store::delete_artifact(&digest);
+            if self.cleanup_cursor.is_none() && self.cleanup_pending.is_empty() {
+                self.cleanup_at = now.saturating_add(30_000);
+            }
+            return;
+        }
+        let Ok(rows) = artifact_store::list_rtw(self.cleanup_cursor.as_deref(), 16) else {
+            self.cleanup_cursor = None;
+            self.cleanup_seen.clear();
+            self.cleanup_at = now.saturating_add(30_000);
+            return;
+        };
+        let next = (rows.len() == 16).then(|| rows.last().unwrap().key.clone());
+        for row in rows {
+            if row.error.is_none()
+                && row.content.as_deref() == Some("rintawa.extension@1")
+                && let (Some(subject), Some(digest)) = (row.subject, row.digest)
+                && !self.cleanup_seen.insert(subject)
+            {
+                self.cleanup_pending.push_back(digest);
+            }
+        }
+        self.cleanup_cursor = next;
+        if self.cleanup_cursor.is_none() {
+            self.cleanup_seen.clear();
+            if self.cleanup_pending.is_empty() {
+                self.cleanup_at = now.saturating_add(30_000);
+            }
+        }
+    }
+
     fn upload(&mut self, token: &str, owner: &runtime_context::Principal) -> Result<u64, String> {
         let upload = self
             .uploads
@@ -225,7 +318,65 @@ impl State {
             return Err("message-too-large".into());
         }
         let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
+        if owner.component_id == "settings"
+            && !matches!(call, Call::Settings | Call::SetAutoCleanup { .. })
+        {
+            return Err("access-denied".into());
+        }
+        let context = runtime_context::current().map_err(error)?;
+        if context.world_id.is_some()
+            && !matches!(
+                call,
+                Call::Describe
+                    | Call::Selections { .. }
+                    | Call::Settings
+                    | Call::SetAutoCleanup { .. }
+            )
+        {
+            return Err("access-denied".into());
+        }
         match call {
+            Call::Settings => {
+                let value = preferences::get("auto-cleanup").map_err(error)?;
+                Ok(
+                    json!({"autoCleanup":value.as_deref()!=Some("false"),"cleanupAvailable":context.world_id.is_none()}),
+                )
+            }
+            Call::SetAutoCleanup { enabled } => {
+                preferences::set("auto-cleanup", if enabled { "true" } else { "false" })
+                    .map_err(error)?;
+                self.cleanup_cursor = None;
+                self.cleanup_seen.clear();
+                self.cleanup_pending.clear();
+                self.cleanup_at = 0;
+                Ok(Value::Null)
+            }
+            Call::ReadmeImage { digest, path } => {
+                let descriptor =
+                    artifact_store::read_rtw_file(&digest, "package-presentation.json", 16 * 1024)
+                        .map_err(error)?;
+                let Some(readme) =
+                    rintawa_package_manager::presentation::readme_descriptor(&descriptor)
+                else {
+                    return Ok(Value::Null);
+                };
+                let Some(path) = crate::presentation::readme_image_path(&readme, &path) else {
+                    return Ok(Value::Null);
+                };
+                let bytes = match artifact_store::read_rtw_file(&digest, &path, 256 * 1024) {
+                    Ok(bytes) => bytes,
+                    Err(artifact_store::FileError::Unavailable) => return Err("unavailable".into()),
+                    Err(_) => return Ok(Value::Null),
+                };
+                let Some(media) = crate::presentation::image_type(&bytes) else {
+                    return Ok(Value::Null);
+                };
+                let asset = asset_store::import_asset(&bytes, media).map_err(error)?;
+                Ok(
+                    json!({"digest":asset.digest,"size":asset.size.to_string(),"mediaType":asset.media_type}),
+                )
+            }
+
             Call::Presentation { digest } => {
                 let presentation = (|| {
                     let bytes = artifact_store::read_rtw_file(
@@ -244,7 +395,55 @@ impl State {
                 })();
                 Ok(presentation.unwrap_or(Value::Null))
             }
-            Call::Describe => Ok(json!({"worlds":world_rows()?})),
+            Call::Details { digest } => {
+                let descriptor = match artifact_store::read_rtw_file(
+                    &digest,
+                    "package-presentation.json",
+                    16 * 1024,
+                ) {
+                    Ok(bytes) => bytes,
+                    Err(artifact_store::FileError::Unavailable) => return Err("unavailable".into()),
+                    Err(_) => return Ok(Value::Null),
+                };
+                let metadata = serde_json::from_slice::<Value>(&descriptor)
+                    .ok()
+                    .and_then(|v| v.get("metadata").cloned())
+                    .unwrap_or(Value::Null);
+                let readme =
+                    match rintawa_package_manager::presentation::readme_descriptor(&descriptor) {
+                        Some(path) => {
+                            match artifact_store::read_rtw_file(&digest, &path, 32 * 1024) {
+                                Ok(bytes) => String::from_utf8(bytes).ok(),
+                                Err(artifact_store::FileError::Unavailable) => {
+                                    return Err("unavailable".into());
+                                }
+                                Err(_) => None,
+                            }
+                        }
+                        None => None,
+                    };
+                let mut value = json!({"metadata":metadata,"readme":readme});
+                if serde_json::to_vec(&value).map_err(error)?.len() > 56 * 1024 {
+                    value["readme"] = Value::Null;
+                }
+                Ok(value)
+            }
+
+            Call::Describe => {
+                if context.world_id.is_some() {
+                    return Ok(
+                        json!({"worlds":[],"baselineStatus":null,"ownScope":context.scope_id}),
+                    );
+                }
+                let status = composition::baseline_status().map_err(error)?;
+                Ok(
+                    json!({"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
+                )
+            }
+            Call::ConfirmBaselineRestart { token } => {
+                composition::confirm_baseline_restart(&token).map_err(error)?;
+                Ok(Value::Null)
+            }
             Call::Inventory { after } => {
                 let rows = artifact_store::list_rtw(after.as_deref(), 16).map_err(error)?;
                 let next = if rows.len() == 16 {
@@ -257,13 +456,32 @@ impl State {
             }
             Call::Selections { scope_id } => {
                 check_scope(&scope_id, false)?;
-                Ok(json!(
-                    scoped_composition::list_activations(&scope_id)
-                        .map_err(error)?
-                        .into_iter()
-                        .map(selection)
-                        .collect::<Vec<_>>()
-                ))
+                let activations = scoped_composition::list_activations(&scope_id).map_err(error)?;
+                let roles = if scope_id == "host" {
+                    selected_host_roles()
+                } else {
+                    BTreeMap::new()
+                };
+                let rows = activations
+                    .into_iter()
+                    .map(|activation| {
+                        let important = if scope_id == "host" {
+                            crate::important::important_roles(
+                                &activation.subject,
+                                roles
+                                    .get(&activation.instance_id)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default(),
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        let mut row = selection(activation);
+                        row["important"] = json!(important);
+                        row
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!(rows))
             }
             Call::Inspect { digest, content } => {
                 if content.as_deref() == Some("rintawa.world-template@1") {

@@ -22,3 +22,25 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 .rtw-pane-handle:hover::after, .rtw-pane-handle:focus-visible::after { background: var(--rtw-accent); }
 
 img[data-image-preview] { cursor: zoom-in; }
+
+/* Markdown typography is scoped to message content, not speaker labels or views. */
+.rtw-markdown { min-width: 0; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; color: var(--rtw-text); }
+.rtw-markdown > :first-child { margin-top: 4px; }
+.rtw-markdown > :last-child { margin-bottom: 0; }
+.rtw-markdown p, .rtw-markdown ul, .rtw-markdown ol, .rtw-markdown blockquote, .rtw-markdown pre, .rtw-markdown table { margin: .65em 0; }
+.rtw-markdown h1, .rtw-markdown h2, .rtw-markdown h3, .rtw-markdown h4, .rtw-markdown h5, .rtw-markdown h6 { line-height: 1.3; margin: .85em 0 .4em; }
+.rtw-markdown h1 { font-size: 1.5em; }.rtw-markdown h2 { font-size: 1.35em; }.rtw-markdown h3 { font-size: 1.2em; }
+.rtw-markdown ul, .rtw-markdown ol { padding-inline-start: 1.6em; }
+.rtw-markdown li > p { margin: .2em 0; }
+.rtw-markdown blockquote { padding-inline-start: .9em; border-inline-start: 3px solid var(--rtw-border); color: var(--rtw-muted); }
+.rtw-markdown blockquote p { color: inherit; }
+.rtw-markdown a { color: var(--rtw-accent); text-decoration: underline; }
+.rtw-markdown code { font-family: monospace; background: var(--rtw-raised); padding: .1em .3em; border-radius: 3px; }
+.rtw-markdown pre { background: var(--rtw-raised); border: 1px solid var(--rtw-border); padding: .8em; border-radius: 6px; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.rtw-markdown pre code { padding: 0; background: none; }
+.rtw-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.rtw-markdown th, .rtw-markdown td { border: 1px solid var(--rtw-border); padding: .3em .65em; text-align: start; }
+.rtw-markdown th { background: var(--rtw-raised); }
+.rtw-markdown img { max-width: 100%; height: auto; }
+.rtw-markdown hr { border: 0; border-top: 1px solid var(--rtw-border); }
+.rtw-markdown .task-list-item { list-style: none; }

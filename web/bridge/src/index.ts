@@ -17,6 +17,7 @@ export type Caller = { instanceId: string; componentId: string; activation: stri
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
 export type InboundQuery = { handle: string; caller: Caller; payload: Uint8Array };
 export const MAX_ASSET_BYTES = 512 * 1024 * 1024;
+export const ASSET_READ_CHUNK_BYTES = 512 * 1024;
 export type AssetRef = { digest: string; size: string; mediaType: string };
 /** In-memory image preview, transferred directly over the bound frame port. */
 export type ImagePreview = { blob: Blob; name?: string; reference?: AssetRef; url?: string };
@@ -421,7 +422,7 @@ export class Client {
     const parts: Uint8Array<ArrayBuffer>[] = [];
     try {
       for (let offset=0;offset<size;) {
-        const bytes=decodeBytes(await this.request('asset-store.read-asset',{handle:reader,maximumBytes:Math.min(32768,size-offset)}));
+        const bytes=decodeBytes(await this.request('asset-store.read-asset',{handle:reader,maximumBytes:Math.min(ASSET_READ_CHUNK_BYTES,size-offset)}));
         if(!bytes.length||bytes.length>size-offset) throw new BridgeError('invalid-asset');
         parts.push(bytes);offset+=bytes.length;
       }
@@ -705,7 +706,7 @@ export class RootBridge {
       reader = handle(await request('asset-store.open-asset', { reference }));
       for (let offset = 0; offset < size;) {
         if (binding.closed) throw new BridgeError('channel-closed');
-        const bytes = decodeBytes(await request('asset-store.read-asset', { handle: reader, maximumBytes: Math.min(32768, size - offset) }));
+        const bytes = decodeBytes(await request('asset-store.read-asset', { handle: reader, maximumBytes: Math.min(ASSET_READ_CHUNK_BYTES, size - offset) }));
         if (!bytes.length || bytes.length > size - offset) throw new BridgeError('protocol-error');
         if (writer) await writer.write(bytes); else chunks.push(bytes);
         offset += bytes.length;

@@ -20,7 +20,7 @@ BASELINE = {
     'web-runtime': {'runtime': ['background-task', 'loopback-listen']},
     'web-ui': {'shell': ['background-task', 'world-session-read', 'composition-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
-    'package-manager': {'ui': ['background-task'], 'backend': ['background-task']},
+    'package-manager': {'ui': ['background-task'], 'backend': ['background-task'], 'settings': ['background-task']},
     'ai-provider': {'backend': ['background-task', 'shared-credential-read'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
 }
 
@@ -350,6 +350,9 @@ def archive_stock_templates(home, current):
 
 def sync_home(core, home, artifacts):
     refuse_running_host(home)
+    # A saved baseline, including an empty one, is the user's composition.
+    # Bootstrap only a new home; never repair intentionally removed selections.
+    bootstrap = not (home / 'profiles/baseline.toml').exists()
     def cli(*args):
         return run([core, '--home', home, *args], capture=True)
     # Native import validates every RTW before a profile can reference it.
@@ -387,7 +390,7 @@ def sync_home(core, home, artifacts):
         defaults = {row['subject']: row for row in existing if row.get('slot') is None}
         for subject, (path, _, manifest) in packages.items():
             slug = path.stem
-            if subject in defaults or (subject not in installed and slug in BASELINE):
+            if subject in defaults or (bootstrap and subject not in installed and slug in BASELINE):
                 if subject in defaults and defaults[subject]['artifact'] == packages[subject][1]:
                     continue
                 output = cli('install', path)
@@ -409,7 +412,7 @@ def sync_home(core, home, artifacts):
     # The native CLI acquires profile locks itself, so grant after releasing ours.
     for scope, instance, component, permission in sorted(new_ui_grants):
         cli('grant-runtime', instance, component, permission, '--scope', scope)
-    print(f'rtwKit: {len(packages)} current packages installed in {home}.', flush=True)
+    print(f'rtwKit: {len(packages)} current packages available in {home}; saved composition respected.', flush=True)
 
 
 def command_name(arguments):

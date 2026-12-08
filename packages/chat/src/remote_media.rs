@@ -217,6 +217,19 @@ pub struct MediaLoads {
     cache: Option<Cache>,
 }
 impl MediaLoads {
+    /// The local Chat UI can resolve warm media directly to its existing CAS assets.
+    /// This exposes only the bounded URL-hash index already owned by this World.
+    pub fn cached_media(&mut self) -> Value {
+        let cache = self.cache.get_or_insert_with(Cache::load);
+        json!(
+            cache
+                .entries
+                .iter()
+                .map(|entry| json!({"urlHash":entry.url_hash,"reference":entry.reference}))
+                .collect::<Vec<_>>()
+        )
+    }
+
     pub fn begin(
         &mut self,
         caller: Caller,

@@ -1,5 +1,6 @@
 schema = 2
 [package]
+readme = "README.md"
 id = "rintawa.rtwkit.package-manager"
 name = "Packages"
 version = "0.1.0"

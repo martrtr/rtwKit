@@ -8,6 +8,7 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif
 export const isImage = (a: Attachment) => IMAGE_TYPES.has(a.reference.mediaType);
 
 export async function uploadAttachment(client: Client, file: File, progress: (value: number) => void): Promise<Attachment> {
+  if (!file.size || file.size > 512 * 1024 * 1024) throw Error('Choose a non-empty attachment up to 512 MiB.');
   const encoder = new TextEncoder();
   let name = file.name.replace(/\p{Cc}/gu, '');
   while (encoder.encode(name).length > 255) name = Array.from(name).slice(0, -1).join('');

@@ -8,7 +8,10 @@
     "./packages": "./src/packages.ts",
     "./actions": "./src/actions.ts",
     "./contributions": "./src/contributions.ts",
-    "./drafts": "./src/drafts.ts"
+    "./drafts": "./src/drafts.ts",
+    "./markdown": "./src/Markdown.tsx",
+    "./brand-logo.png": "./src/brand-logo.png",
+    "./markdown-syntax": "./src/markdown-syntax.ts"
   },
   "peerDependencies": {
     "react": "19.3.1"
@@ -18,6 +21,9 @@
   ],
   "dependencies": {
     "@rintawa/bridge": "0.1.0",
-    "@rintawa/domain": "0.1.0"
+    "@rintawa/domain": "0.1.0",
+    "react-markdown": "10.1.0",
+    "remark-breaks": "4.0.0",
+    "remark-gfm": "4.0.1"
   }
 }

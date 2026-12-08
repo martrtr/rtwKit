@@ -7,7 +7,9 @@ const containers = new Set(['blockquote','ul','ol','table','thead','tbody','tr',
 const opaque = new Set(['a','code','pre','img','input']);
 const quotePattern = /"[^"\n\u0000]+"|«[^»\n\u0000]+»|“[^”\n\u0000]+”|„[^“\n\u0000]+“|‘[^’\n\u0000]+’|(?<![\p{L}\p{N}])'[^'\n\u0000]+'(?![\p{L}\p{N}])|「[^」\n\u0000]+」|『[^』\n\u0000]+』|(?:^|(?<=\n))[ \t]*[—–][ \t]+[^\n\u0000]+/gu;
 
-export function rehypeRoleplay() {
+const partialQuotePattern = /"[^"\n\u0000]+$|«[^»\n\u0000]+$|“[^”\n\u0000]+$|„[^“\n\u0000]+$|‘[^’\n\u0000]+$|(?<![\p{L}\p{N}])'[^'\n\u0000]+$|「[^」\n\u0000]+$|『[^』\n\u0000]+$/u;
+
+export function rehypeRoleplay({openQuotes = false}: {openQuotes?:boolean} = {}) {
   return (tree: Root) => {
     const walk = (node: Root | Element) => {
       if (node.type === 'element' && opaque.has(node.tagName)) return;
@@ -28,6 +30,11 @@ export function rehypeRoleplay() {
         };
         collect(node);
         const ranges = Array.from(prose.matchAll(quotePattern), m => [m.index!, m.index! + m[0].length] as const);
+        if (openQuotes) {
+          const from = ranges.at(-1)?.[1] ?? 0;
+          const pending = partialQuotePattern.exec(prose.slice(from));
+          if (pending) ranges.push([from + pending.index, prose.length]);
+        }
         // Reverse order keeps sibling indices valid when replacing text nodes.
         for (const leaf of leaves.reverse()) {
           const end = leaf.start + leaf.node.value.length;

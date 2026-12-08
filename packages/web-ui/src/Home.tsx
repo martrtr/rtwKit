@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { connectPanel, type Client, type AssetRef } from '@rintawa/bridge';
 import { AssetImage, Button, Icon, Status } from '@rintawa/ui';
-import logo from './assets/logo.png';
+import logo from '@rintawa/ui/brand-logo.png';
 import '@rintawa/ui/style.css';
 import './home.css';
 type World = {worldId:string;title:string;description:string|null;cover?:AssetRef|null;active:boolean;pendingActive:boolean|null};

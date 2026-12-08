@@ -1,16 +1,15 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
-import remarkBreaks from 'remark-breaks';
+import { remarkOpenDelimiters } from '@rintawa/ui/markdown-syntax';
 import { visit } from 'unist-util-visit';
 
-export const markdownPlugins = [remarkGfm, remarkBreaks];
 export const attachmentUrl = /^attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-const parser = unified().use(remarkParse).use(remarkGfm);
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkOpenDelimiters);
 
 /** Find actual Markdown image nodes, not examples inside code or escaped prose. */
 export function inlineAttachmentIds(text: string): Set<string> {
-  const tree = parser.parse(text);
+  const tree = parser.runSync(parser.parse(text), { value: text });
   const result = new Set<string>();
   const definitions = new Map<string, string>();
   const add = (url: string) => { const match = attachmentUrl.exec(url); if (match) result.add(match[1]); };

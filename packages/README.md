@@ -30,7 +30,7 @@ command = ["bash", "build.sh"]
 Every direct child directory must be a complete package with `rtwkit.toml`.
 rtwKit icons use pixel art, stored as `logo.png` in the package directory and
 referenced by `package.logo`. The registry accepts PNG and WebP for all authors.
-Build tooling includes the image and `package-presentation.json` in the RTW.
+Build tooling includes package metadata and any declared image and README in the RTW, referenced by archive-root-relative paths in `package-presentation.json`. The local manager renders UTF-8 Markdown declared by `readme.path` (up to 32 KiB, subject to the transport response bound) without executing HTML or fetching remote images. Archive-relative PNG/WebP images (up to 256 KiB and 1024 × 1024) can be opened in the image viewer.
 The local manager reads this file from the selected exact archive; icons are
 optional PNG/WebP images up to 256 KiB and 1024 × 1024 pixels. `icon.rendering`
 is `auto` by default; rtwKit explicitly uses `pixelated`. A launchable web component can override

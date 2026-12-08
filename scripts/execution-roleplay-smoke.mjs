@@ -5,6 +5,7 @@ import {appendFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {crc32} from 'node:zlib';
 import {CDP,eventually,pause,redact} from './browser-driver.mjs';
 const core=process.env.RINTAWA_BINARY,artifacts=process.env.RTWKIT_SMOKE_ARTIFACTS;
 if(!core||!artifacts)throw Error('Set RINTAWA_BINARY and RTWKIT_SMOKE_ARTIFACTS');
@@ -12,7 +13,12 @@ const root=await mkdtemp(join(process.env.RTWKIT_EVIDENCE_ROOT??tmpdir(),'execut
 console.log('EVIDENCE',root);
 const checks=[],requests=[],analysisRequests=[],timeline=[],counts=new Map(),held=new Map();
 const image64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=';
-const remoteImage=await readFile(new URL('../packages/web-ui/src/assets/logo.png',import.meta.url));
+// A valid multi-megabyte PNG exercises the cached asset transfer, not just cache lookup.
+const logo=await readFile(new URL('../web/ui/src/brand-logo.png',import.meta.url));
+const padding=Buffer.concat([Buffer.from('tEXtComment\0'),Buffer.alloc(4*1024*1024,65)]);
+const chunkLength=Buffer.alloc(4),chunkCrc=Buffer.alloc(4);
+chunkLength.writeUInt32BE(padding.length-4);chunkCrc.writeUInt32BE(crc32(padding));
+const remoteImage=Buffer.concat([logo.subarray(0,-12),chunkLength,padding,chunkCrc,logo.subarray(-12)]);
 const video64='GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAMeEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggE0TbuMU6uEHFO7a1OsggMI7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjMuMTYuMTAwV0GNTGF2ZjYzLjE2LjEwMESJiECAQAAAAAAAFlSua9euAQAAAAAAAE7XgQFzxYie1F4rLOOqqZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAJiWgDgkLCBQLqBQJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAAASVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjMuMTYuMTAwc3PWY8CLY8WIntReKyzjqqlnyKFFo4dFTkNPREVSRIeUTGF2YzYzLjI0LjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjUyMDAwMDAwMAAfQ7Z1QU3ngQCjqIEAAIDwAgCdASpAAEAAAEcIhYWIhYSIAgIABnBJ2W9UFqQl4gD+aACjloEAKADRAQAFEKwAGAAYWC/0AAiOgACjloEAUADRAQAFEKwAGAAYWC/0AAiOgACjloEAeADRAQAFEKwAGAAYWC/0AAiOgACjloEAoADRAQAFEKwAGAAYWC/0AAiOgACjloEAyADRAQAFEKwAGAAYWC/0AAiOgACjloEA8ADRAQAFEKwAGAAYWC/0AAiOgACjloEBGADRAQAFEBAUYABhYL/QACI6AACjloEBQADRAQAFEKwAGAAYWC/0AAiOgACjloEBaADRAQAFEKwAGAAYWC/0AAiOgACjloEBkADRAQAFEKwAGAAYWC/0AAiOgACjloEBuADRAQAFEKwAGAAYWC/0AAiOgACjloEB4ADRAQAFEKwAGAAYWC/0AAiOgAAcU7trkbuPs4EAt4r3gQHxggG18IED';
 let remoteImageRequests=0,remoteVideoRequests=0,remoteVideoResponse;
 const recordCheck=checks.push.bind(checks);checks.push=(...items)=>{console.log('PASS',...items);return recordCheck(...items);};
@@ -46,7 +52,7 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
   emit(response,mode==='group'?'```json\n'+JSON.stringify(choice)+'\n```':JSON.stringify(choice));return;
  }
  index.output++;
- if(mode==='markdown-stream'){emit(response,'**Live bold**\n\n- streamed',false);held.set(mode,response);return;}
+ if(mode==='markdown-stream'){emit(response,'![cached stream]('+origin+'/chat-fixture.png)\n\n**Live bold',false);held.set(mode,response);return;}
  if(mode==='request-timeout'&&index.output===2){emit(response,'TIMEOUT_VISIBLE_PREFIX',false);held.set(mode,response);return;}
  if(mode==='stream-pair'){emit(response,index.output===1?'[Interrupter] FIRST_LIVE_PREFIX':'[Responder]: SECOND_LIVE_PREFIX',false);held.set(mode+'-'+index.output,response);return;}
  if(mode==='stop-output'){emit(response,'CANCEL_VISIBLE_PREFIX',false);held.set(mode,response);return;}
@@ -267,9 +273,10 @@ try{
   checks.push('An unpreviewable attached image keeps a download action without adding controls to normal images');
 
   const ids=await cc('allocate',{count:2});
-  const text='# Markdown heading\n\n**bold** and *italic* «spoken text»\n\n| Name | Value |\n| --- | --- |\n| A | B |\n\n![art](attachment:'+files[1].id+')\n\n![remote]('+origin+'/chat-fixture.png)\n\n![remote video]('+origin+'/chat-fixture.webm)\n\n![missing]('+origin+'/chat-missing.png)';
+  const text='# Markdown heading\n\n**bold** and *italic* «spoken text»\n\n| Name | Value |\n| --- | --- |\n| A | B |\n\n![art](attachment:'+files[1].id+')\n\n![remote]('+origin+'/chat-fixture.png)\n\n![remote video]('+origin+'/chat-fixture.webm)\n\n![missing]('+origin+'/chat-missing.png)\n\n*The Claymore Manor library remains undisturbed,';
   await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:saved.conversation.revision,expectedLastEntryId:saved.conversation.lastEntryId,text,attachments:[files[1]],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
   await eventually(()=>cdp.evaluate('!!document.querySelector(".message-markdown h1") && !!document.querySelector(".message-markdown table") && !!document.querySelector(".message-markdown strong")',frame),'semantic Markdown in real Chat',30000);
+  await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.message-markdown em')].some(node=>node.textContent==='The Claymore Manor library remains undisturbed,')`,frame),'saved incomplete emphasis renders',30000);
   await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.message-markdown > p img')).some(img=>img.alt==='art'&&img.complete&&img.naturalWidth>0)`,frame),'inline image paints',30000);
   await eventually(()=>cdp.evaluate(`Array.from(document.querySelectorAll('.message-markdown > p img')).some(img=>img.alt==='remote'&&img.complete&&img.naturalWidth>0)`,frame),'authorized remote image paints',30000);
   assert.equal(remoteImageRequests,1);
@@ -396,10 +403,12 @@ try{
   await cdp.setInput('textarea[aria-label="Message"]','CASE:markdown-stream Send formatted reply.',frame);
   await cdp.click('Send',frame);
   await eventually(()=>cdp.evaluate('document.querySelector(".reply-preview .message-markdown strong")?.textContent==="Live bold"',frame),'live semantic Markdown',60000);
-  emit(held.get('markdown-stream'),' item',true);held.delete('markdown-stream');
+  await eventually(()=>cdp.evaluate(`document.querySelector('.reply-preview img[alt="cached stream"]')?.naturalWidth>0`,frame),'cached remote image renders before reply completion',30000);
+  assert.equal(remoteImageRequests,1,'streaming cached media does not access HTTP');
+  emit(held.get('markdown-stream'),'**\n\n- streamed item',true);held.delete('markdown-stream');
   await eventually(()=>cdp.evaluate('!document.querySelector(".reply-preview")&&Array.from(document.querySelectorAll(".message-markdown li")).some(e=>e.textContent==="streamed item")',frame),'canonical formatted reply replaces streaming preview',60000);
   assert.equal(remoteImageRequests,1,'unrelated stream updates do not re-fetch cached images');
-  checks.push('Streaming Markdown transitions to the same formatted saved response without reloading earlier images');
+  checks.push('Streaming Markdown and cached images render before completion and transition to the same saved response');
   const roleplayColors=[];
   for(const mode of ['light','dark']){
    await cdp.openSettingsSection('Appearance','general');
@@ -454,9 +463,20 @@ try{
   await admin('world-sessions.set-active',{worldId:world,active:true});
   channels.delete(String(world)+'Chat');
   const cachedChat=await channel('Chat',world);
+  const cacheIndex=await call(cachedChat,cp,'cached-media',{});
+  assert.ok(cacheIndex.some(row=>row.reference.mediaType==='image/png'&&/^[0-9a-f]{64}$/.test(row.urlHash)));
+  assert.ok(cacheIndex.some(row=>row.reference.mediaType==='video/webm'));
   const cached=await call(cachedChat,cp,'begin-media',{url:origin+'/chat-fixture.png'});
   assert.equal(cached.status,'ready');assert.ok(cached.reference.digest);assert.equal(remoteImageRequests,1);
   const cachedVideo=await call(cachedChat,cp,'begin-media',{url:origin+'/chat-fixture.webm'});assert.equal(cachedVideo.status,'ready');assert.equal(cachedVideo.reference.mediaType,'video/webm');assert.equal(remoteVideoRequests,1);
+  const handle=await rpc(cachedChat,'asset-store.open-asset',{reference:cached.reference}),chunks=[];
+  const started=performance.now();
+  try {
+    let remaining=Number(cached.reference.size);
+    while(remaining){const bytes=Buffer.from(await rpc(cachedChat,'asset-store.read-asset',{handle,maximumBytes:Math.min(512*1024,remaining)}),'base64');assert.ok(bytes.length>0);remaining-=bytes.length;chunks.push(bytes);}
+  } finally {await rpc(cachedChat,'asset-store.close-asset',{handle});}
+  assert.deepEqual(Buffer.concat(chunks),remoteImage);assert.equal(chunks.length,Math.ceil(remoteImage.length/(512*1024)));
+  console.log('CACHED_MEDIA_TRANSFER',remoteImage.length,'bytes',chunks.length,'reads',Math.round(performance.now()-started),'ms');
   checks.push('Remote image reference is persisted and returned without HTTP after World restart');
   await admin('world-sessions.set-active',{worldId:world,active:false});
   await eventually(async()=>!(await admin('ui.list')).some(row=>row.worldId===world),'World stopped after cache check',30000);

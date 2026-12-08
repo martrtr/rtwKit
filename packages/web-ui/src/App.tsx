@@ -5,7 +5,7 @@ import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewRe
 import { BridgeError, RootBridge, resolveView, type View, type Theme, type ViewState, type RestoreKey, type WorkspaceView, type ComponentReference, type PermissionRequest, type AssetRef } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { AssetImage, uploadImage, MAX_PREVIEW_BYTES, Button, Dialog, Icon, Input, Status, userError } from '@rintawa/ui';
-import logo from './assets/logo.png';
+import logo from '@rintawa/ui/brand-logo.png';
 import { WorldActions } from './WorldActions';
 import { Surface, ViewDialog, selectedView } from './Surface';
 import { SettingsScopePicker } from './SettingsScopePicker';
@@ -22,7 +22,7 @@ type Template = { digest: string; name: string; description: string; invalidReas
 type TemplateInfo = { components: TemplateComponent[]; composition: { requestedGrants: { slot: string; componentId: string; permission: string }[] }; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 type World = { worldId: string; title: string; description?: string | null; cover?: AssetRef | null; active: boolean; pendingActive: boolean | null; lastError: string | null };
 const SETTINGS_RENDERER = 'rintawa.ui.settings.renderer';
-type DialogTarget = {kind:'view'; key:RestoreKey; activation:string} | {kind:'provider'; contract:string; scope:string|null};
+type DialogTarget = {kind:'host-tool'; key:RestoreKey; activation:string} | {kind:'view'; key:RestoreKey; activation:string} | {kind:'provider'; contract:string; scope:string|null};
 type DialogPresentation = {target:DialogTarget; title:string; state?:ViewState};
 const exactDialog = (view:View,state?:ViewState):DialogPresentation=>({target:{kind:'view',key:view.restoreKey,activation:view.activation},title:view.title,state});
 type Launcher = { views: LauncherItem[]; ready: boolean; onOpen: (view: PanelCandidate, position?: AddPanelPositionOptions) => void; onDragStart: (event: React.DragEvent, view: PanelCandidate) => void; onDragEnd: () => void; onShown:()=>void };
@@ -127,8 +127,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const [viewDialog,setViewDialogState]=useState<DialogPresentation|null>(null);
   const dialogRef=useRef<DialogPresentation|null>(null);
   const setViewDialog=useCallback((value:DialogPresentation|null)=>{dialogRef.current=value;setViewDialogState(value);},[]);
-  const [homePresentation,setHomePresentation]=useState<{id:string;state?:ViewState}|null>(null);
-  const homeAppRef=useRef<string|null>(null);homeAppRef.current=homePresentation?.id??null;
+  const [homePresentation,setHomePresentation]=useState<{key:RestoreKey;activation:string;state?:ViewState}|null>(null);
+  const activeHomeApp=homePresentation?resolveView(homePresentation.key,views):null;
+  const homeAppRef=useRef<string|null>(null);homeAppRef.current=activeHomeApp?.id??null;
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const dock = useRef<DockviewApi | null>(null);
   const ready = useRef(false); const dirty = useRef(false); const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loaded, setLoaded] = useState(false); const initialized=useRef(false);
@@ -338,7 +339,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   openRef.current = open;
   const openPanelPresentation=(view:View,state?:ViewState)=>{
     if(view.worldId!==selectedRef.current)return false;
-    if(view.worldId===null){setHomePresentation({id:view.id,state});return true;}
+    if(view.worldId===null){setHomePresentation({key:view.restoreKey,activation:view.activation,state});return true;}
     return openRef.current(view,undefined,state);
   };
   const openPresentationRef=useRef(openPanelPresentation);openPresentationRef.current=openPanelPresentation;
@@ -496,7 +497,8 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     }
     if(method==='ui.create-world'){
       const homeRenderer=provides('rintawa.ui.home.renderer');
-      const visibleTool=source.launchable&&homeAppRef.current===source.id&&selectedRef.current===null;
+      const toolVisible=()=>{const target=dialogRef.current?.target;return source.launchable&&(homeAppRef.current===source.id&&selectedRef.current===null||target?.kind==='host-tool'&&target.key.worldId===null&&target.key.instanceId===source.restoreKey.instanceId&&target.key.componentId===source.restoreKey.componentId&&target.activation===source.activation);};
+      const visibleTool=toolVisible();
       if(source.worldId!==null||(!homeRenderer&&!visibleTool)||Object.keys(args).some(key=>key!=='template')||(args.template!==undefined&&(typeof args.template!=='string'||!/^sha256:[0-9a-f]{64}$/.test(args.template))))throw new BridgeError('invalid-request','not-started');
       if(chooserPending.current)throw new BridgeError('limit-exceeded','not-started');
       chooserPending.current=true;
@@ -504,7 +506,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         if(typeof args.template==='string'){
           const catalog=await readHost(bridge,'world-sessions.list-templates') as Template[];
           if(!catalog.some(row=>row.digest===args.template&&!row.invalidReason))throw new BridgeError('invalid-request','not-started');
-          if(!homeRenderer&&(homeAppRef.current!==source.id||selectedRef.current!==null))throw new BridgeError('unavailable','not-started');
+          if(!homeRenderer&&!toolVisible())throw new BridgeError('unavailable','not-started');
           setTemplates(catalog);setTemplate(args.template);
         }
         setApproved(false);setTemplateInfo(null);setAccessReady(false);setCreateOpen(true);return null;
@@ -523,7 +525,6 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const available:PanelCandidate[]=(worldActive?views:storedViews).filter(view=>view.launchable&&view.worldId===selectedWorld&&selectedWorld!==null);
   const home = selectedWorld === null;
   const homeApps = views.filter(view => view.worldId === null && view.launchable);
-  const activeHomeApp=views.find(view=>view.worldId===null&&view.id===homePresentation?.id)??null;
   const visibleHomeApps=activeHomeApp&&!activeHomeApp.launchable?[...homeApps,activeHomeApp]:homeApps;
   const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
   const worldPanels = [...entries.values()].filter(panel => panel.restoreKey.worldId === selectedWorld);
@@ -543,15 +544,15 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const settingsWorld = selected?.active && selected.pendingActive !== false ? selected : null;
   const providerTarget=viewDialog?.target.kind==='provider'?viewDialog.target:null;
   const settingsScope=providerTarget?.scope&&providerTarget.scope===settingsWorld?.worldId?providerTarget.scope:null;
-  const exactTarget=viewDialog?.target.kind==='view'?viewDialog.target:null;
+  const exactTarget=viewDialog?.target.kind==='view'||viewDialog?.target.kind==='host-tool'?viewDialog.target:null;
   const exactView=exactTarget?resolveView(exactTarget.key,views):null;
   const dialogView=providerTarget?selectedView(views,settingsScope,providerTarget.contract):
-    exactTarget&&exactView?.activation===exactTarget.activation&&exactView.worldId===selectedWorld&&(exactView.worldId===null||!!settingsWorld)?exactView:null;
+    exactTarget&&exactView?.activation===exactTarget.activation&&(exactTarget.kind==='host-tool'?exactView.worldId===null&&exactView.launchable:exactView.worldId===selectedWorld&&(exactView.worldId===null||!!settingsWorld))?exactView:null;
   const canDockDialog=!!dialogView&&dialogView.worldId===selectedWorld&&(selectedWorld===null||!!settingsWorld&&dockReady);
   const openDialogPanel=()=>{
     if(dialogView&&canDockDialog&&openPanelPresentation(dialogView,viewDialog?.state))setViewDialog(null);
   };
-  const controls = <WorldActions canCloseView={worldPanels.length>0} closeView={()=>{
+  const controls = <WorldActions hostTools={selectedWorld?homeApps.map(view=>({id:view.id,title:view.title,open:()=>setViewDialog({target:{kind:'host-tool',key:view.restoreKey,activation:view.activation},title:view.title,state:{scopeId:'world:'+selectedWorld}})})):[]} canCloseView={worldPanels.length>0} closeView={()=>{
     const api=dock.current;if(!api)return;
     const active=api.activePanel;
     const panel=active&&entriesRef.current.get(active.id)?.restoreKey.worldId===selectedRef.current?active:api.panels.find(p=>entriesRef.current.get(p.id)?.restoreKey.worldId===selectedRef.current);
@@ -571,8 +572,8 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       {bridge.access === 'private' && <div className="rail-bottom"><button className="rail-button utility" aria-label="Log out" title="Log out" onClick={() => void bridge.logout().then(() => location.reload())}><Icon name="logout" /></button></div>}
     </nav>
     <section className="shell-body">
-      {home && <section className="home-page" aria-label="Home"><header className="home-topbar"><nav className="home-apps" aria-label="Home apps"><button aria-current={!activeHomeApp?'page':undefined} onClick={()=>setHomePresentation(null)}>Worlds</button>{visibleHomeApps.map(view=><button key={view.id} aria-current={activeHomeApp?.id===view.id?'page':undefined} onClick={()=>setHomePresentation({id:view.id})}>{view.title}</button>)}</nav><div className="world-actions">{controls}</div></header>
-        <Surface bridge={bridge} view={activeHomeApp ?? selectedView(views,null,'rintawa.ui.home.renderer')} label={activeHomeApp?.title ?? 'Home'} state={activeHomeApp?homePresentation?.state:undefined} onClose={activeHomeApp?()=>setHomePresentation(null):undefined}/>
+      {home && <section className="home-page" aria-label="Home"><header className="home-topbar"><nav className="home-apps" aria-label="Home apps"><button aria-current={!activeHomeApp?'page':undefined} onClick={()=>setHomePresentation(null)}>Worlds</button>{visibleHomeApps.map(view=><button key={view.id} aria-current={activeHomeApp?.id===view.id?'page':undefined} onClick={()=>setHomePresentation({key:view.restoreKey,activation:view.activation})}>{view.title}</button>)}</nav><div className="world-actions">{controls}</div></header>
+        <Surface bridge={bridge} view={activeHomeApp ?? selectedView(views,null,'rintawa.ui.home.renderer')} label={activeHomeApp?.title ?? 'Home'} state={activeHomeApp&&activeHomeApp.activation===homePresentation?.activation?homePresentation.state:undefined} onClose={activeHomeApp?()=>setHomePresentation(null):undefined}/>
       </section>}
       <section className={`world-workspace${home ? ' hidden-workspace' : ''}${dragging ? ' workspace-dragging' : ''}`} aria-hidden={home}>
         <header className="world-topbar"><div className="world-title"><Icon name="world" size={18} /><strong>{selected?.title ?? 'World unavailable'}</strong></div><div className="world-actions">{selected && <button className={`world-power${selected.active ? ' running' : ''}`} title={selected.active ? 'Stop World; unfinished work may be discarded' : 'Start World'} disabled={busy || selected.pendingActive !== null} onClick={() => void setWorldActive(selected)}><Icon name="power" size={15} />{selected.pendingActive !== null ? 'Working…' : selected.active ? 'Stop World' : 'Start World'}</button>}{!home && controls}</div></header>

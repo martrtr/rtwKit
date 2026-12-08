@@ -26,7 +26,6 @@ SOURCES = (
     ("execution", "rintawa.rtwkit.execution"),
     ("ai-provider", "rintawa.rtwkit.ai-provider"),
     ("settings-ui", "rintawa.rtwkit.settings-ui"),
-    ("package-manager", "rintawa.rtwkit.package-manager"),
     ("narrative-policy", "rintawa.rtwkit.narrative-policy"),
     ("narrative-direction", "rintawa.rtwkit.narrative-direction"),
 )
@@ -88,7 +87,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
     grants = []
     embedded = []
     files = {}
-    for slug in (*domains, "settings-ui", "package-manager"):
+    for slug in (*domains, "settings-ui"):
         data, manifest = packages[slug]
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         # Verified manifests own their component list; new settings panes must

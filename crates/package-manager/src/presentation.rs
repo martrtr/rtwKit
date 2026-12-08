@@ -2,8 +2,16 @@
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct Presentation {
+struct IconPresentation {
     icon: Option<Icon>,
+}
+#[derive(Deserialize)]
+struct ReadmePresentation {
+    readme: Option<Readme>,
+}
+#[derive(Deserialize)]
+struct Readme {
+    path: String,
 }
 #[derive(Deserialize)]
 struct Icon {
@@ -16,12 +24,23 @@ fn auto() -> String {
 }
 
 pub fn icon_descriptor(bytes: &[u8]) -> Option<(String, String)> {
-    let icon = serde_json::from_slice::<Presentation>(bytes).ok()?.icon?;
+    let icon = serde_json::from_slice::<IconPresentation>(bytes)
+        .ok()?
+        .icon?;
     if !matches!(icon.rendering.as_str(), "auto" | "pixelated") || icon.path.is_empty() {
         return None;
     }
     // Core validates canonical archive paths on the subsequent read.
     Some((icon.path, icon.rendering))
+}
+
+/// Optional archive-relative README path; Core validates the path on read.
+pub fn readme_descriptor(bytes: &[u8]) -> Option<String> {
+    let path = serde_json::from_slice::<ReadmePresentation>(bytes)
+        .ok()?
+        .readme?
+        .path;
+    (!path.is_empty()).then_some(path)
 }
 
 /// Accept only small PNG/WebP thumbnails for the repeated UI catalog.
@@ -66,6 +85,23 @@ pub fn thumbnail_media(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_readme_descriptor() {
+        assert_eq!(
+            readme_descriptor(br#"{"readme":{"path":"README.md"}}"#),
+            Some("README.md".into())
+        );
+        assert_eq!(readme_descriptor(br#"{"icon":{"path":"logo.png"}}"#), None);
+        assert_eq!(readme_descriptor(b"invalid"), None);
+        assert_eq!(
+            icon_descriptor(br#"{"icon":{"path":"logo.png"},"readme":false}"#),
+            Some(("logo.png".into(), "auto".into()))
+        );
+        assert_eq!(
+            readme_descriptor(br#"{"icon":false,"readme":{"path":"README.md"}}"#),
+            Some("README.md".into())
+        );
+    }
     #[test]
     fn bounded_catalog_thumbnails() {
         let logo = include_bytes!("../../../packages/chat/logo.png");

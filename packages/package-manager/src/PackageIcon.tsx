@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AssetRef, Client } from '@rintawa/bridge';
 import type { DomainClient } from '@rintawa/domain';
-import { Icon } from '@rintawa/ui';
+import { Icon, previewImageProps } from '@rintawa/ui';
 
 type Presentation = { reference: AssetRef; rendering: 'auto' | 'pixelated' } | null;
 // Share pending metadata reads across the row and details view, for this client only.
@@ -18,11 +18,11 @@ function presentation(domain: DomainClient, digest: string) {
   }
   return result;
 }
-export function PackageIcon({ digest, template, size, client, domain }: {
-  digest: string; template: boolean; size: number; client: Client | null; domain: DomainClient | null;
+export function PackageIcon({ digest, template, size, client, domain, previewName }: {
+  digest: string; template: boolean; size: number; client: Client | null; domain: DomainClient | null; previewName?:string;
 }) {
   const container = useRef<HTMLSpanElement>(null);
-  const [image, setImage] = useState<{ digest: string; url: string; rendering: 'auto' | 'pixelated'; revoke: () => void } | null>(null);
+  const [image, setImage] = useState<{ digest: string; url: string; blob:Blob; reference:AssetRef; rendering: 'auto' | 'pixelated'; revoke: () => void } | null>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const observer = new IntersectionObserver(entries => {
@@ -40,13 +40,13 @@ export function PackageIcon({ digest, template, size, client, domain }: {
       const resource = await client.image(metadata.reference);
       if (disposed) { resource.revoke(); return; }
       revoke = resource.revoke;
-      setImage({ digest, url: resource.url, rendering: metadata.rendering, revoke: resource.revoke });
+      setImage({ digest, url: resource.url, blob:resource.blob, reference:metadata.reference, rendering: metadata.rendering, revoke: resource.revoke });
     }).catch(() => {});
     return () => { disposed = true; revoke?.(); };
   }, [visible, client, domain, digest]);
   const current = image?.digest === digest ? image : null;
   return <span ref={container} className="package-icon" style={{ width: size, height: size }}>
-    {current ? <img src={current.url} alt="" style={{ imageRendering: current.rendering }} onError={() => { current.revoke(); setImage(null); }} />
+    {current ? <img {...(previewName&&client?previewImageProps(client,{blob:current.blob,reference:current.reference,name:previewName}):{})} src={current.url} alt={previewName??""} style={{ imageRendering: current.rendering }} onError={() => { current.revoke(); setImage(null); }} />
       : <Icon name={template ? 'world' : 'grid'} size={size} />}
   </span>;
 }
