@@ -21,6 +21,13 @@
     "node": ">=24"
   },
   "scripts": {
+    "setup": "npm ci --ignore-scripts --no-audit --no-fund",
+    "dev": "vite --config scripts/vite-preview.config.ts --host 127.0.0.1 --open /scripts/preview/index.html",
+    "dev:app": "bash scripts/dev-app.sh run",
+    "dev:cli": "bash scripts/dev-app.sh",
+    "build:kit": "bash scripts/dev-app.sh kit-build",
+    "build:package": "bash scripts/dev-app.sh kit-package",
+    "install:kit": "bash scripts/dev-app.sh kit-install",
     "test:bridge": "node --test --test-isolation=none web/bridge/tests/*.test.mjs packages/web-ui/tests/*.test.mjs packages/package-manager/tests/*.test.mjs web/domain/tests/*.test.mjs web/ui/tests/*.test.mjs packages/scenes/tests/*.test.mjs packages/narrator/tests/*.test.mjs packages/chat/tests/*.test.mjs packages/ai-provider/tests/*.test.mjs packages/memory/tests/*.test.mjs",
     "build:bridge": "npm run build --workspace @rintawa/bridge",
     "typecheck": "tsc --noEmit",

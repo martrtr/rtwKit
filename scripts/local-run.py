@@ -36,18 +36,79 @@ def environment(root):
     return env
 
 
+def build_environment(root):
+    """Separate browser production compilation from the UI preview/runtime environment."""
+    env = environment(root)
+    env['NODE_ENV'] = 'production'
+    return env
+
+
+def build_variables(env):
+    # Only compilation-affecting overrides belong to the cache key. In particular,
+    # RUST_LOG and RUST_BACKTRACE configure the running application, not its bytes.
+    return {key: value for key, value in env.items()
+            if key.startswith(('CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_',
+                               'CC_', 'CFLAGS_', 'CXX_', 'CXXFLAGS_', 'AR_'))
+            or key in ('CARGO_HOME', 'CARGO_TARGET_DIR', 'CARGO_INCREMENTAL',
+                       'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'RUSTC', 'RUSTC_WRAPPER',
+                       'RUSTC_WORKSPACE_WRAPPER', 'RUSTDOCFLAGS', 'RUSTUP_TOOLCHAIN',
+                       'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'AR', 'NODE_ENV')}
+
+
 def digest(path):
     return 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def source_hash(root):
+def source_files(root):
+    """Snapshot tracked and unignored source bytes, including deletions and new files."""
     names = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z'], cwd=root).split(b'\0')
-    result = hashlib.sha256()
-    for name in sorted(set(names) - {b''}):
-        path = root / os.fsdecode(name)
-        if path.is_file():
-            result.update(name + b'\0' + path.read_bytes() + b'\0')
-    return result.hexdigest()
+    paths = {os.fsdecode(name) for name in set(names) - {b''}}
+    paths.update(('.cargo/config', '.cargo/config.toml'))
+    return {name: digest(root / name) for name in sorted(paths) if (root / name).is_file()}
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def package_inputs(kit, packages, metadata, files, env_key):
+    """Use Cargo's local path dependency graph; web workspaces share browser sources."""
+    by_dir = {Path(row['manifest_path']).parent.resolve(): row for row in metadata['packages']}
+
+    def closure(directory):
+        found = set()
+        pending = [directory.resolve()]
+        while pending:
+            path = pending.pop()
+            if path in found:
+                continue
+            if not path.is_relative_to(kit):
+                raise RuntimeError(f'Local build dependency outside the kit: {path}')
+            found.add(path)
+            for dependency in by_dir.get(path, {}).get('dependencies', []):
+                if dependency.get('path'):
+                    pending.append(Path(dependency['path']).resolve())
+        return {path.relative_to(kit).as_posix() + '/' for path in found}
+
+    # Every package goes through the registry tool and shares the Cargo lockfile.
+    common = closure(kit / 'tools/registry-tool')
+    root_files = {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'LICENSE', 'registry.toml',
+                  'flake.nix', 'flake.lock', 'scripts/local-run.py'}
+    result = {}
+    for config in packages:
+        directory = config.parent
+        prefixes = common | {directory.relative_to(kit).as_posix() + '/', '.cargo/'}
+        names = set(root_files)
+        if (directory / 'Cargo.toml').is_file():
+            prefixes |= closure(directory) | closure(kit / 'tools/componentize') | {'wit/'}
+        if (directory / 'package.json').is_file():
+            prefixes |= {'web/bridge/src/', 'web/domain/src/', 'web/ui/src/'}
+            names |= {'web/bridge/package.json', 'web/domain/package.json', 'web/ui/package.json', 'web/bridge/build.mjs'}
+            names |= {'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/assemble-web-package.mjs'}
+        selected = {name: value for name, value in files.items()
+                    if name in names or any(name.startswith(prefix) for prefix in prefixes)}
+        result[config.parent.name + '.rtw'] = fingerprint([selected, env_key])
+    return result
 
 
 @contextmanager
@@ -90,39 +151,80 @@ def package_manifest(path):
         return tomllib.loads(archive.read(root['entry']).decode())
 
 
-def build_kit(core, kit):
+def build_kit(core, kit, selected=None):
+    """Build changed RTWs only. A single-package build never refreshes the template/home."""
+    kit = kit.resolve()
     output = kit / 'target' / 'local-kit'
     output.mkdir(parents=True, exist_ok=True)
     state = output / 'sources.json'
-    fingerprint = {'kit': source_hash(kit), 'core': digest(core)}
+    saved = json.loads(state.read_text()) if state.exists() else {}
+    if saved.get('schema') != 2:
+        saved = {}
+    artifacts = saved.get('artifacts', {})
+    inputs = saved.get('inputs', {})
     packages = sorted((kit / 'packages').glob('*/rtwkit.toml'))
-    expected = [p.parent.name + '.rtw' for p in packages] + ['TextRoleplay.rtw']
-    if state.exists():
-        saved = json.loads(state.read_text())
-        if saved.get('source') == fingerprint and set(saved.get('artifacts', {})) == set(expected) and all(
-            (output / name).is_file() and digest(output / name) == saved['artifacts'][name] for name in expected
-        ):
-            print(f'rtwKit: {len(packages)} current packages (verified local build).', flush=True)
-            return output
-    env = environment(kit)
-    run(['cargo', 'build', '--locked', '-p', 'rtwkit-registry-tool'], cwd=kit, env=env)
-    metadata = json.loads(run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=kit, env=env, capture=True))
-    builder = Path(metadata['target_directory']) / 'debug' / 'rtwkit-registry-tool'
-    revision = run(['git', 'rev-parse', 'HEAD'], cwd=kit, capture=True).strip()
-    for config in packages:
-        slug = config.parent.name
-        version = tomllib.loads(config.read_text())['package']['version']
-        print(f'rtwKit: building {slug}…', flush=True)
-        run([builder, 'build-package', kit, slug, output, 'local/development', f'pkg-{slug}-v{version}', revision], cwd=kit, env=env)
-    # The stock template embeds these exact packages, including optional stock tools.
-    with tempfile.TemporaryDirectory(dir=output, prefix='template-') as staging:
-        template = Path(staging) / 'TextRoleplay.rtw'
-        run([sys.executable, kit / 'scripts/build-roleplay-template.py', '--artifacts', output,
-             '--output', template, '--world-atlas', '--memory', '--scenes', '--core', core], cwd=kit, env=env)
-        os.replace(template, output / template.name)
-    if source_hash(kit) != fingerprint['kit']:
+    expected = {p.parent.name + '.rtw' for p in packages}
+    if selected is not None and selected + '.rtw' not in expected:
+        raise RuntimeError(f'Unknown package {selected!r}. Choose: ' + ', '.join(sorted(p[:-4] for p in expected)))
+
+    env = build_environment(kit)
+    metadata = json.loads(run(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=kit, env=env, capture=True))
+    # Toolchain and explicit build overrides can affect output independently of sources.
+    toolchain = {'rust': run(['rustc', '-Vv'], cwd=kit, env=env, capture=True),
+                 'cargo': run(['cargo', '--version'], cwd=kit, env=env, capture=True),
+                 'node': run(['node', '--version'], cwd=kit, env=env, capture=True),
+                 'npm': run(['npm', '--version'], cwd=kit, env=env, capture=True),
+                 'environment': build_variables(env)}
+    files = source_files(kit)
+    current = package_inputs(kit, packages, metadata, files, toolchain)
+
+    def valid(name, key):
+        path = output / name
+        return inputs.get(name) == key and path.is_file() and digest(path) == artifacts.get(name)
+
+    changed = [config for config in packages if (selected is None or config.parent.name == selected)
+               and not valid(config.parent.name + '.rtw', current[config.parent.name + '.rtw'])]
+    if changed:
+        run(['cargo', 'build', '--locked', '-p', 'rtwkit-registry-tool'], cwd=kit, env=env)
+        builder = Path(metadata['target_directory']) / 'debug' / 'rtwkit-registry-tool'
+        revision = run(['git', 'rev-parse', 'HEAD'], cwd=kit, capture=True).strip()
+        for config in changed:
+            slug = config.parent.name
+            name = slug + '.rtw'
+            version = tomllib.loads(config.read_text())['package']['version']
+            print(f'rtwKit: building {slug}…', flush=True)
+            # The registry builder also emits presentation sidecars. Stage all output;
+            # a failed build must not destroy the last verified archive.
+            with tempfile.TemporaryDirectory(dir=output, prefix='package-') as staging:
+                run([builder, 'build-package', kit, slug, staging, 'local/development', f'pkg-{slug}-v{version}', revision], cwd=kit, env=env)
+                for path in Path(staging).iterdir():
+                    os.replace(path, output / path.name)
+            artifacts[name] = digest(output / name)
+            inputs[name] = current[name]
+    print(f'rtwKit: {len(changed)} rebuilt; {(1 if selected else len(packages)) - len(changed)} verified cached.', flush=True)
+
+    if selected is None:
+        # The template embeds these packages, not the independent Host shell or manager.
+        template_sources = {name: artifacts[name] for name in expected if name not in ('web-ui.rtw', 'package-manager.rtw')}
+        template_key = fingerprint([template_sources, digest(core),
+                                    {name: files.get(name) for name in ('scripts/build-roleplay-template.py', 'scripts/roleplay_seed.py')}])
+        if not valid('TextRoleplay.rtw', template_key):
+            print('rtwKit: building TextRoleplay template…', flush=True)
+            with tempfile.TemporaryDirectory(dir=output, prefix='template-') as staging:
+                template = Path(staging) / 'TextRoleplay.rtw'
+                run([sys.executable, kit / 'scripts/build-roleplay-template.py', '--artifacts', output,
+                     '--output', template, '--world-atlas', '--memory', '--scenes', '--core', core], cwd=kit, env=env)
+                os.replace(template, output / template.name)
+            artifacts['TextRoleplay.rtw'] = digest(output / 'TextRoleplay.rtw')
+            inputs['TextRoleplay.rtw'] = template_key
+
+    if source_files(kit) != files:
         raise RuntimeError('rtwKit source changed during the build; run again before starting.')
-    atomic_write(state, json.dumps({'source': fingerprint, 'artifacts': {name: digest(output / name) for name in expected}}, indent=2).encode())
+    allowed = expected | {'TextRoleplay.rtw'}
+    atomic_write(state, json.dumps({'schema': 2,
+        'inputs': {name: key for name, key in inputs.items() if name in allowed},
+        'artifacts': {name: value for name, value in artifacts.items() if name in allowed}},
+        indent=2).encode())
     return output
 
 
@@ -438,30 +540,58 @@ def main():
     if arguments[:1] == ['--']:
         arguments = arguments[1:]
     arguments = arguments or ['run']
+    command = command_name(arguments)
+    if command == 'kit-package':
+        if any(arg in ('--help', '-h') for arg in arguments):
+            print('Usage: kit-package SLUG — build one immutable RTW without Core or home changes.')
+            return
+        if len(arguments) != 2:
+            parser.error('kit-package requires exactly one package slug')
+        with lock(ROOT / 'target/local-kit/build.lock', blocking=True):
+            artifacts = build_kit(None, ROOT, selected=arguments[1])
+        print(f'RTW: {artifacts / (arguments[1] + ".rtw")}', flush=True)
+        return
+    if command in ('kit-install', 'kit-build') and any(arg in ('--help', '-h') for arg in arguments):
+        print('Usage: kit-build — build Core, changed RTWs and stock template; no installation.' if command == 'kit-build'
+              else 'Usage: kit-install [--home PATH] — build and install the complete kit in a stopped home.')
+        return
     core_root = args.core_source.resolve()
     env = environment(core_root)
-    # The launcher is the user-facing app, not a native debug session.
-    # Cranelift itself must be optimized as well as the generated guest code.
-    run(['cargo', 'build', '--release', '--locked', '--manifest-path', core_root / 'Cargo.toml', '-p', 'rintawa', '--bin', 'rintawa'], env=env, cwd=core_root)
-    metadata = json.loads(run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=core_root, env=env, capture=True))
-    core = Path(metadata['target_directory']) / 'release/rintawa'
-    if command_name(arguments) == 'run' and not any(arg in ('--help', '-h') for arg in arguments):
-        selected = next((arguments[i + 1] for i, arg in enumerate(arguments[:-1]) if arg == '--home'), None)
-        selected = selected or next((arg.split('=', 1)[1] for arg in arguments if arg.startswith('--home=')), None)
-        home = Path(selected or os.environ.get('RINTAWA_HOME', str(Path.home() / '.local/share/rintawa-rp-2026-11-30'))).resolve()
-        home.mkdir(parents=True, exist_ok=True)
-        run_lock = os.open(home / '.local-kit-run.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(run_lock)
-            raise RuntimeError(f'Already running: {home}') from None
-        refuse_running_host(home)
+    profile = os.environ.get('RINTAWA_CORE_PROFILE', 'app-dev')
+    if profile not in ('dev', 'app-dev', 'release'):
+        parser.error('RINTAWA_CORE_PROFILE must be dev, app-dev or release')
+    # Native development uses Cargo's normal incremental caches. Release remains available.
+    run(['cargo', 'build', '--profile', profile, '--locked', '--manifest-path', core_root / 'Cargo.toml', '-p', 'rintawa', '--bin', 'rintawa'], env=env, cwd=core_root)
+    metadata = json.loads(run(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=core_root, env=env, capture=True))
+    core = Path(metadata['target_directory']) / ('debug' if profile == 'dev' else profile) / 'rintawa'
+    if command == 'kit-build':
+        if arguments != ['kit-build']:
+            parser.error('kit-build takes no arguments')
         with lock(ROOT / 'target/local-kit/build.lock', blocking=True):
             artifacts = build_kit(core, ROOT)
-            sync_home(core, home, artifacts)
-        os.set_inheritable(run_lock, True)
-        os.environ['RINTAWA_HOME'] = str(home)
+        print(f'RTWs: {artifacts}', flush=True)
+        return
+    if command in ('run', 'kit-install') and not any(arg in ('--help', '-h') for arg in arguments):
+        selected = next((arguments[i + 1] for i, arg in enumerate(arguments[:-1]) if arg == '--home'), None)
+        selected = selected or next((arg.split('=', 1)[1] for arg in arguments if arg.startswith('--home=')), None)
+        if command == 'kit-install':
+            install_args = argparse.ArgumentParser(prog='kit-install', description='Install the complete local kit into a stopped development home.')
+            install_args.add_argument('--home')
+            parsed = install_args.parse_args([arg for i, arg in enumerate(arguments) if i != arguments.index('kit-install')])
+            selected = parsed.home
+        home = Path(selected or os.environ.get('RINTAWA_HOME', str(Path.home() / '.local/share/rintawa-rp-2026-11-30'))).resolve()
+        home.mkdir(parents=True, exist_ok=True)
+        with lock(home / '.local-kit-run.lock') as run_lock:
+            refuse_running_host(home)
+            with lock(ROOT / 'target/local-kit/build.lock', blocking=True):
+                artifacts = build_kit(core, ROOT)
+                sync_home(core, home, artifacts)
+            if command == 'kit-install':
+                print(f'Installed kit into {home}', flush=True)
+                return
+            os.set_inheritable(run_lock, True)
+            os.environ['RINTAWA_HOME'] = str(home)
+            os.execv(core, [str(core), *arguments])
     os.execv(core, [str(core), *arguments])
 
 

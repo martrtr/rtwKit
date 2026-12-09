@@ -19,7 +19,8 @@ rintawa-artifacts = { git = "https://github.com/martrtr/rintawa.git", rev = "b99
 
 [profile.dev]
 debug = 0
-incremental = false
+# Reuse compiler work between local source edits.
+incremental = true
 
 [profile.test]
 debug = 0

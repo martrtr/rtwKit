@@ -54,28 +54,57 @@ by the Rintawa Host.
 
 ## Development
 
-The repository uses the Rust toolchain pinned in `rust-toolchain.toml` and Node.js
-26. Install the pinned browser dependencies, then run repository checks before
-submitting changes.
+See the [complete development workflow in Core](https://github.com/martrtr/rintawa/blob/dev/docs/development.md)
+for setup, full-app runs, Vite previews, and extension installation. Use the
+pinned Rust toolchain, Node.js 24+ (CI uses 26), Python 3.11+, Bash and Git.
+For the Nix setup, enter the Kit shell first.
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-bash scripts/check.sh
+nix develop     # Optional: enter the Nix development environment.
+npm run setup   # Install locked browser dependencies.
 ```
 
-See [packages/README.md](packages/README.md) for package metadata and the release
-tag format (`pkg-<slug>-v<version>`). For development outside this repository, see
-[extension libraries](docs/extension-development.md).
+With Core cloned next to rtwKit (or set `RINTAWA_CORE_SOURCE` to its path):
 
-For a local checkout of Core beside rtwKit, use `scripts/rintawa-local run`.
-This development launcher builds current Core and every local package, imports
-the complete kit and stock template, and refreshes existing selections in the
-chosen home before starting. Unchanged sources reuse hash-verified local builds.
-Named World copies keep their instance IDs, settings, grants and committed data.
-Stop the previous Host before refreshing. A build or refresh failure blocks launch.
-Use `--home PATH` or `RINTAWA_HOME` to choose a home; the local default is
-`~/.local/share/rintawa-rp-2026-11-30`. `RINTAWA_CORE_SOURCE` overrides the sibling
-Core checkout. The regular release CLI does not build local sources.
+```sh
+npm run dev:app     # Build changed packages, install/refresh the stock kit, start Host.
+npm run build:kit   # Build the complete stock kit without installation.
+npm run install:kit # Install/refresh the kit without starting Host.
+npm run dev         # Start Vite HMR for standalone React component previews.
+```
 
-To use this entry point as your local `rintawa` command, link
-`~/.local/bin/rintawa` to the absolute path of `scripts/rintawa-local`.
+The npm app commands use a disposable development home at `target/dev-home`.
+Choose a persistent development home with `RINTAWA_HOME` or `--home PATH`.
+The initial app build uses Core's optimized incremental `app-dev` profile;
+`RINTAWA_CORE_PROFILE=release` selects the production profile. Subsequent builds
+reuse verified RTWs by package and actual local dependencies; the stock
+template is rebuilt when its embedded packages, Core or authoring inputs change.
+
+### Package and GUI development
+
+```sh
+npm run build:package -- web-ui  # Build only the shell RTW into target/local-kit.
+npm run dev:cli -- package-install target/local-kit/web-ui.rtw # Import without activation.
+npm run dev:cli -- install target/local-kit/web-ui.rtw # Select the baseline build.
+npm run dev:cli -- list         # Show baseline selections.
+npm run typecheck               # Check TypeScript.
+npm run test:bridge             # Run bridge and UI tests.
+npm run build:web               # Build production web bundles.
+bash scripts/check.sh           # Run all Kit CI checks.
+```
+
+The Vite preview uses real React components with synthetic data, not a
+connection to a real World. For integrated testing, import/select rebuilt RTWs
+with Package Manager or the native CLI. Host reconciles baseline updates;
+World-scoped replacements follow normal World stop/start lifecycle rules.
+The complete-kit refresh requires a stopped Host so it can preserve
+composition and approvals safely. No production sandbox or bridge changes
+are needed for the Vite preview.
+
+See [packages/README.md](packages/README.md) for package metadata and release
+tags (`pkg-<slug>-v<version>`), and [extension libraries](docs/extension-development.md)
+for external development.
+
+The existing lower-level `scripts/rintawa-local run` launcher is also supported,
+with its historical home default. It can be linked as an explicit local
+development command. The regular release CLI never builds local sources.

@@ -1,0 +1,8 @@
+.dev-preview { max-width: 880px; margin: 0 auto; padding: 32px; }
+.dev-preview header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.dev-preview h1 { margin: 0; font-size: 26px; }
+.dev-preview h2 { font-size: 18px; font-weight: 600; }
+.dev-preview p { color: var(--rtw-muted); }
+.dev-preview section { margin-top: 24px; padding: 20px; border: 1px solid var(--rtw-border); border-radius: 12px; background: var(--rtw-surface); }
+.dev-preview section .rtw-input { margin-right: 8px; width: min(100%, 420px); }
+.dev-preview a { color: var(--rtw-accent); }
