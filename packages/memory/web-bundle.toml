@@ -1,2 +1,6 @@
 entry = "web/index.html"
 title = "Psychology"
+launchable = false
+[[contributions]]
+point = "rintawa/character/detail-views/v1"
+payload = '{"id":"psychology","label":"Psychology","order":20,"scope":"world"}'

@@ -1,6 +1,6 @@
 //! Selected-observer presentation and bounded, exact context captures.
 use crate::{
-    affect, cognition, cycles,
+    affect, cognition,
     model::{self, Graph, Result, Subscription},
     recall::{self, RecallQuery},
 };
@@ -41,8 +41,12 @@ pub(crate) fn contribution(value: &Value, subjects: &[Uuid], budget: u32) -> Res
                             .flatten()
                             .chain(row.get("evidence").filter(|v| v.is_object()));
                         for source in evidence {
-                            let identity =
-                                json!({"role":source["role"],"attribution":source["attribution"]});
+                            let attribution = &source["attribution"];
+                            let identity = if let Some(label) = attribution["label"].as_str() {
+                                json!({"speaker":label,"kind":attribution["kind"]})
+                            } else {
+                                json!({"role":source["role"]})
+                            };
                             if !sources.contains(&identity) {
                                 sources.push(identity);
                             }
@@ -57,12 +61,98 @@ pub(crate) fn contribution(value: &Value, subjects: &[Uuid], budget: u32) -> Res
         );
     }
     if let Some(affect) = value["psychology"].as_object() {
-        let mut affect = affect.clone();
-        affect.remove("revision");
-        descriptive.insert("psychology".into(), Value::Object(affect));
+        let axis = |name: &str| {
+            affect
+                .get(name)
+                .and_then(Value::as_i64)
+                .ok_or("invalid-stored-data")
+        };
+        let (valence, activation, dominance, stress) = (
+            axis("valence")?,
+            axis("activation")?,
+            axis("dominance")?,
+            axis("stress")?,
+        );
+        let mood = match (valence, activation) {
+            (..=-35, 65..) if dominance >= 30 => "Feeling angry and highly activated.",
+            (..=-35, 65..) if dominance <= -30 => "Feeling afraid and highly activated.",
+            (..=-35, 65..) => "Experiencing strong unpleasant emotional arousal.",
+            (..=-35, ..=30) => "Feeling low and subdued.",
+            (..=-35, _) => "Feeling upset.",
+            (35.., 65..) => "Feeling enthusiastic and energized.",
+            (35.., ..=30) => "Feeling content and relaxed.",
+            (35.., _) => "Feeling positive.",
+            (_, 65..) => "Highly emotionally activated.",
+            (_, ..=30) => "Emotionally quiet.",
+            _ => "Emotionally balanced.",
+        };
+        let tension = match stress {
+            85.. => "Under extreme psychological tension.",
+            60.. => "Under considerable psychological tension.",
+            30.. => "Experiencing some psychological tension.",
+            _ => "Little psychological tension.",
+        };
+        descriptive.insert(
+            "psychology".into(),
+            json!(format!(
+                "{mood} {tension} {}",
+                match dominance {
+                    35.. => "Feels in control.",
+                    ..=-35 => "Feels little control.",
+                    _ => "Feels moderate control.",
+                }
+            )),
+        );
     }
     if let Some(cognition) = value["cognition"].get("value").filter(|v| v.is_object()) {
-        descriptive.insert("cognition".into(), cognition.clone());
+        let mut projected = cognition.clone();
+        if let Some(rows) = projected["relationships"].as_array_mut() {
+            for relation in rows {
+                let mut facts = Vec::new();
+                for (key, positive, negative) in [
+                    ("affinity", "likes", "dislikes"),
+                    ("trust", "trusts", "distrusts"),
+                ] {
+                    if let Some(v) = relation[key].as_i64() {
+                        facts.push(if v >= 35 {
+                            positive
+                        } else if v <= -35 {
+                            negative
+                        } else if key == "trust" {
+                            "uncertain trust"
+                        } else {
+                            "mixed feelings"
+                        });
+                    }
+                }
+                for (key, description) in [
+                    ("attachment", "attached"),
+                    ("fear", "afraid"),
+                    ("significance", "important"),
+                ] {
+                    if relation[key].as_i64().is_some_and(|v| v >= 50) {
+                        facts.push(description);
+                    }
+                }
+                if let Some(map) = relation.as_object_mut() {
+                    for axis in ["affinity", "trust", "attachment", "fear", "significance"] {
+                        map.remove(axis);
+                    }
+                    map.retain(|_, v| !v.as_str().is_some_and(str::is_empty));
+                    if !facts.is_empty() {
+                        map.insert("attitude".into(), json!(facts.join("; ")));
+                    }
+                }
+            }
+        }
+        if let Some(fields) = projected.as_object_mut() {
+            fields.retain(|_, v| {
+                !v.as_str().is_some_and(str::is_empty) && !v.as_array().is_some_and(Vec::is_empty)
+            });
+            if !fields.is_empty() {
+                descriptive.insert("cognition".into(), projected);
+            }
+        }
     }
     if value["truncated"] == true {
         descriptive.insert("partialRecall".into(), json!(true));
@@ -118,17 +208,32 @@ pub(crate) fn context_records(
     if model::subscription(g, id)? != *sub {
         return Err("revision-conflict");
     }
-    let cycle = cycles::state(g, id)?.filter(|s| s.enabled);
-    let psychology = if let Some(s) = cycle {
-        Some(
-            json!({"model":s.model,"revision":s.revision,"valence":s.valence,"activation":s.activation,"stress":s.stress}),
-        )
-    } else {
-        affect::state(g, id)?
-            .filter(|v| v.enabled)
-            .map(|s| json!({"model":s.model,"revision":s.revision,"valence":s.valence,"activation":s.activation,"stress":s.stress}))
-    };
-    let cognitive = cognition::disclosed(g, id, observer, conversation)?;
+    let psychology = affect::state(g,id)?.filter(|s|s.enabled).map(|s|json!({"model":s.model,"revision":s.revision,"valence":s.valence,"activation":s.activation,"dominance":s.dominance,"stress":s.stress}));
+    let mut cognitive = cognition::disclosed(g, id, observer, conversation)?;
+    if let Some(s) = &mut cognitive {
+        // Keep only the highest relevance/significance links in the narrator
+        // context; the graph and owner state remain complete.
+        s.value.relationships.sort_by_key(|r| {
+            std::cmp::Reverse((
+                query.score(&format!(
+                    "{} {} {}",
+                    r.perception, r.stance, r.unresolved_tension
+                )),
+                r.significance.unwrap_or(0),
+                r.target_id,
+            ))
+        });
+        s.value.relationships.truncate(4);
+        // Keep the cognitive projection below its existing budget.
+        while serde_json::to_vec(&s.value)
+            .map_err(|_| "invalid-stored-data")?
+            .len()
+            > 8192
+            && !s.value.relationships.is_empty()
+        {
+            s.value.relationships.pop();
+        }
+    }
     let context = |records: &[Value], truncated, omitted| {
         let mut value = context_value(
             observer,
@@ -170,6 +275,7 @@ pub(crate) fn context_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cycles;
     use std::collections::BTreeMap;
 
     #[derive(Default)]
@@ -200,6 +306,105 @@ mod tests {
                 .collect())
         }
     }
+    #[test]
+    fn recall_combines_character_sources_and_excludes_other_characters() {
+        use model::{Evidence, Kind, Record, Role, Status};
+        let uid = Uuid::from_u128;
+        let observer = uid(2);
+        let conversation = uid(3);
+        let source = uid(1);
+        let mut g = Store::default();
+        let current = Subscription::new(observer, conversation);
+        g.set(source, model::SUBSCRIPTION, &current);
+        g.set(source, model::NARRATION, json!({"enabled":true}));
+        let mut other_source = Subscription::new(observer, uid(5));
+        other_source.last_entry_id = Some(uid(30));
+        g.set(uid(4), model::SUBSCRIPTION, &other_source);
+        let mut foreign = Subscription::new(uid(9), uid(5));
+        foreign.last_entry_id = Some(uid(30));
+        g.set(uid(8), model::SUBSCRIPTION, &foreign);
+        for (rid, owner, sid, body, status, entry) in [
+            (
+                100,
+                observer,
+                None,
+                "Copper ring authored",
+                Status::Active,
+                None,
+            ),
+            (
+                101,
+                observer,
+                Some(uid(4)),
+                "Copper ring from another conversation",
+                Status::Active,
+                Some(uid(20)),
+            ),
+            (
+                102,
+                uid(9),
+                Some(uid(8)),
+                "Copper ring private foreign memory",
+                Status::Active,
+                Some(uid(20)),
+            ),
+            (
+                103,
+                observer,
+                None,
+                "Copper ring suppressed",
+                Status::Suppressed,
+                None,
+            ),
+            (
+                104,
+                observer,
+                Some(uid(4)),
+                "Copper ring beyond source checkpoint",
+                Status::Active,
+                Some(uid(31)),
+            ),
+        ] {
+            g.set(
+                uid(rid),
+                model::RECORD,
+                Record {
+                    revision: "1".into(),
+                    observer_id: owner,
+                    subscription_id: sid,
+                    kind: if sid.is_some() {
+                        Kind::TranscriptObservation
+                    } else {
+                        Kind::Authored
+                    },
+                    body: body.into(),
+                    status,
+                    evidence: entry.map(|entry_id| Evidence {
+                        entry_id,
+                        message_id: uid(300),
+                        message_revision: "0".into(),
+                        role: Role::User,
+                        attribution: None,
+                    }),
+                },
+            );
+        }
+        let query = RecallQuery::from_projection(
+            &json!([{"role":"user","text":"Where is the copper ring?"}]),
+        )
+        .unwrap();
+        let result = context_records(&g, observer, conversation, source, &current, &query).unwrap();
+        let ids = result["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(ids.contains(&uid(100).to_string()));
+        assert!(ids.contains(&uid(101).to_string()));
+        assert_eq!(ids.len(), 2);
+    }
+
     #[test]
     fn prompt_projection_keeps_semantics_but_not_storage_metadata() {
         let observer = Uuid::from_u128(1);
@@ -247,6 +452,52 @@ mod tests {
     }
 
     #[test]
+    fn narrative_projection_omits_empty_fields_and_compacts_source_identity() {
+        let observer = Uuid::from_u128(1);
+        let source = Uuid::from_u128(2);
+        let mut value = context_value(
+            observer,
+            source,
+            None,
+            None,
+            &[
+                json!({"kind":"extracted","body":"A promise","provenance":{"evidence":[{"role":"user","attribution":{"kind":"player","label":"Morgan","subject":source}}]}}),
+            ],
+            false,
+            0,
+        );
+        value["cognition"] = json!({"value":{"activeGoal":"Keep the promise","focus":"","beliefs":[],"relationships":[]}});
+        let rendered = contribution(&value, &[observer], 24576).unwrap();
+        let text = rendered["contributions"][0]["value"]["text"]
+            .as_str()
+            .unwrap();
+        let facts: Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+        assert_eq!(facts["cognition"], json!({"activeGoal":"Keep the promise"}));
+        assert_eq!(
+            facts["recollections"][0]["sources"],
+            json!([{"speaker":"Morgan","kind":"player"}])
+        );
+        assert!(!text.contains(&source.to_string()));
+    }
+
+    #[test]
+    fn affect_projection_uses_descriptions_without_inventing_specific_emotion() {
+        let observer = Uuid::from_u128(1);
+        let mut value = context_value(observer, Uuid::from_u128(2), None, None, &[], false, 0);
+        value["psychology"] =
+            json!({"valence":-72,"activation":85,"dominance":0,"stress":90,"revision":"7"});
+        let rendered = contribution(&value, &[observer], 24576).unwrap();
+        let text = rendered["contributions"][0]["value"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("strong unpleasant emotional arousal"));
+        assert!(text.contains("extreme psychological tension"));
+        assert!(!text.contains("-72"));
+        assert!(!text.contains("anger"));
+        assert!(!text.contains("fear"));
+    }
+
+    #[test]
     fn maximal_cognition_and_long_inference_notes_fit_selected_context() {
         let (id, observer, conversation) =
             (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
@@ -254,7 +505,7 @@ mod tests {
         let mut g = Store::default();
         g.set(id, model::SUBSCRIPTION, &sub);
         g.set(id, model::NARRATION, json!({"enabled":true}));
-        let mut cycle = cycles::State::new(
+        let mut cycle = cycles::new_state(
             cycles::Settings {
                 interpretation: "Private interpretation note. ".repeat(136),
                 ..cycles::Settings::default()
@@ -267,7 +518,7 @@ mod tests {
             4096 - cycle.settings.interpretation.len(),
         ));
         cycle.stress = 42;
-        g.set(id, cycles::STATE, &cycle);
+        g.set(observer, cycles::STATE, &cycle);
         let mut state = cognition::State {
             revision: "1".into(),
             enabled: true,
@@ -287,7 +538,7 @@ mod tests {
             }
         }
         assert!(serde_json::to_vec(&state.value).unwrap().len() >= 8190);
-        g.set(id, cognition::STATE, &state);
+        g.set(observer, cognition::STATE, &state);
         let value = context_records(
             &g,
             observer,
@@ -315,7 +566,7 @@ mod tests {
         assert_eq!(value["cognition"], json!(state));
         assert_eq!(
             value["psychology"],
-            json!({"model":cycles::MODEL,"revision":"1","valence":0,"activation":0,"stress":42})
+            json!({"model":cycles::MODEL,"revision":"1","valence":0,"activation":0,"dominance":0,"stress":42})
         );
         assert!(fits(&value).unwrap());
         let contribution = contribution(&value, &[observer], 24576).unwrap();
@@ -331,7 +582,7 @@ mod tests {
         );
         cycle.stress = 43;
         cycle.revision = "2".into();
-        g.set(id, cycles::STATE, &cycle);
+        g.set(observer, cycles::STATE, &cycle);
         let changed = context_records(
             &g,
             observer,
@@ -344,7 +595,7 @@ mod tests {
         assert_ne!(fingerprint(&changed).unwrap(), stamp);
         state.value.beliefs[0] = "Changed belief".into();
         state.revision = "2".into();
-        g.set(id, cognition::STATE, &state);
+        g.set(observer, cognition::STATE, &state);
         let changed_cognition = context_records(
             &g,
             observer,
@@ -391,6 +642,7 @@ mod tests {
                 uid(1000 + i),
                 extraction::RECORD,
                 extraction::Recollection {
+                    observer_id: observer,
                     revision: "1".into(),
                     subscription_id: id,
                     body,
@@ -421,8 +673,9 @@ mod tests {
                 uid(2000 + i),
                 model::RECORD,
                 Record {
+                    observer_id: observer,
                     revision: "1".into(),
-                    subscription_id: id,
+                    subscription_id: Some(id),
                     kind: Kind::TranscriptObservation,
                     body,
                     status: Status::Active,
@@ -435,8 +688,9 @@ mod tests {
             uid(3000),
             model::RECORD,
             Record {
+                observer_id: observer,
                 revision: "1".into(),
-                subscription_id: id,
+                subscription_id: Some(id),
                 kind: Kind::TranscriptObservation,
                 body: "The copper key is inside the blue cup.".into(),
                 status: Status::Active,
@@ -448,8 +702,9 @@ mod tests {
             uid(3001),
             model::RECORD,
             Record {
+                observer_id: observer,
                 revision: "1".into(),
-                subscription_id: id,
+                subscription_id: Some(id),
                 kind: Kind::TranscriptObservation,
                 body: question.into(),
                 status: Status::Active,
@@ -465,6 +720,7 @@ mod tests {
                 uid(rid),
                 extraction::RECORD,
                 extraction::Recollection {
+                    observer_id: observer,
                     revision: "1".into(),
                     subscription_id,
                     status,
@@ -555,6 +811,7 @@ mod tests {
                 uid(1000 + i),
                 extraction::RECORD,
                 extraction::Recollection {
+                    observer_id: observer,
                     revision: "1".into(),
                     subscription_id: id,
                     body: if i == 599 {

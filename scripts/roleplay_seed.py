@@ -130,14 +130,14 @@ def execution_properties(slots):
                  'begin-store-asset', 'discard-resource',
                  'begin-create-lore', 'begin-update-lore', 'begin-create-location', 'begin-update-location'], 'ui')])))
     if 'memory' in slots:
-        memory_ui = ['get-enrollment-policy', 'begin-set-enrollment-policy', 'get-cognition', 'begin-configure-cognition', 'get-extraction', 'begin-configure-extraction', 'begin-update-recollection',
+        memory_ui = ['get-enrollment-policy', 'begin-set-enrollment-policy', 'get-cognition', 'list-cognition', 'begin-configure-cognition', 'get-extraction', 'begin-configure-extraction', 'begin-update-recollection',
                      'begin-set-automatic-policy', 'automatic-status', 'begin-set-automatic',
-                     'get-cycles', 'begin-configure-cycles', 'get-affect', 'get-appraisal',
+                     'begin-configure-cycles', 'get-affect', 'get-appraisal',
                      'begin-set-affect', 'begin-appraise', 'begin-advance-affect',
                      'begin-set-narration', 'describe', 'allocate', 'list-subscriptions',
                      'get-subscription', 'list-records', 'get-record', 'begin-create-subscription',
                      'begin-set-enabled', 'begin-process', 'begin-create-authored', 'begin-update-record']
-        values.append(('memory', ROOT, 'rintawa.memory.enrollment-policy@1', {'revision':'1','enabled':True}))
+        values.append(('memory', ROOT, 'rintawa.memory.enrollment-policy@2', {'revision':'1','enabled':True}))
         values.append(('memory', ROOT, 'rintawa.memory.admission@1', acl([
             rule('execution', ['collect', 'revalidate']), rule('memory', memory_ui, 'ui')])))
     if 'world-discovery' in slots:

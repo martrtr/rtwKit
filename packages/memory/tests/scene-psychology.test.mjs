@@ -3,29 +3,29 @@ import assert from 'node:assert/strict';
 import { enableScenePsychology } from '../src/scene-psychology.ts';
 
 const id = (suffix) => '00000000-0000-7000-8000-' + String(suffix).padStart(12, '0');
-const chat = id(10), player = id(11), actorA = id(12), actorB = id(13), lore = id(14);
+const chat = id(10), player = id(11), actorA = id(12), actorB = id(13), lore = id(14), narrator=id(15);
 const existing = id(21), fresh = id(22);
 function fixture(unknownAt = '') {
   const calls = [], progress = [], states = new Map([[existing, {
     id: existing, revision: '5', observerId: actorA, conversationId: chat,
     lastEntryId: id(99), enabled: false, narrationEnabled: false, automaticEnabled: false,
-  }]]), cognition = new Map([[existing, { revision: '3', enabled: false }]]);
+  }]]), cognition = new Map([[actorA, { revision: '3', enabled: false }]]);
   const deps = {
     read: async (owner, method, args = {}) => {
       if (owner === 'scenes' && method === 'get-scene') return { id: chat, scene: { revision: '1' } };
       if (owner === 'scenes' && method === 'list-members') {
         assert.equal(args.expectedRevision, '1');
-        return { sceneId: chat, revision: '1', items: (args.after ? [actorB, lore] : [player, actorA]).map(itemId => ({ itemId })), next: args.after ? null : actorA };
+        return { sceneId: chat, revision: '1', items: (args.after ? [actorB, lore] : [player, narrator, actorA]).map(itemId => ({ itemId })), next: args.after ? null : actorA };
       }
-      if (owner === 'roleplay' && method === 'get-roles') return { playerId: player, revision: '2' };
+      if (owner === 'roleplay' && method === 'get-roles') return { playerId: player, narratorId:narrator, revision: '2' };
       if (owner === 'characters' && method === 'get') {
-        assert.notEqual(args.itemId, player);
+        assert.notEqual(args.itemId, player);assert.notEqual(args.itemId,narrator);
         if (args.itemId === lore) throw Error('not-found');
         return { id: args.itemId, profile: { name: 'Same name' } };
       }
       if (owner === 'memory' && method === 'list-subscriptions') return { items: [...states.values()], next: null };
       if (owner === 'memory' && method === 'get-subscription') return { ...states.get(args.subscriptionId) };
-      if (owner === 'memory' && method === 'get-cognition') return { state: cognition.get(args.subscriptionId) ?? null };
+      if (owner === 'memory' && method === 'get-cognition') return { state: cognition.get(args.characterId) ?? null };
       throw Error(`unexpected ${owner}/${method}`);
     },
     allocate: async () => fresh,
@@ -37,13 +37,15 @@ function fixture(unknownAt = '') {
         states.set(sid, { id: sid, revision: '1', observerId: args.observerId, conversationId: args.conversationId, enabled: true, lastEntryId: null });
         return true;
       }
-      const sub = states.get(sid);
-      assert.equal(args.expectedRevision ?? args.expectedSubscriptionRevision, sub.revision);
-      assert.equal(capture.expectedRevision, sub.revision);
       if (method === 'begin-configure-cognition') {
-        assert.equal(args.expectedStateRevision, cognition.get(sid)?.revision ?? null);
-        cognition.set(sid, { revision: '6', enabled: args.enabled });
+        assert.equal(args.expectedStateRevision,cognition.get(args.characterId)?.revision??null);
+        assert.equal(capture.kind,'character');
+        cognition.set(args.characterId,{revision:'6',enabled:args.enabled});
+        return true;
       }
+      const sub=states.get(sid);
+      assert.equal(args.expectedRevision,sub.revision);
+      assert.equal(capture.expectedRevision,sub.revision);
       if (method === 'begin-set-narration') sub.narrationEnabled = args.enabled;
       if (method === 'begin-set-automatic') sub.automaticEnabled = args.enabled;
       if (method === 'begin-set-enabled') sub.enabled = args.enabled;

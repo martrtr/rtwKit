@@ -26,6 +26,16 @@ const paths = {
   world: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
   user: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16 0v2',
   split: 'M3 4h18v16H3zM12 4v16',
+  minus: 'M5 12h14',
+  bolt: 'm13 2-9 12h7l-1 8 10-12h-7l1-8Z',
+  moon: 'M20 15.5A9 9 0 0 1 8.5 4a9 9 0 1 0 11.5 11.5Z',
+  smile: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 10h.01M16 10h.01M8 14q4 5 8 0',
+  frown: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 10h.01M16 10h.01M8 16q4-5 8 0',
+  heart: 'M12 20 4.7 13C-1 7 7 1 12 7c5-6 13 0 7.3 6L12 20Z',
+  heartBroken: 'M12 20 4.7 13C-1 7 7 1 12 7c5-6 13 0 7.3 6L12 20ZM12 7l-3 4 5 2-3 4',
+  lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2',
+  unlock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 7.7-1.5M12 15v2',
+  diamond: 'M12 3 21 12 12 21 3 12Z',
 };
 export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;

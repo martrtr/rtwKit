@@ -29,8 +29,12 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  const body=JSON.parse(bytes);
  if(body.response_format?.type==='json_schema'){
   const schema=body.response_format.json_schema.schema;
-  assert.equal(schema.properties.affect.type,'null');assert.equal(schema.properties.recollections.maxItems,0);
   analysisRequests.push({body});response.writeHead(200,{'content-type':'text/event-stream'});
+  if(process.env.RTWKIT_ENROLLMENT_ONLY==='1'&&schema.properties.affect.type!=='null'){
+   assert.ok(schema.properties.recollections.maxItems>0);
+   emit(response,JSON.stringify({affect:{deltas:{valence:10,activation:0,dominance:5,stress:0}},cognition:{kind:'patch',value:{beliefs:null,activeGoal:null,goals:null,needs:null,motives:null,focus:'Inspect the ring',tension:null,relationships:[]}},recollections:[{body:'I heard an opening greeting.',sourceIndices:[0]}],...(schema.properties.perceptions?{perceptions:[]}: {})}));return;
+  }
+  assert.equal(schema.properties.affect.type,'null');assert.equal(schema.properties.recollections.maxItems,0);
   emit(response,JSON.stringify({affect:null,cognition:{kind:'no-change'},recollections:[]}));return;
  }
  const system=body.messages[0].content,text=body.messages.map(m=>m.content).join('\n'),mode=[...text.matchAll(/CASE:([a-z-]+)/g)].at(-1)?.[1]??'single';
@@ -86,7 +90,7 @@ async function callOnce(channel,point,method,args={}){
 }
 // A transient read/allocation failure may be observed again. Never repeat begin,
 // configuration or another mutation after its admission became uncertain.
-const readMethods=new Set(['describe','allocate','status','get','get-setup','get-roles','get-narrator','get-execution','get-scene','get-context-members','recent','list','list-subscriptions','get-enrollment-policy','get-subscription','get-cognition','automatic-status']);
+const readMethods=new Set(['describe','allocate','status','get','get-setup','get-roles','get-narrator','get-execution','get-scene','get-context-members','recent','list','list-subscriptions','get-enrollment-policy','get-subscription','get-cognition','get-affect','get-record','list-records','get-enrollment-policy','list-cognition','automatic-status']);
 async function call(channel,point,method,args={}){
  const deadline=Date.now()+30000;
  for(;;){try{return await callOnce(channel,point,method,args);}catch(error){
@@ -199,6 +203,12 @@ try{
  const opening=await document('Hello {{player.name}}, I am {{narrator.name}}.');
  const instructions=await document('You are a thoughtful narrator.');
  let draft={title:'Native story',story:{narrator:{name:'Guide',description:null,personality:null,portrait:null,promptName:'Guide',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Morgan',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'A quiet room',acceptedLimitations:false};
+ if(process.env.RTWKIT_ENROLLMENT_ONLY==='1'){
+  const bytes=Buffer.from(image64,'base64');
+  const handle=await rpc(narrator,'asset-store.begin-upload',{mediaType:'image/png',name:null,expectedSize:String(bytes.length)});
+  await rpc(narrator,'asset-store.append-upload',{handle,bytes:bytes.toString('base64')});
+  draft.player.portrait=await rpc(narrator,'asset-store.finish-upload',{handle});
+ }
  if(process.env.RTWKIT_GREETINGS_ONLY==='1'){
   const provider=(await sources(narrator)).find(row=>JSON.parse(Buffer.from(row.payload,'base64').toString()).value.id==='tavern-v2-v3').provider;
   const card={spec:'chara_card_v2',spec_version:'2.0',data:{name:'Guide',description:'A guide.',personality:'Kind',scenario:'A quiet room.',first_mes:'Hello {{user}}, I am {{char}}.',alternate_greetings:['*Guide smiles.* «Welcome, {{user}}!»','“A third greeting.”'],mes_example:''}};
@@ -504,19 +514,60 @@ try{
     do{const page=await mc('list-subscriptions',after?{after}:{});rows.push(...page.items);after=page.next;}while(after);
     return rows;
   }
-  await eventually(async()=> (await pairs()).some(p=>p.observerId===roles.narratorId&&p.conversationId===conversationId),'initial actor auto enrollment',45000);
+  assert.ok(!(await pairs()).some(p=>p.observerId===roles.narratorId));
   assert.ok(!(await pairs()).some(p=>p.observerId===actor||p.observerId===roles.playerId),'standalone and player have no pair');
+  // Author character-owned affect and a memory before it has any conversation.
+  const axes={valence:0,activation:0,dominance:0,stress:0};
+  const settings={batchSize:8,interpretation:'',temperament:'Measured',values:['Loyalty'],traits:['Curious'],reactivityPercent:100,baseline:axes,recoverySeconds:{valence:60,activation:120,dominance:240,stress:300}};
+  async function rejectPsychology(method,args,reason){
+    const op=await mc(method,args);
+    try{const result=await eventually(async()=>{const r=await mc('status',{operation:op.operation});return r.status==='pending'?false:r;},method,30000);
+      assert.notEqual(result.status,'committed');assert.ok(JSON.stringify(result).includes(reason),JSON.stringify(result));
+    }finally{await mc('release',{operation:op.operation});}
+  }
+  for(const characterId of [roles.narratorId,roles.playerId]){
+    assert.equal((await mc('get-affect',{characterId})).state,null);
+    await rejectPsychology('begin-configure-cycles',{characterId,expectedStateRevision:null,enabled:true,settings},'role-excluded');
+  }
+  assert.equal((await mc('get-affect',{characterId:actor})).state,null);
+  await mutate(memory,mp,'begin-configure-cycles',{characterId:actor,expectedStateRevision:null,enabled:true,settings});
+  const recordId=(await mc('allocate',{count:1}))[0];
+  await mutate(memory,mp,'begin-create-authored',{characterId:actor,recordId,body:'I remember the silver ring.'});
+  await mutate(memory,mp,'begin-appraise',{characterId:actor,recordId,expectedStateRevision:'1',expectedRecordRevision:'1',elapsedSeconds:0,deltas:{valence:-20,activation:20,dominance:-20,stress:20}});
+  await mutate(memory,mp,'begin-advance-affect',{characterId:actor,expectedStateRevision:'2',elapsedSeconds:600});
+  const authoredMood=(await mc('get-affect',{characterId:actor})).state;
+  assert.deepEqual([authoredMood.valence,authoredMood.activation,authoredMood.dominance,authoredMood.stress],[-10,15,-18,18]);
+  assert.equal(authoredMood.history.length,2);
+  async function recordRead(method,args){
+    const op=await mc(method,args);try{
+      const outcome=await eventually(async()=>{const result=await mc('status',{operation:op.operation});return result.status==='pending'?false:result;},method,30000);
+      assert.equal(outcome.status,'ready',JSON.stringify(outcome));return outcome.value;
+    }finally{await mc('release',{operation:op.operation});}
+  }
+  assert.equal((await recordRead('get-record',{recordId})).observerId,actor);
+  assert.equal((await recordRead('get-record',{recordId})).subscriptionId,null);
+  assert.ok((await recordRead('list-records',{characterId:actor,view:'active-recollections'})).items.some(item=>item.id===recordId));
+  checks.push('Authored character psychology and memory work before any source subscription; time and appraisals share PAD state');
   const before=await sc('get-scene',{sceneId:conversationId});
   await mutate(scenes,sp,'begin-add-member',{sceneId:conversationId,expectedRevision:before.scene.revision,itemId:actor});
   const pair=await eventually(async()=> (await pairs()).find(p=>p.observerId===actor&&p.conversationId===conversationId),'manual NPC auto enrollment',45000);
+  assert.ok(!(await pairs()).some(p=>p.observerId===roles.narratorId||p.observerId===roles.playerId));
   assert.equal(pair.revision,'1');assert.equal(pair.lastEntryId,null);assert.equal(pair.enabled,true);assert.equal(pair.narrationEnabled,true);assert.equal(pair.automaticEnabled,true);
-  const cognitive=(await mc('get-cognition',{subscriptionId:pair.id})).state;
-  assert.deepEqual(cognitive,{revision:'1',enabled:true,value:{beliefs:[],activeGoal:'',focus:'',tension:'',relationships:[]}});
+  const cognitive=(await mc('get-cognition',{characterId:pair.observerId})).state;
+  assert.deepEqual(cognitive,{revision:'1',enabled:true,value:{beliefs:[],activeGoal:'',goals:[],needs:[],motives:[],focus:'',tension:'',relationships:[]}});
   assert.equal((await mc('automatic-status',{subscriptionId:pair.id})).targetMessages,8);
   assert.equal((await pairs()).filter(p=>p.observerId===actor&&p.conversationId===conversationId).length,1);
   assert.equal((await cdp.panelContexts('.memory')).length,0);
   assert.equal(analysisRequests.length,0,'initialization cannot invoke AI');
   checks.push('Standalone manually created NPC gets exactly one automatic defaults subscription when added to scene without Psychology panel or inference');
+  const relation={targetId:roles.playerId,perception:'Morgan is important',stance:'Cautious affection',unresolvedTension:'',affinity:55,trust:-20,attachment:70,fear:null,significance:80};
+  const placeRelation={...relation,targetId:conversationId,perception:'This place feels familiar',stance:'At home',affinity:70,trust:null,attachment:50,fear:0,significance:60};
+  await mutate(memory,mp,'begin-configure-cognition',{characterId:actor,expectedStateRevision:cognitive.revision,enabled:true,value:{...cognitive.value,relationships:[relation,placeRelation],goals:['Find the ring'],needs:['Security'],motives:['Protect Morgan']}});
+  const authoredCognition=(await mc('get-cognition',{characterId:actor})).state;
+  await rejectPsychology('begin-configure-cognition',{characterId:actor,expectedStateRevision:authoredCognition.revision,enabled:true,value:{...authoredCognition.value,relationships:[{...relation,targetId:roles.narratorId}]}},'invalid-cognition-target');
+  checks.push('Narrator and player cannot own psychology; Narrator cannot be a relationship target');
+  assert.deepEqual(authoredCognition.value.relationships,[relation,placeRelation]);
+  assert.equal((await mc('get-affect',{characterId:actor})).state.revision,authoredMood.revision);
   await mutate(memory,mp,'begin-set-enabled',{subscriptionId:pair.id,expectedRevision:pair.revision,enabled:false});
   const paused=await mc('get-subscription',{subscriptionId:pair.id});
   const leaving=await sc('get-scene',{sceneId:conversationId});
@@ -531,7 +582,90 @@ try{
   assert.notEqual(branch.id,pair.id);assert.equal(branch.enabled,true);assert.equal(branch.lastEntryId,null);
   assert.deepEqual(await mc('get-subscription',{subscriptionId:pair.id}),paused);
   assert.equal(analysisRequests.length,0);
-  checks.push('Rejoin preserves paused settings and new fork has independent defaults without inference');
+  assert.deepEqual((await mc('get-cognition',{characterId:actor})).state,authoredCognition);
+  assert.deepEqual((await mc('get-affect',{characterId:actor})).state,authoredMood);
+  checks.push('Rejoin and new fork preserve one character psyche while maintaining independent source checkpoints');
+  await mutate(memory,mp,'begin-process',{subscriptionId:branch.id,expectedRevision:branch.revision});
+  assert.equal(analysisRequests.length,1,'one combined request for recollection, cognition and affect');
+  const processedMood=(await mc('get-affect',{characterId:actor})).state;
+  assert.equal(processedMood.valence,authoredMood.valence+10);
+  assert.equal(processedMood.dominance,authoredMood.dominance+5);
+  assert.equal((await mc('get-cognition',{characterId:actor})).state.value.focus,'Inspect the ring');
+  assert.deepEqual((await mc('get-cognition',{characterId:actor})).state.value.relationships,[relation,placeRelation]);
+  assert.ok((await recordRead('list-records',{characterId:actor,view:'active-recollections'})).items.some(item=>item.kind==='extracted'));
+  assert.ok((await mc('get-subscription',{subscriptionId:branch.id})).lastEntryId);
+  assert.deepEqual(await mc('get-subscription',{subscriptionId:pair.id}),paused);
+  checks.push('One combined event analysis updates character state and recollection atomically with just its source checkpoint');
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await admin('world-sessions.set-metadata',{worldId:world,title:'Psychology acceptance',description:null,cover:null});
+  await cdp.openWorld('Psychology acceptance');
+  await cdp.openPanel('Characters');
+  const characterFrame=await eventually(async()=>(await cdp.panelContexts('.characters'))[0],'Characters master-detail');
+  await eventually(()=>cdp.evaluate("(()=>{const b=[...document.querySelectorAll('.character-card-toggle')].find(b=>b.querySelector('strong')?.textContent==='Automatic NPC');if(!b)return false;b.click();return true})()",characterFrame),'select Automatic NPC');
+  await cdp.click('Psychology',characterFrame);
+  const psychologyFrame=await eventually(async()=>(await cdp.panelContexts('.psychology-dashboard'))[0],'contributed Psychology frame',30000);
+  await cdp.waitText('Arousal',psychologyFrame);
+  // Roleplay's initial Chat launch can focus another dock after opening Characters.
+  await cdp.openPanel('Characters');
+  await eventually(()=>cdp.evaluate("[...document.querySelectorAll('.psy-navigation button')].some(b=>b.getClientRects().length>0)",psychologyFrame),'visible Psychology tab',30000);
+  await writeFile(join(root,'psychology-before-tabs.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await cdp.click('Memory',psychologyFrame);
+  await cdp.waitText('I remember the silver ring.',psychologyFrame);
+  await cdp.click('Overview',psychologyFrame);
+  await cdp.click('World',psychologyFrame);
+  await eventually(()=>cdp.evaluate(`!!document.querySelector('svg[aria-label="World relationship network"]')`,psychologyFrame),'World graph');
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await pause(300);
+  const shot=await cdp.call('Page.captureScreenshot',{format:'png'});
+  await writeFile(join(root,'psychology.png'),Buffer.from(shot.data,'base64'));
+  checks.push('Characters contributes real Psychology with PAD, shared memories, directional relationship graph and World network');
+  const playerName=(await ac('get',{itemId:roles.playerId})).profile.name;
+  const node=await eventually(()=>cdp.evaluate(`(()=>{const node=[...document.querySelectorAll('.graph-node[role="button"]')].find(n=>n.getAttribute('aria-label')===${JSON.stringify(playerName)});const image=node?.querySelector('img');return !!image&&image.complete&&image.naturalWidth>0})()`,psychologyFrame),'selectable player portrait');
+  assert.ok(node);
+  const graphNodeExpression=`[...document.querySelectorAll('.graph-node[role="button"]')].find(n=>n.getAttribute('aria-label')===${JSON.stringify(playerName)}).querySelector('circle[pointer-events="all"]')`;
+  const nodeBox=async()=>{
+   const remote=await cdp.call('Runtime.evaluate',{expression:graphNodeExpression,contextId:psychologyFrame.id},psychologyFrame.sessionId);
+   const {model}=await cdp.call('DOM.getBoxModel',{objectId:remote.result.objectId},psychologyFrame.sessionId);
+   return {x:(model.content[0]+model.content[4])/2,y:(model.content[1]+model.content[5])/2};
+  };
+  const dragStart=await nodeBox(),dragEnd={x:dragStart.x+40,y:dragStart.y+25};
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...dragStart,button:'left',clickCount:1},psychologyFrame.sessionId);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...dragEnd,button:'left',buttons:1},psychologyFrame.sessionId);
+  await eventually(async()=>{const p=await nodeBox();return Math.hypot(p.x-dragEnd.x,p.y-dragEnd.y)<3;},'dragged node follows pointer');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...dragEnd,button:'left',clickCount:1},psychologyFrame.sessionId);
+  assert.equal(await cdp.evaluate("document.querySelector('.character-card-toggle.selected strong')?.textContent",characterFrame),'Automatic NPC');
+  await pause(3200);
+  const zoomAnchor=await nodeBox();
+  const graphWidth=()=>cdp.evaluate("document.querySelector('.graph-node circle[pointer-events=all]').getBoundingClientRect().width",psychologyFrame);
+  const initialWidth=await graphWidth();
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...zoomAnchor,deltaX:0,deltaY:-120},psychologyFrame.sessionId);
+  await eventually(async()=> (await graphWidth())>initialWidth*1.15,'wheel zoom increases node scale');
+  await pause(450);
+  const afterZoom=await nodeBox();
+  assert.ok(Math.hypot(afterZoom.x-zoomAnchor.x,afterZoom.y-zoomAnchor.y)<3,'zoom stays anchored to cursor');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...zoomAnchor,deltaX:0,deltaY:120},psychologyFrame.sessionId);
+  await pause(450);
+  const marker=await cdp.call('Runtime.evaluate',{expression:"document.querySelector('.relation-symbol')",contextId:psychologyFrame.id},psychologyFrame.sessionId);
+  const markerBox=await cdp.call('DOM.getBoxModel',{objectId:marker.result.objectId},psychologyFrame.sessionId);
+  const quad=markerBox.model.content;
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:(quad[0]+quad[4])/2,y:(quad[1]+quad[5])/2},psychologyFrame.sessionId);
+  await eventually(()=>cdp.evaluate("(()=>{const el=document.querySelector('.relation-mini-card .coordinate-grid');if(!el)return false;const box=el.getBoundingClientRect();return box.width>0&&Math.abs(box.width-box.height)<1})()",psychologyFrame),'square hover coordinate map');
+  const remote=await cdp.call('Runtime.evaluate',{expression:`[...document.querySelectorAll('.graph-node[role="button"]')].find(n=>n.getAttribute('aria-label')===${JSON.stringify(playerName)}).querySelector('circle[pointer-events="all"]')`,contextId:psychologyFrame.id},psychologyFrame.sessionId);
+  const box=await cdp.call('DOM.getBoxModel',{objectId:remote.result.objectId},psychologyFrame.sessionId);
+  const q=box.model.content,point={x:(q[0]+q[4])/2,y:(q[1]+q[5])/2};
+  await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1},psychologyFrame.sessionId);
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1},psychologyFrame.sessionId);
+  await eventually(()=>cdp.evaluate(`document.querySelector('.character-card-toggle.selected strong')?.textContent===${JSON.stringify(playerName)}`,characterFrame),'graph click selects player in character list',15000);
+  const playerPsychology=await eventually(async()=>{
+   for(const frame of await cdp.panelContexts('.player-relationships')){
+    if(await cdp.evaluate("!!document.querySelector('.graph-edge[aria-label=\"Automatic NPC toward Morgan\"]')",frame))return frame;
+   }
+   return false;
+  },'player incoming relationship displayed',30000);
+  assert.equal(await cdp.evaluate("!!document.querySelector('[aria-label=\"New relationship\"]')",playerPsychology),false);
+  checks.push('Graph drag follows pointer, wheel zoom stays anchored; hover map is square, portrait click selects player and displays incoming relationships');
+
+
  }else{
  const ids=await cc('allocate',{count:2});
  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:recent.conversation.revision,expectedLastEntryId:recent.conversation.lastEntryId,text:'Tell me a short story.',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
@@ -789,5 +923,5 @@ try{
  }
  }
  console.log('PASS native roleplay smoke',checks.length,'checks');
-}catch(error){console.error('FAIL native roleplay smoke',error);try{for(const frame of await cdp.panelContexts('.settings-layout'))console.error('SETTINGS_STATE',await cdp.body(frame));}catch{}console.error('HOST',redact(hostLog.slice(-12000)));console.error('CHROME',chromeLog.slice(-4000));process.exitCode=1;}
+}catch(error){console.error('FAIL native roleplay smoke',error);try{for(const frame of await cdp.panelContexts('.memory'))console.error('PSYCHOLOGY_STATE',await cdp.body(frame));for(const frame of await cdp.panelContexts('.settings-layout'))console.error('SETTINGS_STATE',await cdp.body(frame));}catch{}console.error('HOST',redact(hostLog.slice(-12000)));console.error('CHROME',chromeLog.slice(-4000));process.exitCode=1;}
 finally{await writeFile(join(root,'execution.json'),JSON.stringify({checks,requests,analysisRequests,timeline},null,2));await writeFile(join(root,'host.log'),hostLog);cdp?.close?.();chrome?.kill();host?.kill();server.close();}

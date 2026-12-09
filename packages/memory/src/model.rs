@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-pub const SUBSCRIPTION: &str = "rintawa.memory.subscription@2";
-pub const RECORD: &str = "rintawa.memory.record@2";
+pub const SUBSCRIPTION: &str = "rintawa.memory.subscription@3";
+pub const RECORD: &str = "rintawa.memory.record@3";
 pub const NARRATION_COMMAND: &str = "rintawa.memory.narration-author@1";
 pub fn narration_command_schema() -> Value {
     obj(
@@ -24,7 +24,7 @@ pub fn narration_enabled(g: &impl Graph, id: Uuid) -> Result<bool> {
     }
     v["enabled"].as_bool().ok_or("invalid-stored-data")
 }
-pub const COMMAND: &str = "rintawa.memory.author@2";
+pub const COMMAND: &str = "rintawa.memory.author@3";
 pub const FORMAT: &str = "rintawa.chat.source@4";
 pub const MAX_REPLY: usize = 64 * 1024;
 pub const MAX_TRANSACTION: usize = 1024 * 1024;
@@ -111,7 +111,8 @@ impl Evidence {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Record {
     pub revision: String,
-    pub subscription_id: Uuid,
+    pub observer_id: Uuid,
+    pub subscription_id: Option<Uuid>,
     pub kind: Kind,
     pub body: String,
     pub status: Status,
@@ -153,7 +154,8 @@ impl Subscription {
 }
 impl Record {
     pub fn eligible_for_narration(&self, id: Uuid, sub: &Subscription) -> bool {
-        self.subscription_id == id
+        self.observer_id == sub.observer_id
+            && (self.subscription_id.is_none() || self.subscription_id == Some(id))
             && self.status == Status::Active
             && self
                 .evidence
@@ -164,8 +166,10 @@ impl Record {
         revision(&self.revision).is_some()
             && self.body.len() <= 16 * 1024
             && match (&self.kind, &self.evidence) {
-                (Kind::Authored, None) => true,
-                (Kind::TranscriptObservation, Some(e)) => e.valid(),
+                (Kind::Authored, None) => self.subscription_id.is_none(),
+                (Kind::TranscriptObservation, Some(e)) => {
+                    self.subscription_id.is_some() && e.valid()
+                }
                 _ => false,
             }
             && serde_json::to_vec(self).is_ok_and(|b| b.len() <= 60 * 1024)
@@ -312,12 +316,15 @@ pub fn record(g: &impl Graph, id: Uuid) -> Result<Record> {
     if !r.valid() {
         return Err("invalid-stored-data");
     }
-    let sub = subscription(g, r.subscription_id)?;
-    if r.evidence
-        .as_ref()
-        .is_some_and(|e| sub.last_entry_id.is_none_or(|last| e.entry_id > last))
-    {
-        return Err("invalid-stored-data");
+    if let Some(id) = r.subscription_id {
+        let sub = subscription(g, id)?;
+        if sub.observer_id != r.observer_id
+            || r.evidence
+                .as_ref()
+                .is_some_and(|e| sub.last_entry_id.is_none_or(|last| e.entry_id > last))
+        {
+            return Err("invalid-stored-data");
+        }
     }
     Ok(r)
 }
@@ -360,7 +367,7 @@ pub enum Mutation {
         record_ids: Vec<Uuid>,
     },
     CreateAuthored {
-        subscription_id: Uuid,
+        observer_id: Uuid,
         record_id: Uuid,
         body: String,
     },
@@ -405,7 +412,7 @@ pub fn changes(g: &impl Graph, m: Mutation) -> Result<Value> {
     if let Mutation::Process {
         subscription_id, ..
     } = &m
-        && crate::cycles::state(g, *subscription_id)?.is_some_and(|s| s.enabled)
+        && crate::cycles::state(g, *subscription_id)?.is_some_and(|s| s.automatic_enabled)
     {
         return Err("cycle-analysis-required");
     }
@@ -506,7 +513,8 @@ pub(crate) fn process_changes(g: &impl Graph, m: Mutation) -> Result<Value> {
                     id,
                     Record {
                         revision: "1".into(),
-                        subscription_id,
+                        observer_id: s.observer_id,
+                        subscription_id: Some(subscription_id),
                         kind: Kind::TranscriptObservation,
                         body: e.message.text,
                         status: Status::Active,
@@ -523,18 +531,21 @@ pub(crate) fn process_changes(g: &impl Graph, m: Mutation) -> Result<Value> {
             tx.push(set(subscription_id, SUBSCRIPTION, s));
         }
         Mutation::CreateAuthored {
-            subscription_id,
+            observer_id,
             record_id,
             body,
         } => {
-            subscription(g, subscription_id)?;
+            if g.item(observer_id)?.is_none_or(|v| v["kind"] != "object") {
+                return Err("invalid-observer");
+            }
             write_record(
                 &mut tx,
                 g,
                 record_id,
                 Record {
                     revision: "1".into(),
-                    subscription_id,
+                    observer_id,
+                    subscription_id: None,
                     kind: Kind::Authored,
                     body,
                     status: Status::Active,
@@ -600,8 +611,10 @@ pub fn record_schema() -> Value {
         json!({"entryId":id_schema(),"messageId":id_schema(),"messageRevision":source_revision_schema(),"role":role_schema(),"attribution":attribution_schema()}),
     );
     let make = |kind: &str, ev: Value| {
-        obj(json!({"revision":rev_schema(),"subscriptionId":id_schema(),
-        "kind":{"const":kind},"body":body_schema(),"status":status_schema(),"evidence":ev}))
+        obj(
+            json!({"revision":rev_schema(),"observerId":id_schema(),"subscriptionId":if kind=="authored"{json!({"type":"null"})}else{id_schema()},
+        "kind":{"const":kind},"body":body_schema(),"status":status_schema(),"evidence":ev}),
+        )
     };
     json!({"oneOf":[make("authored",json!({"type":"null"})),make("transcript-observation",evidence)]})
 }
@@ -624,7 +637,7 @@ pub fn command_schema() -> Value {
         obj(json!({"method":{"const":"create-subscription"},"subscriptionId":id_schema(),"observerId":id_schema(),"conversationId":id_schema()})),
         obj(json!({"method":{"const":"set-enabled"},"subscriptionId":id_schema(),"expectedRevision":rev_schema(),"enabled":{"type":"boolean"}})),
         process_schema(),
-        obj(json!({"method":{"const":"create-authored"},"subscriptionId":id_schema(),"recordId":id_schema(),"body":body_schema()})),
+        obj(json!({"method":{"const":"create-authored"},"observerId":id_schema(),"recordId":id_schema(),"body":body_schema()})),
         obj(json!({"method":{"const":"update-record"},"recordId":id_schema(),"expectedRevision":rev_schema(),"body":body_schema(),"status":status_schema()}))
     ]})
 }
@@ -720,8 +733,8 @@ mod tests {
             rows[1]["data"]["evidence"]["attribution"],
             json!({"subject":id(40),"label":"Player Snapshot","kind":"player"})
         );
-        assert_eq!(rows[1]["key"]["version"], 2);
-        assert_eq!(rows[2]["key"]["version"], 2);
+        assert_eq!(rows[1]["key"]["version"], 3);
+        assert_eq!(rows[2]["key"]["version"], 3);
         assert_eq!(rows[2]["data"]["lastEntryId"], json!(id(10)));
         assert_eq!(rows[2]["data"]["revision"], "2");
     }
@@ -859,7 +872,8 @@ mod tests {
         };
         let r = Record {
             revision: "1".into(),
-            subscription_id: id(1),
+            observer_id: id(2),
+            subscription_id: Some(id(1)),
             kind: Kind::TranscriptObservation,
             body: "hello".into(),
             status: Status::Active,
@@ -883,7 +897,8 @@ mod tests {
     fn utf8_and_strict_dto_limits() {
         let r = Record {
             revision: "1".into(),
-            subscription_id: id(1),
+            observer_id: id(2),
+            subscription_id: None,
             kind: Kind::Authored,
             body: "я".repeat(8193),
             status: Status::Active,
@@ -926,7 +941,8 @@ mod tests {
         let mut s = sub();
         let mut r = Record {
             revision: "1".into(),
-            subscription_id: id(1),
+            observer_id: id(2),
+            subscription_id: Some(id(1)),
             kind: Kind::TranscriptObservation,
             body: "hello".into(),
             status: Status::Active,

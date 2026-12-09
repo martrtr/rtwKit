@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {discover,search,labels} from '../src/catalogs.ts';
+import {discover,search,labels} from '@rintawa/ui/catalogs';
 const p={instanceId:'third.party',componentId:'custom-catalog',activation:'7'};
 const other={...p,activation:'8'};
 const id='00000000-0000-4000-8000-000000000001';

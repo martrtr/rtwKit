@@ -7,6 +7,55 @@ fn main() {
         ("RECORD", rintawa_memory::extraction::record_schema()),
         ("COMMAND", rintawa_memory::extraction::command_schema()),
         ("PROCESS", rintawa_memory::extraction::process_schema()),
+        (
+            "ENROLLMENT_POLICY",
+            rintawa_memory::enrollment::policy_schema(),
+        ),
+        (
+            "ENROLLMENT_CONFIGURE",
+            rintawa_memory::enrollment::configure_schema(),
+        ),
+        (
+            "ENROLLMENT_ENROLL",
+            rintawa_memory::enrollment::enroll_schema(),
+        ),
+        ("COGNITION_STATE", rintawa_memory::cognition::state_schema()),
+        (
+            "COGNITION_COMMAND",
+            rintawa_memory::cognition::command_schema(),
+        ),
+        (
+            "AUTOMATIC_POLICY",
+            rintawa_memory::automatic::policy_schema(),
+        ),
+        (
+            "AUTOMATIC_POLICY_COMMAND",
+            rintawa_memory::automatic::policy_command_schema(),
+        ),
+        ("AUTOMATIC_STATE", rintawa_memory::automatic::schema()),
+        (
+            "AUTOMATIC_COMMAND",
+            rintawa_memory::automatic::command_schema(),
+        ),
+        ("CYCLES_COMMAND", rintawa_memory::cycles::configure_schema()),
+        ("CYCLES_PROCESS", rintawa_memory::cycles::process_schema()),
+        ("AFFECT_STATE", rintawa_memory::affect::state_schema()),
+        (
+            "AFFECT_APPRAISAL",
+            rintawa_memory::affect::appraisal_schema(),
+        ),
+        ("AFFECT_COMMAND", rintawa_memory::affect::command_schema()),
+        (
+            "MODEL_NARRATION_COMMAND",
+            rintawa_memory::model::narration_command_schema(),
+        ),
+        ("MODEL_NARRATION", rintawa_memory::model::narration_schema()),
+        (
+            "MODEL_SUBSCRIPTION",
+            rintawa_memory::model::subscription_schema(),
+        ),
+        ("MODEL_RECORD", rintawa_memory::model::record_schema()),
+        ("MODEL_COMMAND", rintawa_memory::model::command_schema()),
     ] {
         println!("pub const {name}: &str = {:?};", schema.to_string());
     }

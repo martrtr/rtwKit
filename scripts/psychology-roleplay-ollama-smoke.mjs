@@ -1,12 +1,14 @@
 // Real-provider acceptance: attributed group dialogue and private cognition.
 // Read transcript.txt and cognition.json to assess narrative behavior;
 // successful transport and two actor IDs alone do not prove narrative quality.
+// Set RTWKIT_PSYCHOLOGY_COST_ONLY=1 for a single combined analysis of the opening exchange.
+// RTWKIT_SMOKE_UPSTREAM can point to a trusted local OpenAI-compatible test proxy.
 // RINTAWA_BINARY=/path/to/rintawa RTWKIT_SMOKE_ARTIFACTS=target/local-kit \
 // RTWKIT_EVIDENCE_ROOT=/absolute/evidence/dir node scripts/psychology-roleplay-ollama-smoke.mjs
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {appendFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -22,11 +24,14 @@ let host,chrome,cdp,rpc,admin,world,hostLog='',chromeLog='';
 const server=createServer((request,response)=>{let bytes='';request.on('data',b=>bytes+=b);request.on('end',async()=>{
  try{
  const body=JSON.parse(bytes),system=body.messages[0].content,directing=system.startsWith('Choose the next public response');
- const kind=directing?'direction':body.response_format?.type==='json_schema'?'psychology':'output';
+ const fields=body.response_format?.json_schema?.schema?.properties;
+ const kind=directing?'direction':fields?.cognition?'psychology':fields?.entities?'world-atlas':body.response_format?'other-structured':'output';
+ const requestIndex=requests.length;
  requests.push({directing,kind,body});console.log('AI_REQUEST',kind);
   const start=Date.now();body.model=process.env.RTWKIT_OLLAMA_MODEL??'qwen3.5:4b-q4_K_M';
-  const controller=new AbortController();response.on('close',()=>controller.abort());const upstream=await fetch('http://127.0.0.1:11434/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(305000)])});
-  assert.equal(upstream.status,200,'real Ollama HTTP status');response.writeHead(200,{'content-type':'text/event-stream'});
+  assert.equal(body.stream_options?.include_usage,true,"provider adapter requests actual token usage");
+  const controller=new AbortController();response.on('close',()=>controller.abort());const upstream=await fetch(process.env.RTWKIT_SMOKE_UPSTREAM??'http://127.0.0.1:11434/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(305000)])});
+  assert.equal(upstream.status,200,'real provider HTTP status');response.writeHead(200,{'content-type':'text/event-stream'});
   let first=null,firstContent=null,responseBytes=0,pending='',usage=null;
   const decoder=new TextDecoder(),chunks=[];
   const observeLine=line=>{
@@ -44,9 +49,9 @@ const server=createServer((request,response)=>{let bytes='';request.on('data',b=
   pending+=decoder.decode();for(const line of pending.split('\n'))observeLine(line);
   response.end();console.log('REAL_CONTENT',JSON.stringify({directing,kind,text:chunks.map(c=>c.delta?.content??'').join(''),finish:chunks.map(c=>c.finish_reason).filter(Boolean)}));
   // Proxy latency to the first nonempty content delta, not browser paint latency.
-  const stream={directing,kind,firstChunkMillis:first,firstContentDeltaMillis:firstContent,totalMillis:Date.now()-start,bytes:responseBytes,usage,finishReasons:chunks.map(c=>c.finish_reason).filter(Boolean)};
+  const stream={requestIndex,directing,kind,firstChunkMillis:first,firstContentDeltaMillis:firstContent,totalMillis:Date.now()-start,bytes:responseBytes,usage,finishReasons:chunks.map(c=>c.finish_reason).filter(Boolean)};
   streams.push(stream);console.log('REAL_STREAM',JSON.stringify(stream));return;
- }catch(error){response.end();requests.push({error:String(error)});}
+ }catch(error){console.error('PROXY_ERROR',String(error));response.end();requests.push({error:String(error)});}
  });});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin=`http://127.0.0.1:${server.address().port}`;
@@ -94,9 +99,10 @@ async function freshWorld(){
  const digest=/^digest = (sha256:[0-9a-f]+)$/m.exec(cli('package-install',templateFile))[1];
  return /^world = (.+)$/m.exec(cli('world-create','--template',digest,'--approve-runtime-permissions'))[1];
 }
-try{
- install('web-runtime',{runtime:['background-task','loopback-listen']});
- install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
+async function runSmoke(){
+ const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
+ await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
+ install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  world=await freshWorld();
@@ -169,9 +175,9 @@ try{
  }
  async function snapshotPsychology(pair,round){
   const sub=await call(memory,mp,'get-subscription',{subscriptionId:pair.subscriptionId});
-  const state=await call(memory,mp,'get-cognition',{subscriptionId:pair.subscriptionId});
+  const state=await call(memory,mp,'get-cognition',{characterId:pair.observerId});
   assert.equal(sub.id,pair.subscriptionId);assert.equal(sub.observerId,pair.observerId);
-  assert.equal(sub.conversationId,conversationId);assert.equal(state.subscriptionId,pair.subscriptionId);
+  assert.equal(sub.conversationId,conversationId);assert.equal(state.characterId,pair.observerId);
   assert.equal(sub.enabled,true);assert.equal(sub.narrationEnabled,true);assert.equal(state.state?.enabled,true);
   cognitionSnapshots.push({...pair,round,afterRequestCount:requests.length,subscriptionRevision:sub.revision,checkpoint:sub.lastEntryId,state});
  }
@@ -179,7 +185,7 @@ try{
   const subscriptionId=(await call(memory,mp,'allocate',{count:1}))[0];
   await mutate(memory,mp,'begin-create-subscription',{subscriptionId,observerId,conversationId});
   let sub=await call(memory,mp,'get-subscription',{subscriptionId});
-  await mutate(memory,mp,'begin-configure-cognition',{subscriptionId,expectedSubscriptionRevision:sub.revision,expectedStateRevision:null,enabled:true});
+  await mutate(memory,mp,'begin-configure-cognition',{characterId:observerId,expectedStateRevision:null,enabled:true,value:null});
   sub=await call(memory,mp,'get-subscription',{subscriptionId});
   await mutate(memory,mp,'begin-set-narration',{subscriptionId,expectedRevision:sub.revision,enabled:true});
   const pair={subscriptionId,observerId};subscriptions.push(pair);
@@ -206,6 +212,51 @@ try{
  assert.equal(groupResult.status,'completed',JSON.stringify(groupResult));
  const groupMessages=(await cc('recent',{conversationId})).items.slice(beforeGroup.items.length+1);
  assertPublicReplies(groupMessages,groupResult);
+ if(process.env.RTWKIT_PSYCHOLOGY_COST_ONLY==='1'){
+  assert.ok(groupMessages.length,'opening exchange must publish a reply');
+  const pair=subscriptions[0],{subscriptionId,observerId}=pair;
+  const {state}=await call(memory,mp,'get-extraction',{subscriptionId});
+  const sub=await call(memory,mp,'get-subscription',{subscriptionId});
+  await mutate(memory,mp,'begin-configure-extraction',{subscriptionId,expectedRevision:sub.revision,settings:{...state.settings,enabled:true}});
+  await mutate(memory,mp,'begin-configure-cycles',{characterId:observerId,expectedStateRevision:null,enabled:true,settings:{batchSize:8,interpretation:'',temperament:'',values:[],traits:[],reactivityPercent:100,baseline:{valence:0,activation:0,dominance:0,stress:0},recoverySeconds:{valence:60,activation:120,dominance:240,stress:300}}});
+  const configured=await call(memory,mp,'get-subscription',{subscriptionId});
+  const before=requests.length;
+  await mutate(memory,mp,'begin-process',{subscriptionId,expectedRevision:configured.revision});
+  await snapshotPsychology(pair,1);
+  assert.ok(cognitionSnapshots.at(-1).checkpoint);
+  assert.equal(streams.filter(s=>s.requestIndex>=before&&s.kind==='psychology').length,1);
+  // Capture a normal reply after the update, for same-turn prompt A/B replay.
+  const basis=await cc('recent',{conversationId}),ids=await cc('allocate',{count:2});
+  await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId:ids[0],entryId:ids[1],expectedConversationRevision:basis.conversation.revision,expectedLastEntryId:basis.conversation.lastEntryId,text:'Кая, чего ты сейчас боишься?',attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Март',generatedBy:null}});
+  const replyStart=requests.length;
+  const op=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:{...configuration.config,maxOutputs:1},request:{conversationId,trigger:{kind:'message',messageId:ids[0]}}}});
+  try{
+   let receipt,after=null;
+   await eventually(async()=>{
+    receipt=await call(chat,ep,'status',{operation:op.operation,after});
+    if(receipt.progress?.length){after=receipt.next;return false;}
+    return receipt.status!=='pending';
+   },'Reply after psychology update',360000);
+   assert.equal(receipt.status,'completed',JSON.stringify(receipt));
+  }finally{await call(chat,ep,'release',{operation:op.operation}).catch(()=>{});}
+  const reply=requests.slice(replyStart).find(r=>r.kind==='output');
+  assert.ok(reply?.body.messages.some(m=>m.content.includes("Selected observer's subjective memory and psychology")));
+  for(const {usage} of streams){
+   assert.ok(Number.isInteger(usage?.prompt_tokens)&&usage.prompt_tokens>0);
+   assert.ok(Number.isInteger(usage.completion_tokens)&&usage.completion_tokens>0);
+   assert.equal(usage.total_tokens,usage.prompt_tokens+usage.completion_tokens);
+  }
+  await writeFile(join(root,'token-usage.json'),JSON.stringify({
+   model:requests.find(r=>r.body)?.body.model,
+   observerCount:1,
+   analyzedSourceEntries:basis.items.length,
+   calls:streams.map(({kind,usage,totalMillis})=>({kind,usage,totalMillis})),
+   totalPromptTokens:streams.reduce((n,s)=>n+s.usage.prompt_tokens,0),
+   totalCompletionTokens:streams.reduce((n,s)=>n+s.usage.completion_tokens,0)
+  },null,2));
+  checks.push('One combined inference commits an observer checkpoint and provider reports prompt and completion tokens for every call');
+  return;
+ }
  assert.ok(groupMessages.length>=2,'actual conversation needs reciprocal replies');
  assert.ok(groupMessages.some(row=>row.attribution.actorId===actorId)&&groupMessages.some(row=>row.attribution.actorId===secondActorId),'addressed NPCs have distinct replies');
  console.log('REAL_MESSAGES',JSON.stringify(groupMessages.map(row=>({name:row.attribution.name,text:row.message.text}))));
@@ -241,7 +292,7 @@ try{
   for(const request of requests.filter(r=>r.body)){
    const selection=request.body.messages.findLast(m=>m.role==='user'&&m.content.includes('"currentResponse"'));
    const serialized=JSON.stringify(request.body);
-   if(selection && JSON.parse(selection.content).currentResponse.subject===actorId){
+   if(selection && JSON.parse(selection.content).currentResponse.name==='Кая'){
     assert.ok(serialized.includes('PRIVATE_ACTOR_STATE_SENTINEL')&&serialized.includes('Fictional stress score 5/10.'));
     hits++;
    }else if(request.directing||selection){assert.ok(!serialized.includes('PRIVATE_ACTOR_STATE_SENTINEL'),'private addon state does not leak to routing or another actor');}
@@ -252,7 +303,7 @@ try{
  // Examine actual model-visible context, not mere field names or private
  // validation metadata. Reconcile each request with the most recent captured
  // owner state before it; later batches may legitimately modify that state.
- const memoryPrefix="Selected observer's subjective memory and psychology. This is neither shared knowledge nor objective truth:\n";
+ const memoryPrefix="Selected observer's subjective memory and psychology (not shared knowledge or objective truth):\n";
  function memoryFacts(context){
   return (context??[]).filter(row=>row.schema==='rintawa.context.facts@1'&&row.value?.text?.startsWith(memoryPrefix))
    .map(row=>({payload:JSON.parse(row.value.text.slice(memoryPrefix.length)),sourceRefs:row.value.sourceRefs}));
@@ -273,23 +324,26 @@ try{
   const facts=memoryFacts(JSON.parse(data.content.slice('Narrative data: '.length)).context);
   assert.ok(facts.length<=1,'one output cannot receive another observer\'s Memory contribution');
   for(const {payload,sourceRefs} of facts){
-   assert.equal(payload.observerId,selection.subject,'Memory is projected only for the selected observer');
-   assert.equal(payload.conversationId,conversationId);assert.equal(sourceRefs,undefined,'transport source refs are not model-visible');
-   const pair=subscriptions.find(p=>p.observerId===selection.subject);
-   if(!pair){
-    assert.equal(payload.subscriptionId,null);assert.ok(payload.cognition==null);
-    assert.deepEqual(payload.records,[]);continue;
-   }
-   const captured=cognitionSnapshots.findLast(s=>s.observerId===selection.subject&&s.afterRequestCount<=requestIndex);
+   assert.equal(sourceRefs,undefined,'transport source refs are not model-visible');
+   for(const key of ['observerId','subscriptionId','subscriptionRevision','checkpoint','conversationId'])
+    assert.equal(Object.hasOwn(payload,key),false,'private storage field: '+key);
+   const observer=new Map([['Кая',actorId],['Кор',secondActorId],['Лея',thirdActorId]]).get(selection.name);
+   assert.ok(observer,'only a configured observer can disclose private state');
+   const captured=cognitionSnapshots.findLast(s=>s.observerId===observer&&s.afterRequestCount<=requestIndex);
    assert.ok(captured,'observer state was captured before this output');
-   assert.equal(payload.subscriptionId,captured.subscriptionId);
-   assert.equal(payload.subscriptionRevision,captured.subscriptionRevision);
-   assert.equal(payload.checkpoint,captured.checkpoint);
-   assert.deepEqual(payload.cognition,captured.state.state,'selected prompt receives the exact committed observer cognition');
-   observedActors.add(selection.subject);
-   const value=payload.cognition.value;
-   if(BigInt(payload.cognition.revision)>1n&&
-      (value.beliefs.length||value.activeGoal.trim()||value.focus.trim()||value.tension.trim()||value.relationships.length)){
+   const {relationships,...expected}=captured.state.state.value;
+   const {relationships:projected=[],...visible}=payload.cognition??{};
+   assert.deepEqual(visible,Object.fromEntries(Object.entries(expected).filter(([,v])=>v!==''&&(!Array.isArray(v)||v.length))),'prompt uses the selected observer’s committed cognition');
+   assert.ok(projected.length<=4);
+   for(const {targetId,perception,stance,unresolvedTension,...fields} of projected){
+    const original=relationships.find(r=>r.targetId===targetId);
+    assert.ok(original);
+    assert.deepEqual([perception??'',stance??'',unresolvedTension??''],[original.perception,original.stance,original.unresolvedTension]);
+    assert.ok(Object.keys(fields).every(key=>key==='attitude'));
+   }
+   observedActors.add(observer);
+   if(BigInt(captured.state.state.revision)>1n&&
+      (visible.beliefs?.length||visible.activeGoal?.trim()||visible.focus?.trim()||visible.tension?.trim()||projected.length)){
     committedProjectionHits++;
    }
   }
@@ -300,10 +354,11 @@ try{
   JSON.stringify(b.state.state.value)!==JSON.stringify(a.state.state.value))),'two observers form different interpretations at the same source checkpoint');
  assert.ok(committedProjectionHits>0,'a nonempty committed cognition update reaches its selected observer\'s later prompt');
  assert.ok(observedActors.size>=2,'multiple actor outputs exercise selected-observer projection');
- checks.push('Manual Memory owner API processing yields distinct subjective cognition; exact committed state reaches selected actor only, never public direction');
+ checks.push('Manual Memory owner API processing yields distinct subjective cognition; projected cognition reaches selected actor only, never public direction');
  checks.push('Three NPCs speak, first Continue publishes, two direct addresses route to their recipients, explicit player pause publishes nothing');
  // Automatic after-reply processing and the scene-setup button are separate
  // acceptance paths; this harness deliberately uses manual owner API processing.
 
-}catch(error){console.error('FAIL real provider full-stack exchange',error);console.error('HOST',redact(hostLog.slice(-4000)));process.exitCode=1;}
+}
+try{await runSmoke();}catch(error){console.error('FAIL real provider full-stack exchange',error);console.error('HOST',redact(hostLog.slice(-4000)));process.exitCode=1;}
 finally{await writeFile(join(root,'execution.json'),JSON.stringify({checks,requests,timeline,streams},null,2));await writeFile(join(root,'host.log'),hostLog);cdp?.close?.();chrome?.kill();host?.kill();server.close();}

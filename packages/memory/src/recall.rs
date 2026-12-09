@@ -119,7 +119,28 @@ impl RecallQuery {
         })
     }
 
-    fn score(&self, body: &str) -> usize {
+    // Extraction appends exact source quotations to durable records. A quote
+    // already in the public prompt can be omitted from the transient recall.
+    fn without_visible_quotes(&self, body: &str) -> String {
+        let mut result = body.to_owned();
+        for text in &self.visible {
+            if text.len() > result.len() {
+                continue;
+            }
+            for prefix in ["\nQuoted player message: ", "\nQuoted actor message: "] {
+                let quote = format!("{prefix}{text}");
+                if let Some(start) = result.find(&quote) {
+                    let end = start + quote.len();
+                    if end == result.len() || result[end..].starts_with("\nQuoted ") {
+                        result.replace_range(start..end, "");
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    pub(crate) fn score(&self, body: &str) -> usize {
         if self.terms.is_empty() {
             return 0;
         }
@@ -154,7 +175,9 @@ struct Candidate {
 impl Candidate {
     fn new(id: Uuid, kind: Kind, body: String, query: &RecallQuery) -> Option<Self> {
         let score = query.score(&body);
-        if kind == Kind::Literal && query.projected && (score == 0 || query.visible.contains(&body))
+        if query.projected
+            && ((kind == Kind::Literal && score == 0)
+                || (kind != Kind::Authored && query.visible.contains(&body)))
         {
             return None;
         }
@@ -172,6 +195,7 @@ impl Candidate {
 
 fn eligible_recollection(r: &extraction::Recollection, id: Uuid, sub: &Subscription) -> bool {
     r.subscription_id == id
+        && r.observer_id == sub.observer_id
         && r.status == model::Status::Active
         && sub
             .last_entry_id
@@ -199,6 +223,18 @@ pub(crate) fn select(
     query: &RecallQuery,
     fits: impl Fn(&[Value], bool, usize) -> Result<bool>,
 ) -> Result<(Vec<Value>, bool, usize)> {
+    let mut sources = BTreeMap::from([(id, Some(sub.clone()))]);
+    let mut source = |sid: Uuid| -> Result<Option<Subscription>> {
+        if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(sid) {
+            let value = match model::subscription(g, sid) {
+                Ok(s) if s.observer_id == sub.observer_id => Some(s),
+                Ok(_) | Err("not-found") => None,
+                Err(e) => return Err(e),
+            };
+            entry.insert(value);
+        }
+        Ok(sources[&sid].clone())
+    };
     let mut candidates = BTreeMap::new();
     let mut bytes = 0usize;
     let mut total = 0usize;
@@ -249,7 +285,12 @@ pub(crate) fn select(
                 let candidate = if key == extraction::RECORD {
                     let r: extraction::Recollection =
                         serde_json::from_value(value).map_err(|_| "invalid-stored-data")?;
-                    if !eligible_recollection(&r, id, sub) {
+                    if r.observer_id != sub.observer_id {
+                        continue;
+                    }
+                    if !source(r.subscription_id)?
+                        .is_some_and(|s| eligible_recollection(&r, r.subscription_id, &s))
+                    {
                         continue;
                     }
                     if !extraction::record_valid(&r) {
@@ -259,7 +300,15 @@ pub(crate) fn select(
                 } else {
                     let r: model::Record =
                         serde_json::from_value(value).map_err(|_| "invalid-stored-data")?;
-                    if !r.eligible_for_narration(id, sub) {
+                    if r.observer_id != sub.observer_id {
+                        continue;
+                    }
+                    if !match r.subscription_id {
+                        None => r.eligible_for_narration(id, sub),
+                        Some(sid) => {
+                            source(sid)?.is_some_and(|s| r.eligible_for_narration(sid, &s))
+                        }
+                    } {
                         continue;
                     }
                     if !r.valid() {
@@ -330,9 +379,12 @@ pub(crate) fn select(
             break;
         }
         validated += 1;
-        let row = if c.kind == Kind::Extracted {
+        let mut row = if c.kind == Kind::Extracted {
             let r = extraction::record(g, c.id)?;
-            if !eligible_recollection(&r, id, sub) || r.body != c.body {
+            if !source(r.subscription_id)?
+                .is_some_and(|s| eligible_recollection(&r, r.subscription_id, &s))
+                || r.body != c.body
+            {
                 truncated = true;
                 omitted += 1;
                 continue;
@@ -340,8 +392,10 @@ pub(crate) fn select(
             extraction::dto(c.id, r, false)
         } else {
             let r = model::record(g, c.id)?;
-            if !r.eligible_for_narration(id, sub)
-                || r.body != c.body
+            if !match r.subscription_id {
+                None => r.eligible_for_narration(id, sub),
+                Some(sid) => source(sid)?.is_some_and(|s| r.eligible_for_narration(sid, &s)),
+            } || r.body != c.body
                 || (r.kind == model::Kind::Authored) != (c.kind == Kind::Authored)
             {
                 truncated = true;
@@ -350,6 +404,10 @@ pub(crate) fn select(
             }
             model::dto(c.id, r, false)
         };
+        if c.kind == Kind::Extracted && row["authorEdited"] != true {
+            let body = row["body"].as_str().ok_or("invalid-stored-data")?;
+            row["body"] = Value::String(query.without_visible_quotes(body));
+        }
         if records.iter().any(|r| r["body"] == row["body"]) {
             continue;
         }
@@ -379,4 +437,27 @@ pub(crate) fn select(
         }
     }
     Ok((records, truncated, omitted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recall_omits_only_complete_quoted_messages_already_in_prompt() {
+        let query = RecallQuery::from_projection(&json!([
+            {"role":"user","text":"The key is here."},
+            {"role":"assistant","text":"I heard you."}
+        ]))
+        .unwrap();
+        let body = "I remember the key.\nQuoted player message: The key is here.\nQuoted actor message: I heard you.\nQuoted actor message: Older fact.";
+        assert_eq!(
+            query.without_visible_quotes(body),
+            "I remember the key.\nQuoted actor message: Older fact."
+        );
+        let partial = "I remember.\nQuoted player message: The key is here. But not now.";
+        assert_eq!(query.without_visible_quotes(partial), partial);
+        assert_eq!(RecallQuery::default().without_visible_quotes(body), body);
+    }
 }

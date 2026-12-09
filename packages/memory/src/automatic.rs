@@ -61,7 +61,7 @@ pub fn configure(g: &impl Graph, c: Configure) -> Result<Value> {
     let mut sub = model::subscription(g, c.subscription_id)?;
     sub.revision = model::next(&sub.revision, &c.expected_revision)?;
     Ok(
-        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":2},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic","version":1},"data":{"enabled":c.enabled,"afterEntryId":c.after_entry_id}}]}),
+        json!({"changes":[model::set(c.subscription_id,model::SUBSCRIPTION,sub),model::set(c.subscription_id,STATE,json!({"enabled":c.enabled,"afterEntryId":c.after_entry_id}))]}),
     )
 }
 
@@ -113,7 +113,7 @@ pub fn configure_policy(g: &impl Graph, c: ConfigurePolicy) -> Result<Value> {
     let mut sub = model::subscription(g, c.subscription_id)?;
     sub.revision = model::next(&sub.revision, &c.expected_revision)?;
     Ok(
-        json!({"changes":[{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.subscription","version":2},"data":sub},{"operation":"set-property","item":c.subscription_id,"key":{"id":"rintawa.memory.automatic-policy","version":1},"data":{"targetMessages":c.target_messages}}]}),
+        json!({"changes":[model::set(c.subscription_id,model::SUBSCRIPTION,sub),model::set(c.subscription_id,POLICY,json!({"targetMessages":c.target_messages}))]}),
     )
 }
 /// A capacity-bounded window is allowed through to avoid starving large messages.

@@ -8,6 +8,7 @@
     "./packages": "./src/packages.ts",
     "./actions": "./src/actions.ts",
     "./contributions": "./src/contributions.ts",
+    "./catalogs": "./src/catalogs.ts",
     "./drafts": "./src/drafts.ts",
     "./markdown": "./src/Markdown.tsx",
     "./brand-logo.png": "./src/brand-logo.png",

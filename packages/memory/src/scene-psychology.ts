@@ -3,13 +3,13 @@
 type Owner = 'scenes' | 'roleplay' | 'characters' | 'memory';
 type Page<T> = { items: T[]; next: string | null };
 type Scene = { id: string; scene: { revision: string } };
-type Roles = { playerId: string; revision: string };
+type Roles = { playerId: string; narratorId: string; revision: string };
 type Character = { id: string; profile: { name: string } };
 type Subscription = {
   id: string; revision: string; observerId: string; conversationId: string;
   lastEntryId: string | null; enabled: boolean; narrationEnabled?: boolean; automaticEnabled?: boolean;
 };
-type Capture = { id: string; kind: 'subscription'; expectedRevision?: string; checkpoint?: string | null };
+type Capture = { id: string; kind: 'subscription' | 'character'; expectedRevision?: string; checkpoint?: string | null };
 type Cognition = { state: null | { revision: string; enabled: boolean } };
 type Actor = { id: string; label: string; status: string };
 export type ScenePsychologyProgress = { phase: string; actors: Actor[] };
@@ -33,7 +33,7 @@ export async function enableScenePsychology(conversationId: string, deps: Depend
     const scene = await read<Scene>('scenes', 'get-scene', { sceneId: conversationId });
     if (scene.id !== conversationId) throw new Error('Scene identity mismatch.');
     const roles = await read<Roles>('roleplay', 'get-roles');
-    if (!roles.playerId) throw new Error('Player role unavailable.');
+    if (!roles.playerId || !roles.narratorId) throw new Error('Player role unavailable.');
     const members = new Set<string>();
     let after: string | null = null;
     do {
@@ -45,7 +45,7 @@ export async function enableScenePsychology(conversationId: string, deps: Depend
       after = page.next;
     } while (after);
     for (const id of members) {
-      if (id === roles.playerId) continue;
+      if (id === roles.playerId || id === roles.narratorId) continue;
       let character: Character;
       try { character = await read('characters', 'get', { itemId: id }); }
       catch (error) { if (isNotFound(error)) continue; throw error; }
@@ -71,7 +71,7 @@ export async function enableScenePsychology(conversationId: string, deps: Depend
     const subscriptions = await readSubscriptions();
     const latest = await read<Scene>('scenes', 'get-scene', { sceneId: conversationId });
     const currentRoles = await read<Roles>('roleplay', 'get-roles');
-    if (latest.id !== scene.id || latest.scene.revision !== scene.scene.revision || currentRoles.playerId !== roles.playerId || currentRoles.revision !== roles.revision) throw new Error('Scene or player role changed; try again.');
+    if (latest.id !== scene.id || latest.scene.revision !== scene.scene.revision || currentRoles.playerId !== roles.playerId || currentRoles.narratorId !== roles.narratorId || currentRoles.revision !== roles.revision) throw new Error('Scene or player role changed; try again.');
 
     for (const actor of actors) {
       current = actor;
@@ -101,9 +101,9 @@ export async function enableScenePsychology(conversationId: string, deps: Depend
       sub = await refresh();
       const change = async (method: string, extra: Record<string, unknown>, cognition = false) => {
         const expected = sub!;
-        const revision = cognition ? { expectedSubscriptionRevision: expected.revision } : { expectedRevision: expected.revision };
-        if (!await mutate(method, { subscriptionId: id, ...revision, ...extra }, {
-          id, kind: 'subscription', expectedRevision: expected.revision, checkpoint: expected.lastEntryId,
+        const revision = cognition ? { characterId: actor.id } : { subscriptionId: id, expectedRevision: expected.revision };
+        if (!await mutate(method, { ...revision, ...extra }, {
+          id: cognition ? actor.id : id, kind: cognition ? 'character' : 'subscription', expectedRevision: expected.revision, checkpoint: expected.lastEntryId,
         })) {
           actor.status = 'Unconfirmed; check saved state.';
           publish('Stopped before further changes.');
@@ -116,8 +116,8 @@ export async function enableScenePsychology(conversationId: string, deps: Depend
       // cadence or extraction/affect settings on a pre-existing subscription.
       if (created && !await change('begin-set-automatic-policy', { targetMessages: 8 })) return null;
       if (created && !await change('begin-configure-extraction', { settings: { enabled:true, batchSize:8, maxRecords:3, maxBodyBytes:1024, instructions:'' } })) return null;
-      const { state } = await read<Cognition>('memory', 'get-cognition', { subscriptionId: id });
-      if (!state?.enabled && !await change('begin-configure-cognition', { expectedStateRevision: state?.revision ?? null, enabled: true }, true)) return null;
+      const { state } = await read<Cognition>('memory', 'get-cognition', { characterId: actor.id });
+      if (!state?.enabled && !await change('begin-configure-cognition', { expectedStateRevision: state?.revision ?? null, enabled: true, value:null }, true)) return null;
       if (!sub.narrationEnabled && !await change('begin-set-narration', { enabled: true })) return null;
       if (!sub.enabled && !await change('begin-set-enabled', { enabled: true })) return null;
       if (!sub.automaticEnabled && !await change('begin-set-automatic', { enabled: true })) return null;

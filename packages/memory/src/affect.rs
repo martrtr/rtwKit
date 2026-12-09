@@ -3,18 +3,58 @@ use crate::model::{self, Graph, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
-pub const STATE: &str = "rintawa.memory.affect@1";
-pub const APPRAISAL: &str = "rintawa.memory.appraisal@1";
-pub const COMMAND: &str = "rintawa.memory.affect-author@1";
-pub const MODEL: &str = "affect-v1";
+pub const STATE: &str = "rintawa.memory.affect@4";
+pub const APPRAISAL: &str = "rintawa.memory.appraisal@2";
+pub const COMMAND: &str = "rintawa.memory.affect-author@2";
+pub const MODEL: &str = "affect-pad-v1";
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Axes {
+    pub valence: i32,
+    pub activation: i32,
+    pub dominance: i32,
+    pub stress: i32,
+}
+impl Axes {
+    pub fn valid(&self) -> bool {
+        (-100..=100).contains(&self.valence)
+            && (0..=100).contains(&self.activation)
+            && (-100..=100).contains(&self.dominance)
+            && (0..=100).contains(&self.stress)
+    }
+    pub fn recovery_valid(&self) -> bool {
+        [self.valence, self.activation, self.dominance, self.stress]
+            .iter()
+            .all(|v| (1..=86400).contains(v))
+    }
+    pub fn recovery_default() -> Self {
+        Self {
+            valence: 600,
+            activation: 600,
+            dominance: 600,
+            stress: 600,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Sample {
+    pub elapsed_seconds: String,
+    pub axes: Axes,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct State {
     pub revision: String,
     pub model: String,
     pub enabled: bool,
+    pub automatic_enabled: bool,
+    pub settings: crate::cycles::Settings,
+    pub cycles: String,
+    pub history: Vec<Sample>,
     pub valence: i32,
     pub activation: i32,
+    pub dominance: i32,
     pub stress: i32,
     pub elapsed_seconds: String,
     pub applied_count: String,
@@ -25,6 +65,7 @@ pub struct State {
 pub struct Deltas {
     pub valence: i32,
     pub activation: i32,
+    pub dominance: i32,
     pub stress: i32,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,13 +86,12 @@ pub struct Appraisal {
 )]
 pub enum Command {
     SetEnabled {
-        subscription_id: Uuid,
-        expected_subscription_revision: String,
+        character_id: Uuid,
         expected_state_revision: Option<String>,
         enabled: bool,
     },
     Appraise {
-        subscription_id: Uuid,
+        character_id: Uuid,
         record_id: Uuid,
         expected_state_revision: String,
         expected_record_revision: String,
@@ -59,7 +99,7 @@ pub enum Command {
         deltas: Deltas,
     },
     AdvanceTime {
-        subscription_id: Uuid,
+        character_id: Uuid,
         expected_state_revision: String,
         elapsed_seconds: u32,
     },
@@ -69,29 +109,44 @@ fn count(v: &str) -> Option<u64> {
 }
 impl Deltas {
     pub fn valid(&self) -> bool {
-        [self.valence, self.activation, self.stress]
+        [self.valence, self.activation, self.dominance, self.stress]
             .into_iter()
             .all(|n| (-20..=20).contains(&n))
     }
 }
 impl State {
-    fn new(enabled: bool) -> Self {
+    pub(crate) fn new(enabled: bool) -> Self {
         Self {
             revision: "1".into(),
             model: MODEL.into(),
             enabled,
+            automatic_enabled: false,
+            settings: Default::default(),
+            cycles: "0".into(),
+            history: vec![],
             valence: 0,
             activation: 0,
+            dominance: 0,
             stress: 0,
             elapsed_seconds: "0".into(),
             applied_count: "0".into(),
             last_record_id: None,
         }
     }
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.model == MODEL
             && model::revision(&self.revision).is_some()
             && (-100..=100).contains(&self.valence)
+            && (-100..=100).contains(&self.dominance)
+            && self.settings.valid()
+            && count(&self.cycles).is_some()
+            && self.history.len() <= 32
+            && self.history.iter().all(|h| {
+                h.axes.valid()
+                    && count(&h.elapsed_seconds)
+                        .is_some_and(|n| count(&self.elapsed_seconds).is_some_and(|t| n <= t))
+            })
+            && (!self.automatic_enabled || self.enabled)
             && (0..=100).contains(&self.activation)
             && (0..=100).contains(&self.stress)
             && count(&self.elapsed_seconds).is_some()
@@ -103,17 +158,61 @@ impl State {
         }
         let old = count(&self.elapsed_seconds).ok_or("invalid-stored-data")?;
         let next = old.checked_add(seconds as u64).ok_or("counter-exhausted")?;
-        let ticks = (next / 600 - old / 600) as i32;
-        self.valence = self.valence.signum() * (self.valence.abs() - ticks).max(0);
-        self.activation = (self.activation - ticks).max(0);
-        self.stress = (self.stress - ticks).max(0);
+        fn recover(value: i32, baseline: i32, interval: i32, old: u64, next: u64) -> i32 {
+            let ticks = (next / interval as u64 - old / interval as u64) as i32;
+            let distance = value - baseline;
+            baseline + distance.signum() * (distance.abs() - ticks).max(0)
+        }
+        let b = &self.settings.baseline;
+        let r = &self.settings.recovery_seconds;
+        self.valence = recover(self.valence, b.valence, r.valence, old, next);
+        self.activation = recover(self.activation, b.activation, r.activation, old, next);
+        self.dominance = recover(self.dominance, b.dominance, r.dominance, old, next);
+        self.stress = recover(self.stress, b.stress, r.stress, old, next);
         self.elapsed_seconds = next.to_string();
+        Ok(())
+    }
+    pub fn axes(&self) -> Axes {
+        Axes {
+            valence: self.valence,
+            activation: self.activation,
+            dominance: self.dominance,
+            stress: self.stress,
+        }
+    }
+    pub(crate) fn sample(&mut self) {
+        let sample = Sample {
+            elapsed_seconds: self.elapsed_seconds.clone(),
+            axes: self.axes(),
+        };
+        if self.history.last() == Some(&sample) {
+            return;
+        }
+        if self.history.len() == 32 {
+            self.history.remove(0);
+        }
+        self.history.push(sample);
+    }
+    pub(crate) fn analysis_projection(&self) -> Value {
+        json!({"current":self.axes(),"baseline":self.settings.baseline,"interpretation":self.settings.interpretation,"temperament":self.settings.temperament,"values":self.settings.values,"traits":self.settings.traits})
+    }
+    pub(crate) fn apply_deltas(&mut self, deltas: &Deltas) -> Result<()> {
+        if !deltas.valid() {
+            return Err("invalid-appraisal");
+        }
+        let scale = |d: i32| (d * self.settings.reactivity_percent + d.signum() * 50) / 100;
+        self.valence = (self.valence + scale(deltas.valence)).clamp(-100, 100);
+        self.activation = (self.activation + scale(deltas.activation)).clamp(0, 100);
+        self.dominance = (self.dominance + scale(deltas.dominance)).clamp(-100, 100);
+        self.stress = (self.stress + scale(deltas.stress)).clamp(0, 100);
         Ok(())
     }
 }
 pub fn state(g: &impl Graph, subscription: Uuid) -> Result<Option<State>> {
-    model::subscription(g, subscription)?;
-    let Some(v) = g.property(subscription, STATE)? else {
+    character_state(g, model::subscription(g, subscription)?.observer_id)
+}
+pub fn character_state(g: &impl Graph, character_id: Uuid) -> Result<Option<State>> {
+    let Some(v) = g.property(character_id, STATE)? else {
         return Ok(None);
     };
     let s: State = model::decode(v, "invalid-stored-data")?;
@@ -138,14 +237,14 @@ pub fn appraisal(g: &impl Graph, record: Uuid) -> Result<Option<Appraisal>> {
     }
     Ok(Some(a))
 }
-pub fn inspect(g: &impl Graph, subscription: Uuid) -> Result<Value> {
-    Ok(json!({"subscriptionId":subscription,"state":state(g,subscription)?}))
+pub fn inspect(g: &impl Graph, character_id: Uuid) -> Result<Value> {
+    Ok(json!({"characterId":character_id,"state":character_state(g,character_id)?}))
 }
 fn set(id: Uuid, key: &str, data: impl Serialize) -> Value {
     model::set(id, key, data)
 }
 fn active(g: &impl Graph, id: Uuid, expected: &str) -> Result<State> {
-    let mut s = state(g, id)?.ok_or("affect-disabled")?;
+    let mut s = character_state(g, id)?.ok_or("affect-disabled")?;
     if !s.enabled {
         return Err("affect-disabled");
     }
@@ -155,17 +254,14 @@ fn active(g: &impl Graph, id: Uuid, expected: &str) -> Result<State> {
 pub fn changes(g: &impl Graph, c: Command) -> Result<Value> {
     let tx = match c {
         Command::SetEnabled {
-            subscription_id,
-            expected_subscription_revision,
+            character_id,
             expected_state_revision,
             enabled,
         } => {
-            if enabled && crate::cycles::state(g, subscription_id)?.is_some_and(|s| s.enabled) {
-                return Err("cycle-model-active");
+            if g.item(character_id)?.is_none_or(|v| v["kind"] != "object") {
+                return Err("invalid-observer");
             }
-            let mut sub = model::subscription(g, subscription_id)?;
-            sub.revision = model::next(&sub.revision, &expected_subscription_revision)?;
-            let mut s = match (state(g, subscription_id)?, expected_state_revision) {
+            let mut s = match (character_state(g, character_id)?, expected_state_revision) {
                 (None, None) => State::new(enabled),
                 (Some(mut s), Some(rev)) => {
                     s.revision = model::next(&s.revision, &rev)?;
@@ -175,22 +271,23 @@ pub fn changes(g: &impl Graph, c: Command) -> Result<Value> {
                 _ => return Err("revision-conflict"),
             };
             s.enabled = enabled;
-            vec![
-                set(subscription_id, model::SUBSCRIPTION, sub),
-                set(subscription_id, STATE, s),
-            ]
+            if !enabled {
+                s.automatic_enabled = false;
+            }
+            vec![set(character_id, STATE, s)]
         }
         Command::AdvanceTime {
-            subscription_id,
+            character_id,
             expected_state_revision,
             elapsed_seconds,
         } => {
-            let mut s = active(g, subscription_id, &expected_state_revision)?;
+            let mut s = active(g, character_id, &expected_state_revision)?;
             s.advance(elapsed_seconds)?;
-            vec![set(subscription_id, STATE, s)]
+            s.sample();
+            vec![set(character_id, STATE, s)]
         }
         Command::Appraise {
-            subscription_id,
+            character_id,
             record_id,
             expected_state_revision,
             expected_record_revision,
@@ -201,7 +298,7 @@ pub fn changes(g: &impl Graph, c: Command) -> Result<Value> {
                 return Err("invalid-appraisal");
             }
             let r = model::record(g, record_id)?;
-            if r.subscription_id != subscription_id {
+            if r.observer_id != character_id {
                 return Err("invalid-context");
             }
             if r.revision != expected_record_revision {
@@ -213,11 +310,10 @@ pub fn changes(g: &impl Graph, c: Command) -> Result<Value> {
             if appraisal(g, record_id)?.is_some() {
                 return Err("already-appraised");
             }
-            let mut s = active(g, subscription_id, &expected_state_revision)?;
+            let mut s = active(g, character_id, &expected_state_revision)?;
             s.advance(elapsed_seconds)?;
-            s.valence = (s.valence + deltas.valence).clamp(-100, 100);
-            s.activation = (s.activation + deltas.activation).clamp(0, 100);
-            s.stress = (s.stress + deltas.stress).clamp(0, 100);
+            s.apply_deltas(&deltas)?;
+            s.sample();
             s.applied_count = count(&s.applied_count)
                 .unwrap()
                 .checked_add(1)
@@ -231,7 +327,7 @@ pub fn changes(g: &impl Graph, c: Command) -> Result<Value> {
                 deltas,
                 resulting_state_revision: s.revision.clone(),
             };
-            vec![set(record_id, APPRAISAL, a), set(subscription_id, STATE, s)]
+            vec![set(record_id, APPRAISAL, a), set(character_id, STATE, s)]
         }
     };
     Ok(json!({"changes":tx}))
@@ -256,11 +352,24 @@ fn axis(min: i32, max: i32) -> Value {
     json!({"type":"integer","minimum":min,"maximum":max})
 }
 fn delta_schema() -> Value {
-    obj(json!({"valence":axis(-20,20),"activation":axis(-20,20),"stress":axis(-20,20)}))
+    obj(
+        json!({"valence":axis(-20,20),"activation":axis(-20,20),"dominance":axis(-20,20),"stress":axis(-20,20)}),
+    )
+}
+pub fn axes_schema(recovery: bool) -> Value {
+    if recovery {
+        obj(
+            json!({"valence":axis(1,86400),"activation":axis(1,86400),"dominance":axis(1,86400),"stress":axis(1,86400)}),
+        )
+    } else {
+        obj(
+            json!({"valence":axis(-100,100),"activation":axis(0,100),"dominance":axis(-100,100),"stress":axis(0,100)}),
+        )
+    }
 }
 pub fn state_schema() -> Value {
     obj(
-        json!({"revision":rev(),"model":{"const":MODEL},"enabled":{"type":"boolean"},"valence":axis(-100,100),"activation":axis(0,100),"stress":axis(0,100),"elapsedSeconds":count_schema(),"appliedCount":count_schema(),"lastRecordId":{"oneOf":[id(),{"type":"null"}]}}),
+        json!({"revision":rev(),"model":{"const":MODEL},"enabled":{"type":"boolean"},"valence":axis(-100,100),"activation":axis(0,100),"dominance":axis(-100,100),"automaticEnabled":{"type":"boolean"},"settings":crate::cycles::settings_schema(),"cycles":count_schema(),"history":{"type":"array","maxItems":32,"items":obj(json!({"elapsedSeconds":count_schema(),"axes":axes_schema(false)}))},"stress":axis(0,100),"elapsedSeconds":count_schema(),"appliedCount":count_schema(),"lastRecordId":{"oneOf":[id(),{"type":"null"}]}}),
     )
 }
 pub fn appraisal_schema() -> Value {
@@ -269,7 +378,7 @@ pub fn appraisal_schema() -> Value {
     )
 }
 pub fn command_schema() -> Value {
-    json!({"oneOf":[obj(json!({"method":{"const":"set-enabled"},"subscriptionId":id(),"expectedSubscriptionRevision":rev(),"expectedStateRevision":{"oneOf":[rev(),{"type":"null"}]},"enabled":{"type":"boolean"}})),obj(json!({"method":{"const":"advance-time"},"subscriptionId":id(),"expectedStateRevision":rev(),"elapsedSeconds":seconds()})),obj(json!({"method":{"const":"appraise"},"subscriptionId":id(),"recordId":id(),"expectedStateRevision":rev(),"expectedRecordRevision":rev(),"elapsedSeconds":seconds(),"deltas":delta_schema()}))]})
+    json!({"oneOf":[obj(json!({"method":{"const":"set-enabled"},"characterId":id(),"expectedStateRevision":{"oneOf":[rev(),{"type":"null"}]},"enabled":{"type":"boolean"}})),obj(json!({"method":{"const":"advance-time"},"characterId":id(),"expectedStateRevision":rev(),"elapsedSeconds":seconds()})),obj(json!({"method":{"const":"appraise"},"characterId":id(),"recordId":id(),"expectedStateRevision":rev(),"expectedRecordRevision":rev(),"elapsedSeconds":seconds(),"deltas":delta_schema()}))]})
 }
 #[cfg(test)]
 mod tests {
@@ -301,12 +410,13 @@ mod tests {
             (idn(1), model::SUBSCRIPTION.into()),
             json!(model::Subscription::new(idn(2), idn(3))),
         );
-        g.0.insert((idn(1), STATE.into()), json!(State::new(true)));
+        g.0.insert((idn(2), STATE.into()), json!(State::new(true)));
         g.0.insert(
             (idn(4), model::RECORD.into()),
             json!(model::Record {
                 revision: "1".into(),
-                subscription_id: idn(1),
+                observer_id: idn(2),
+                subscription_id: None,
                 kind: model::Kind::Authored,
                 body: "An event".into(),
                 status: model::Status::Active,
@@ -317,7 +427,7 @@ mod tests {
     }
     fn input() -> Command {
         Command::Appraise {
-            subscription_id: idn(1),
+            character_id: idn(2),
             record_id: idn(4),
             expected_state_revision: "1".into(),
             expected_record_revision: "1".into(),
@@ -325,9 +435,106 @@ mod tests {
             deltas: Deltas {
                 valence: -20,
                 activation: 10,
+                dominance: 0,
                 stress: 20,
             },
         }
+    }
+    #[test]
+    fn world_character_state_is_shared_across_sources_and_revision_guarded() {
+        let mut g = store();
+        g.0.insert(
+            (idn(5), model::SUBSCRIPTION.into()),
+            json!(model::Subscription::new(idn(2), idn(6))),
+        );
+        g.0.insert(
+            (idn(7), model::SUBSCRIPTION.into()),
+            json!(model::Subscription::new(idn(8), idn(6))),
+        );
+        assert_eq!(state(&g, idn(1)), state(&g, idn(5)));
+        assert_eq!(state(&g, idn(7)), Ok(None));
+        let tx = changes(&g, input()).unwrap();
+        assert_eq!(tx["changes"][1]["item"], json!(idn(2)));
+        g.0.insert((idn(2), STATE.into()), tx["changes"][1]["data"].clone());
+        assert_eq!(state(&g, idn(5)).unwrap().unwrap().stress, 20);
+        assert_eq!(
+            changes(
+                &g,
+                Command::AdvanceTime {
+                    character_id: idn(2),
+                    expected_state_revision: "1".into(),
+                    elapsed_seconds: 600
+                }
+            ),
+            Err("revision-conflict")
+        );
+    }
+    #[test]
+    fn individual_recovery_reactivity_and_history_share_one_state() {
+        let mut state = State::new(true);
+        state.settings.baseline = Axes {
+            valence: 20,
+            activation: 25,
+            dominance: 10,
+            stress: 5,
+        };
+        state.settings.recovery_seconds = Axes {
+            valence: 60,
+            activation: 120,
+            dominance: 240,
+            stress: 300,
+        };
+        state.settings.reactivity_percent = 50;
+        state
+            .apply_deltas(&Deltas {
+                valence: -20,
+                activation: 20,
+                dominance: -20,
+                stress: 20,
+            })
+            .unwrap();
+        assert_eq!(
+            state.axes(),
+            Axes {
+                valence: -10,
+                activation: 10,
+                dominance: -10,
+                stress: 10
+            }
+        );
+        state.sample();
+        let mut split = state.clone();
+        state.advance(600).unwrap();
+        for _ in 0..10 {
+            split.advance(60).unwrap();
+        }
+        assert_eq!(state, split);
+        assert_eq!(
+            state.axes(),
+            Axes {
+                valence: 0,
+                activation: 15,
+                dominance: -8,
+                stress: 8
+            }
+        );
+        state.sample();
+        assert_eq!(state.history.len(), 2);
+        state.sample();
+        assert_eq!(state.history.len(), 2);
+        state
+            .apply(&crate::cycles::Appraisal {
+                deltas: Deltas {
+                    valence: 0,
+                    activation: 0,
+                    dominance: 20,
+                    stress: 0,
+                },
+            })
+            .unwrap();
+        assert_eq!(state.dominance, 2);
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.elapsed_seconds, "600");
     }
     #[test]
     fn decay_is_chunk_invariant_and_read_free() {
@@ -370,11 +577,8 @@ mod tests {
         }
         assert_eq!(changes(&g, c), Err("invalid-appraisal"));
         let mut c = input();
-        if let Command::Appraise {
-            subscription_id, ..
-        } = &mut c
-        {
-            *subscription_id = idn(9);
+        if let Command::Appraise { character_id, .. } = &mut c {
+            *character_id = idn(9);
         }
         assert_eq!(changes(&g, c), Err("invalid-context"));
     }
@@ -385,9 +589,9 @@ mod tests {
         near.valence = 95;
         near.activation = 5;
         near.stress = 95;
-        g.0.insert((idn(1), STATE.into()), json!(near));
+        g.0.insert((idn(2), STATE.into()), json!(near));
         let c = Command::Appraise {
-            subscription_id: idn(1),
+            character_id: idn(2),
             record_id: idn(4),
             expected_state_revision: "1".into(),
             expected_record_revision: "1".into(),
@@ -395,6 +599,7 @@ mod tests {
             deltas: Deltas {
                 valence: 20,
                 activation: -20,
+                dominance: 0,
                 stress: 20,
             },
         };
@@ -413,6 +618,7 @@ mod tests {
             !Deltas {
                 valence: 0,
                 activation: 0,
+                dominance: 0,
                 stress: 30
             }
             .valid()

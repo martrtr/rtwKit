@@ -1,4 +1,4 @@
-//! World-owned default enrollment; no per-character property or foreign storage.
+//! World-owned default enrollment; initializes missing character state and sources.
 use crate::{
     automatic, cognition, extraction,
     model::{self, Graph, Mutation, Result, SourceState, Subscription},
@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub const POLICY: &str = "rintawa.memory.enrollment-policy@1";
-pub const CONFIGURE: &str = "rintawa.memory.enrollment-author@1";
-pub const ENROLL: &str = "rintawa.memory.enroll-pair@1";
+pub const POLICY: &str = "rintawa.memory.enrollment-policy@2";
+pub const CONFIGURE: &str = "rintawa.memory.enrollment-author@2";
+pub const ENROLL: &str = "rintawa.memory.enroll-pair@2";
 pub const ROOT: Uuid = Uuid::from_u128(0xd855f29969ac44a685b360145af62bdd);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,15 +95,6 @@ pub fn enroll(g: &impl Graph, c: Enroll) -> Result<Value> {
     tx["changes"].as_array_mut().unwrap().extend([
         model::set(
             c.subscription_id,
-            cognition::STATE,
-            cognition::State {
-                revision: "1".into(),
-                enabled: true,
-                value: cognition::Cognition::default(),
-            },
-        ),
-        model::set(
-            c.subscription_id,
             extraction::STATE,
             extraction::State {
                 settings: extraction::Settings {
@@ -128,6 +119,17 @@ pub fn enroll(g: &impl Graph, c: Enroll) -> Result<Value> {
             json!({"targetMessages":8}),
         ),
     ]);
+    if g.property(c.observer_id, cognition::STATE)?.is_none() {
+        tx["changes"].as_array_mut().unwrap().push(model::set(
+            c.observer_id,
+            cognition::STATE,
+            cognition::State {
+                revision: "1".into(),
+                enabled: true,
+                value: cognition::Cognition::default(),
+            },
+        ));
+    }
     Ok(tx)
 }
 fn obj(properties: Value) -> Value {

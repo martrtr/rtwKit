@@ -7,7 +7,6 @@
 .memory-path{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.memory-path label{min-width:0;flex:1 1 180px}.memory-path select{width:100%;font-weight:600;cursor:pointer}.memory-path>span{color:var(--rtw-muted)}.memory-path details{font-size:.85rem}
 .memory-heading{justify-content:space-between}.memory-heading>div{display:grid;gap:6px;min-width:0}.memory-overview{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
 .memory-list{display:grid;grid-auto-rows:max-content;align-content:start;gap:8px;max-height:420px;overflow:auto;overscroll-behavior:contain}.memory-entry{border:1px solid var(--rtw-border);border-radius:7px;min-width:0;overflow:hidden}.memory-preview{display:flex;align-items:flex-start;gap:8px;width:100%;text-align:left;background:var(--rtw-background);border:0;color:inherit;padding:12px;cursor:pointer;font:inherit}.memory-preview:hover:not(:disabled){background:var(--rtw-hover)}.memory-preview>span:last-child{flex:1;min-width:0;line-height:1.5;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}.memory-preview:disabled{opacity:.65;cursor:default}.memory-expanded{padding:12px;display:grid;gap:12px}.memory-body{white-space:pre-wrap;overflow-wrap:anywhere}.memory-record-actions{justify-content:flex-end}.memory-editor{display:grid;gap:8px}.memory-empty{color:var(--rtw-muted)}
-.memory .mood-label{font-size:1.1rem}.mood-bars{display:grid;gap:12px}.memory .mood-bars label{display:grid;grid-template-columns:60px minmax(0,1fr) 30px;align-items:center;gap:10px}.mood-bars meter{width:100%;accent-color:var(--rtw-accent)}
 .memory .memory-toggle{display:flex;gap:20px;justify-content:space-between;align-items:center}.memory-toggle>span{display:grid;gap:6px}.memory-toggle input{flex-shrink:0;width:20px;height:20px}.memory-cadence{display:flex;flex-wrap:wrap;gap:12px;border:0;padding:0;margin:0}.memory .memory-cadence label{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid var(--rtw-border);border-radius:7px}.memory-cadence input[type=number]{width:68px}.memory-cadence input[type=radio]{margin:0}
 .memory-advanced{border-top:1px solid var(--rtw-border);padding-top:8px}.memory-advanced-content{display:grid;gap:12px;padding-top:12px}.memory-source{display:grid;gap:10px}.memory-unknown{border-color:var(--rtw-accent)!important}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(max-width:650px){.memory{padding:12px;gap:14px}.memory-overview{grid-template-columns:1fr}.memory-path label{flex:1 1 120px}.memory section{padding:12px}.memory-list{max-height:360px}}
@@ -19,3 +18,164 @@
 .memory-setup>summary>span:first-child{flex:1}
 .memory-auto-state{font-size:.72rem;white-space:nowrap;border-radius:99px;padding:3px 7px;background:var(--rtw-raised)}
 .memory-auto-state[data-enabled="true"]{color:var(--rtw-accent);background:var(--rtw-accent-surface)}
+.psychology-dashboard{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}
+.emotion-map>svg,.relationship-graph>svg{width:100%;display:block;color:var(--rtw-text);font-size:11px;overflow:hidden}
+.emotion-map svg text,.relationship-graph svg text{fill:currentColor;stroke:none}
+.psych-metrics{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.8rem;color:var(--rtw-muted);margin:8px 0}
+.psych-metrics b{display:block;font-size:1.15rem;color:var(--rtw-text)}
+.graph-tools{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.graph-tools button{border:1px solid var(--rtw-border);padding:4px 7px;color:var(--rtw-text);background:var(--rtw-background);cursor:pointer}
+.graph-edge{color:var(--rtw-muted);cursor:pointer;outline:none}
+.graph-edge.active,.graph-edge:focus-visible{color:var(--rtw-accent)}
+.node-initial{font-size:16px;font-weight:600}
+.relationship-inspector{border-top:1px solid var(--rtw-border);padding-top:10px;min-height:60px;display:grid;gap:5px}
+@media(max-width:800px){.psychology-dashboard{grid-template-columns:1fr}}
+.relationship-graph>svg{touch-action:none;cursor:grab;background-image:radial-gradient(var(--rtw-border) 1px,transparent 1px);background-size:16px 16px;border-radius:9px}
+.relationship-graph>svg:active{cursor:grabbing}
+.relationship-graph .graph-edge{cursor:pointer}
+.relationship-graph .graph-node{cursor:move}
+.relationship-graph .graph-node text{pointer-events:none}
+.graph-tools>div{display:flex;flex:none}
+.graph-avatar{height:100%;width:100%;border-radius:50%;overflow:hidden;display:grid;place-items:center;font-weight:600;pointer-events:none;color:var(--rtw-text)}
+.graph-portrait{height:100%;width:100%;border-radius:50%;object-fit:cover}
+.relationship-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 0}
+.relationship-editor label:has(textarea),.relationship-editor label:first-child,.relationship-editor button{grid-column:1/-1}
+.psy-navigation{display:flex;gap:3px;overflow-x:auto;white-space:nowrap;align-items:center;border-bottom:1px solid var(--rtw-border);padding-bottom:5px}
+.psy-navigation button{border:1px solid transparent;background:transparent;color:var(--rtw-muted);font:inherit;font-size:.85rem;padding:7px 9px;border-radius:7px;cursor:pointer}
+.psy-navigation button[aria-selected="true"]{background:var(--rtw-accent-surface);color:var(--rtw-accent);border-color:var(--rtw-border)}
+.psy-navigation button:hover:not(:disabled){color:var(--rtw-text)}
+.memory-overview{grid-template-columns:minmax(0,1fr)}
+.memory-cognition dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:0}.memory-cognition dt{color:var(--rtw-muted)}.memory-cognition dd{margin:0}
+.cognition-editor{display:grid;gap:10px}.cognition-editor textarea,.relationship-editor textarea{min-height:72px}
+@media(max-width:650px){.psy-navigation button{font-size:.75rem;padding:6px 7px}.memory-cognition dl{grid-template-columns:1fr;gap:4px}}
+.psy-navigation{min-height:38px;height:38px;box-sizing:border-box;overflow-y:hidden;align-self:start;flex-shrink:0}
+.psy-navigation button{flex:none}
+.psychology-dashboard{align-items:start}
+/* Compact visual surfaces, controls only when needed. */
+.psychology-dashboard{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:12px}
+.psychology-dashboard>section{padding:12px;gap:8px}
+.emotion-map{min-width:0}
+.emotion-map .coordinate-grid{width:100%;aspect-ratio:1;display:block;max-height:none;background:transparent}
+.coordinate-minor{stroke:var(--rtw-muted);stroke-width:.55;stroke-dasharray:3 4;opacity:.37;fill:none}
+.coordinate-axis{stroke:var(--rtw-muted);stroke-width:.8;opacity:.72;fill:none}
+.coordinate-labels text{font-size:8px;fill:var(--rtw-muted);paint-order:stroke;stroke:var(--rtw-surface);stroke-width:3px;stroke-linejoin:round}
+.coordinate-empty{fill:var(--rtw-muted);font-size:9px}
+.mood-detail-toggle{background:none;border:0;color:var(--rtw-muted);font:inherit;font-size:.8rem;cursor:pointer;display:block;margin:0 auto}
+.relationship-graph{position:relative;min-width:0;display:grid;gap:6px}
+.relationship-graph>svg{background:none;aspect-ratio:1.1;touch-action:none}
+.graph-tools{justify-content:flex-end}
+.graph-tools>div{gap:2px}
+.graph-tools button{background:transparent;border:0;border-radius:4px;width:25px;height:25px;padding:0}
+.graph-tools button:hover{background:var(--rtw-hover)}
+.graph-options{display:grid;gap:8px}
+.relationship-graph .node-initial{font-size:9px}
+.graph-avatar{font-size:9px}
+.graph-label{font-size:10px;paint-order:stroke;stroke:var(--rtw-surface)!important;stroke-width:3px;stroke-linejoin:round}
+.relationship-inspector{border:1px solid var(--rtw-border);padding:10px;border-radius:8px;background:var(--rtw-surface);min-height:0}
+.relationship-inspector .relation-map{max-width:215px;margin:auto;width:100%}
+.relationship-inspector p:empty{display:none}
+@media(max-width:800px){.psychology-dashboard{grid-template-columns:1fr}}
+.relationship-inspector{position:absolute;bottom:10px;right:10px;width:min(240px,90%);max-height:85%;overflow:auto;z-index:2;pointer-events:none;box-shadow:0 4px 20px #0005}
+.relationship-inspector.pinned{pointer-events:auto}
+.relation-inspector-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.85rem}
+.relation-inspector-heading button{background:none;border:0;color:var(--rtw-muted);font-size:1.2rem;cursor:pointer}
+.psychology-dashboard .actions button[aria-pressed="true"]{color:var(--rtw-accent);background:var(--rtw-accent-surface)}
+/* Small overview cards with a stable, edge-centred preview. */
+.memory{padding:12px;gap:12px}
+.memory section{padding:12px;gap:10px}
+
+.psychology-dashboard>section{padding:10px}
+.relationship-graph>svg{height:clamp(220px,34vw,380px)}
+.relationship-inspector{position:static;width:auto;max-height:none;box-shadow:none;pointer-events:auto}
+.relation-mini{pointer-events:none;overflow:visible}
+.relation-mini-card{background:var(--rtw-surface);border:1px solid var(--rtw-border);border-radius:5px;box-shadow:0 3px 12px #0006;padding:2px}
+.relation-mini-card svg{background:none!important}
+.coordinate-labels text{font-size:12px;stroke-width:4px}
+.mind-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.mind-summary>div{background:var(--rtw-background);border-radius:6px;padding:10px}
+.mind-summary small{text-transform:capitalize}
+.mind-summary ul{padding-left:16px;margin:5px 0}
+.memory .cognition-editor{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.cognition-editor>.actions{grid-column:1/-1}
+.memory textarea{min-height:65px}
+@media(max-width:500px){.psychology-dashboard{grid-template-columns:1fr}.psychology-dashboard>section:first-child{max-width:190px}}
+.personality-card{max-width:620px}
+.personality-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.slider-row{display:flex;align-items:center;gap:8px}
+.slider-row input{flex:1;accent-color:var(--rtw-accent);padding:0}
+.slider-row output{font-size:.8rem;min-width:3em}
+.baseline-settings{display:grid;grid-template-columns:minmax(65px,1fr) minmax(65px,1fr) minmax(85px,1fr);gap:6px;align-items:center}
+.baseline-row{display:contents}
+.personality-card details{border-top:1px solid var(--rtw-border)}
+.personality-card .actions{justify-content:flex-end}
+.graph-scope{display:flex;gap:2px}
+.graph-scope button{font-size:.72rem;padding:3px 6px;min-height:0}
+.graph-scope button[aria-pressed=true]{color:var(--rtw-accent);background:var(--rtw-accent-surface)}
+.relation-facts{display:flex;gap:8px;flex-wrap:wrap}
+.coordinate-minor{opacity:.55;stroke-width:.85}
+.coordinate-axis{opacity:.9;stroke-width:1.1}
+.coordinate-labels text{font-size:11px;fill:var(--rtw-text)}
+.relation-mini-card .coordinate-axis{stroke-width:2;opacity:.9}
+.relation-mini-card .coordinate-minor{stroke-width:1.4;stroke-dasharray:5 5}
+/* Shared outline icons remain vector-sharp at every graph scale. */
+.coordinate-icon,.graph-object-icon{color:var(--rtw-muted);pointer-events:none}
+.coordinate-icon.axis-end-2,.graph-object-icon.relation-negative{color:#e69a9a}
+.coordinate-icon.axis-end-3,.graph-object-icon.relation-positive{color:#a3d5b6}
+.coordinate-icon>svg,.graph-object-icon>svg{width:24px;height:24px;display:block;overflow:visible}
+.graph-tools button,.relation-inspector-heading button{display:inline-grid;place-items:center}
+.mood-detail-toggle{display:flex;align-items:center;gap:3px}
+.mood-detail-toggle span{display:flex}
+.mood-detail-toggle .chevron-open{transform:rotate(180deg)}
+.psychology-dashboard{grid-template-columns:minmax(180px,1fr) minmax(0,2.2fr);gap:16px}
+.psych-overview-summary{display:grid;gap:8px;border-top:1px solid var(--rtw-border);padding-top:10px}
+.psych-overview-summary p{display:grid;gap:2px;max-width:60ch}
+.target-results{display:grid;max-height:160px;overflow:auto}
+.target-results button{text-align:left}
+.target-picker{display:grid;gap:8px;grid-column:1/-1}
+@media(max-width:620px){.psychology-dashboard{grid-template-columns:1fr}.psychology-dashboard>section:first-child{max-width:none}.emotion-map>.coordinate-grid{max-height:220px}}
+@media(prefers-reduced-motion:no-preference){.mood-shake{animation:psy-shake .24s ease-in-out alternate infinite}@keyframes psy-shake{from{transform:translateX(-.6px)}to{transform:translateX(.6px)}}}
+
+.graph-filter{display:flex;gap:4px}.graph-filter input{flex:1}
+.graph-tools{position:absolute;right:4px;top:2px;z-index:1}.graph-options{padding-right:30px}.emotion-map>.coordinate-grid{max-height:245px}
+/* A shared surface gives the state and network the same visual baseline. */
+.memory .psychology-dashboard{display:grid;grid-template-columns:minmax(145px,.85fr) minmax(0,2fr);gap:0;align-items:stretch;border:1px solid var(--rtw-border);border-radius:9px;overflow:hidden;background:var(--rtw-surface)}
+.memory .psychology-dashboard>section{border:0;border-radius:0;padding:10px;gap:4px;min-width:0}
+.psychology-dashboard>section+section{border-inline-start:1px solid var(--rtw-border)!important}
+.psychology-dashboard .emotion-map>.coordinate-grid{height:clamp(145px,23vw,220px);width:100%}
+.psychology-dashboard .relationship-graph>svg{height:clamp(185px,27vw,280px);aspect-ratio:auto}
+.psy-navigation{height:auto;min-height:30px;flex-wrap:wrap;white-space:normal;overflow:visible;padding:0}
+.psy-navigation button{padding:4px 7px}
+.memory .memory-recollections{border:0;padding:0;background:none;gap:4px}
+.memory-recollections>h2{justify-content:flex-end}
+.memory .memory-recollections .memory-empty{font-size:.82rem;color:var(--rtw-muted);margin:0}
+.memory-source-settings>summary{color:var(--rtw-muted);font-size:.86rem}
+.memory .rtw-dialog{box-sizing:border-box;width:min(450px,calc(100vw - 12px));max-height:calc(100dvh - 16px);overflow:auto;padding:12px}
+.memory .relationship-editor{grid-template-columns:minmax(0,.85fr) minmax(0,1fr);align-items:center}
+.relationship-editor>.target-picker,.relationship-editor>details,.relationship-editor>label,.relationship-editor>button{grid-column:1/-1}
+.relation-pad{touch-action:none;cursor:crosshair}
+.relation-sliders{display:grid;gap:3px;min-width:0}
+.memory .relation-sliders label{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0;align-items:center}
+.relation-sliders span{grid-column:1/-1;font-size:.75rem;text-transform:capitalize;display:flex;justify-content:space-between}
+.relation-sliders input{width:100%;padding:0;accent-color:var(--rtw-accent)}
+.memory .relation-sliders button{grid-column:auto;padding:2px 5px;border:0;background:transparent;color:var(--rtw-muted)}
+@media(max-width:550px){
+ .memory{padding:6px;gap:7px}
+ .memory .psychology-dashboard{grid-template-columns:minmax(0,1fr)}
+ .memory .psychology-dashboard>section:first-child{max-width:none;display:grid;grid-template-columns:minmax(92px,125px) minmax(0,1fr);align-items:center;gap:4px 12px}
+ .psychology-dashboard>section:first-child h2{grid-column:2;grid-row:1;align-self:end}
+ .psychology-dashboard>section:first-child>.emotion-map{grid-column:1;grid-row:1/3}
+ .psychology-dashboard .emotion-map>.coordinate-grid{height:112px}
+ .psychology-dashboard .psych-overview-summary{grid-column:2;align-self:start;padding:0;border:0}
+ .psychology-dashboard>section+section{border-inline-start:0!important;border-top:1px solid var(--rtw-border)!important}
+ .psychology-dashboard .relationship-graph>svg{height:auto;aspect-ratio:1.7}
+ .relationship-editor{gap:5px}
+}
+
+.relation-mini-card{width:78px;height:78px;box-sizing:border-box;display:grid;place-items:center}
+.relation-mini-card .emotion-map{width:100%;height:100%;min-width:0;min-height:0}
+.psychology-dashboard .relation-mini-card .emotion-map>.coordinate-grid{width:100%;height:100%;max-height:none;aspect-ratio:1}
+.graph-node[role=button]{cursor:pointer}
+
+.memory .psychology-dashboard.player-relationships{grid-template-columns:minmax(0,1fr)}
+.memory .psychology-dashboard.player-relationships>section:first-child{max-width:none;display:flex;flex-direction:column;border-right:0}
+.psychology-dashboard.player-relationships>section:first-child h2{align-self:stretch}

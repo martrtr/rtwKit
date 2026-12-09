@@ -89,7 +89,7 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertGreaterEqual(profile["limits"]["steps"], 128)
         self.assertEqual(profile["limits"]["deadlineMillis"], 900000)
         self.assertEqual(values["chat", ROOT, "rintawa.chat.execution@1"]["config"]["maxOutputs"], 3)
-        self.assertEqual(values["memory", ROOT, "rintawa.memory.enrollment-policy@1"], {"revision":"1","enabled":True})
+        self.assertEqual(values["memory", ROOT, "rintawa.memory.enrollment-policy@2"], {"revision":"1","enabled":True})
         memory_acl=values["memory", ROOT, "rintawa.memory.admission@1"]["entries"]
         self.assertTrue(any("get-enrollment-policy" in row["operations"] and "begin-set-enrollment-policy" in row["operations"] for row in memory_acl))
         atlas_acl = values["world-atlas", ROOT, "rintawa.world-atlas.admission@1"]["entries"]

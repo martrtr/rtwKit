@@ -1,3 +1,4 @@
+import {labels as objectLabels} from '@rintawa/ui/catalogs';
 import { ExtractionControls, type ExtractionState } from './ExtractionControls';
 import { ScenePsychologyControls } from './ScenePsychologyControls';
 import { enableScenePsychology, type ScenePsychologyProgress } from './scene-psychology';
@@ -6,23 +7,25 @@ import { CycleControls, type CycleState } from './CycleControls';
 import { AffectControls, AppraisalControls, type Affect, type Appraisal, type Deltas } from './AffectControls';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
+import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
 import { DomainClient, DomainError, type Operation } from '@rintawa/domain';
-import { Button, Status } from '@rintawa/ui';
+import { AssetImage, Button, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
+import { EmotionMap, RelationshipGraph } from './PsychologyVisuals';
+import { graphRelationships, type GraphRelation, type Relation } from './relationship-view';
 
 type Page<T> = { items: T[]; next: string | null };
-type Character = { id: string; profile: { name: string } };
+type Character = { id: string; profile: { name: string; portrait?:AssetRef|null } };
 type Conversation = { id: string; conversation: { title: string } };
 type Subscription = { id: string; revision: string; observerId: string; conversationId: string; lastEntryId: string | null; enabled: boolean; narrationEnabled?: boolean; automaticEnabled?: boolean };
 type Evidence = { entryId: string; messageId: string; messageRevision: string; role: string; attribution: { subject: string; label: string; kind: 'player' | 'actor' } | null };
-type CognitionState = { revision: string; enabled: boolean; value: { beliefs: string[]; activeGoal: string; focus: string; tension: string; relationships: { targetId: string; perception: string; stance: string; unresolvedTension: string }[] } };
-type RecordSummary = { id: string; revision: string; subscriptionId: string; kind: 'transcript-observation' | 'authored' | 'extracted'; authorEdited?: boolean; provenance?: { processor: string; evidence: Evidence[] }; status: 'active' | 'suppressed'; evidence: Evidence | null };
+type CognitionState = { revision: string; enabled: boolean; value: { beliefs: string[]; activeGoal: string; goals:string[]; needs:string[]; motives:string[]; focus: string; tension: string; relationships: Relation[] } };
+type RecordSummary = { id: string; revision: string; subscriptionId: string|null; observerId:string; kind: 'transcript-observation' | 'authored' | 'extracted'; authorEdited?: boolean; provenance?: { processor: string; evidence: Evidence[] }; status: 'active' | 'suppressed'; evidence: Evidence | null };
 type MemoryRecord = RecordSummary & { body: string };
 type EnrollmentPolicy = { revision: string | null; enabled: boolean };
 const policyRoot = 'd855f299-69ac-44a6-85b3-60145af62bdd';
-type Unknown = { id: string; kind: 'subscription' | 'record' | 'policy'; expectedRevision?: string; checkpoint?: string | null; reconciled?: boolean };
+type Unknown = { id: string; kind: 'subscription' | 'record' | 'policy' | 'character'; expectedRevision?: string; checkpoint?: string | null; reconciled?: boolean };
 type ReadStatus<T> = { status: 'pending' } | { status: 'ready'; value: T } | { status: 'failed'; reason: string };
 type Clients = { bridge: Client; memory: DomainClient; characters: DomainClient; chats: DomainClient; scenes: DomainClient; roleplay: DomainClient };
 const empty = <T,>(): Page<T> => ({ items: [], next: null });
@@ -34,6 +37,23 @@ const maxBody = 16 * 1024;
 const delay = () => new Promise<void>(resolve => setTimeout(resolve, 40));
 const merge = <T extends { id: string }>(old: T[], next: T[]) => [...new Map([...old, ...next].map(item => [item.id, item])).values()];
 
+const emptyCognition=():CognitionState['value']=>({beliefs:[],activeGoal:'',goals:[],needs:[],motives:[],focus:'',tension:'',relationships:[]});
+function CognitionEditor({state,disabled,onClose,onSave}:{state:CognitionState|null;disabled:boolean;onClose:()=>void;onSave:(value:CognitionState['value'],revision:string|null)=>void}){
+  const [original]=useState(state);
+  const [value,setValue]=useState(()=>state?.value??emptyCognition());
+  const listKeys=['beliefs','goals','needs','motives'] as const;
+  const textKeys=['activeGoal','focus','tension'] as const;
+  const [lists,setLists]=useState(()=>Object.fromEntries(listKeys.map(k=>[k,value[k].join('\n')])) as Record<typeof listKeys[number],string>);
+  const fields={...value,...Object.fromEntries(listKeys.map(k=>[k,lists[k].split('\n').map(v=>v.trim()).filter(Boolean)]))} as CognitionState['value'];
+  const valid=listKeys.every(k=>fields[k].length<=8&&fields[k].every(v=>byteLength(v)<=512))&&textKeys.every(k=>byteLength(fields[k])<=512)&&byteLength(JSON.stringify({...fields,relationships:[]}))<=8192;
+  const stale=(state?.revision??null)!==(original?.revision??null);
+  return <div className="cognition-editor">
+    {textKeys.map(k=><label key={k}>{k==='activeGoal'?'Immediate goal':k}<textarea value={value[k]} maxLength={512} disabled={disabled} onChange={e=>setValue({...value,[k]:e.target.value})}/></label>)}
+    {listKeys.map(k=><label key={k}>{k} (one per line)<textarea value={lists[k]} disabled={disabled} onChange={e=>setLists({...lists,[k]:e.target.value})}/></label>)}
+    {stale&&<Status error>Saved cognition changed. Close and reopen the editor to review the new revision.</Status>}
+    <div className="actions"><Button disabled={disabled||!valid||stale} onClick={()=>onSave(fields,original?.revision??null)}>Save cognition</Button><Button disabled={disabled} onClick={onClose}>Close</Button></div>
+  </div>;
+}
 function App() {
   const client = useRef<Clients | null>(null);
   const mounted = useRef(true), running = useRef(false), editing = useRef(false);
@@ -42,9 +62,13 @@ function App() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
   const [unknown, setUnknown] = useState<Unknown | null>(null);
-  const [characters, setCharacters] = useState<Page<Character>>(empty);
+  const [character, setCharacter] = useState<Character | null>(null);
   const [chats, setChats] = useState<Page<Conversation>>(empty);
-  const [subscriptions, setSubscriptions] = useState<Page<Subscription>>(empty);
+
+  const boundCharacter = useRef('');
+  const roles = useRef<{playerId?:string;narratorId?:string}>({});
+  const [excludedRole,setExcludedRole]=useState('');
+  const excluded = (id:string) => id===roles.current.playerId || id===roles.current.narratorId;
   const [observerId, setObserverId] = useState(''), [conversationId, setConversationId] = useState('');
   const [selected, setSelected] = useState<Subscription | null>(null);
   const [records, setRecords] = useState<Page<RecordSummary>>(empty);
@@ -64,11 +88,17 @@ function App() {
   const [automaticRuntime, setAutomaticRuntime] = useState<AutomaticStatus | null>(null);
   const [extraction, setExtraction] = useState<ExtractionState | null>(null);
   const [cognition, setCognition] = useState<CognitionState | null>(null);
-  const [cycle, setCycle] = useState<CycleState | null>(null);
-  const [affect, setAffect] = useState<Affect | null>(null);
+  const [incoming, setIncoming] = useState<GraphRelation[]>([]);
+  const [incomingNotice, setIncomingNotice] = useState('');
+  const [relationshipLabels, setRelationshipLabels] = useState<Record<string, string>>({});
+  const [portraits,setPortraits]=useState<Record<string,AssetRef|null|undefined>>({});
+  const [worldGraph,setWorldGraph]=useState(false);
+  const [section,setSection]=useState<'overview'|'personality'|'cognition'|'memory'>('overview');
+  const [affect, setAffect] = useState<(Affect & CycleState) | null>(null);
   const [appraisal, setAppraisal] = useState<Appraisal | null>(null);
+  const [psychEditing,setPsychEditing]=useState(false);
   const [authoring, setAuthoring] = useState(false), [editMode, setEditMode] = useState(false);
-  editing.current = authoring || editMode || !!unknown;
+  editing.current = authoring || editMode || psychEditing || !!unknown;
   const fail = (key: string, error?: unknown) => { if (mounted.current) setErrors(old => ({ ...old, [key]: error == null ? '' : message(error) })); };
   const dispose = () => { client.current?.bridge.dispose(); client.current = null; };
   const check = () => { if (!mounted.current || abort.current?.signal.aborted) throw new DOMException('Panel closed', 'AbortError'); };
@@ -105,9 +135,11 @@ function App() {
       }
     } finally { await domain.release(operation).catch(() => {}); }
   };
-  const loadCharacters = async (after?: string) => {
-    const page = await catalog<Page<Character>>(client.current!.characters, 'list', after ? { after } : {}); check();
-    setCharacters(old => ({ ...page, items: after ? merge(old.items, page.items) : page.items })); return page;
+  const loadCharacter = async (id: string) => {
+    const value = await catalog<Character>(client.current!.characters, 'get', {itemId:id}); check();
+    if (value.id !== id) throw new DomainError('protocol-error');
+    setCharacter(value);setPortraits(old=>({...old,[value.id]:value.profile.portrait}));
+    return value;
   };
   const loadChats = async (after?: string) => {
     const page = await catalog<Page<Conversation>>(client.current!.chats, 'list', after ? { after } : {}); check();
@@ -124,10 +156,10 @@ function App() {
   };
   const loadSubscriptions = async (after?: string) => {
     const page = await catalog<Page<Subscription>>(client.current!.memory, 'list-subscriptions', after ? { after } : {}); check();
-    setSubscriptions(old => ({ ...page, items: after ? merge(old.items, page.items) : page.items })); return page;
+    return page;
   };
-  const loadRecords = async (id: string, after?: string) => {
-    const page = await readRecordValue<Page<RecordSummary>>('list-records', { subscriptionId: id, view: 'active-recollections', ...(after ? { after } : {}) }); check();
+  const loadRecords = async (id: string|null, after?: string) => {
+    const page = await readRecordValue<Page<RecordSummary>>('list-records', { characterId: boundCharacter.current, view: 'active-recollections', ...(after ? { after } : {}) }); check();
     const recent: RecordSummary[] = [];
     const recentRead = new Set<string>();
     if (!after) {
@@ -141,7 +173,7 @@ function App() {
       ])].sort((a,b) => b.localeCompare(a));
       for (const recordId of ids) {
         const value = await readRecordValue<MemoryRecord>('get-record', { recordId }); check();
-        if (value.subscriptionId !== id) throw new DomainError('protocol-error');
+        if (value.observerId !== boundCharacter.current) throw new DomainError('protocol-error');
         recentRead.add(recordId);
         rememberBody(value); fail(`Memory ${recordId}`);
         if (value.status === 'active' && value.kind !== 'transcript-observation') recent.push(value);
@@ -156,29 +188,75 @@ function App() {
       if (bodyCache.current[item.id]?.revision === item.revision) continue;
       try {
         const value = await readRecordValue<MemoryRecord>('get-record', { recordId: item.id }); check();
-        if (value.subscriptionId !== id) throw new DomainError('protocol-error');
+        if (value.observerId !== boundCharacter.current) throw new DomainError('protocol-error');
         rememberBody(value); fail(`Memory ${item.id}`);
         setRecords(old => ({ ...old, items: merge(old.items, [value]).sort((a,b) => b.id.localeCompare(a.id)) }));
       } catch (failure) { check(); fail(`Memory ${item.id}`, failure); }
     }
   };
-  const loadSources = async (id: string, after?: string) => {
-    const page = await readRecordValue<Page<RecordSummary>>('list-records', { subscriptionId: id, view: 'all', ...(after ? { after } : {}) }); check();
+  const loadSources = async (after?: string) => {
+    const page = await readRecordValue<Page<RecordSummary>>('list-records', { characterId: boundCharacter.current, view: 'all', ...(after ? { after } : {}) }); check();
     setSources(old => ({ ...page, items: after ? merge(old?.items ?? [], page.items) : page.items }));
   };
   const loadSubscription = async (id: string) => {
     const domain = client.current!.memory;
     const value = await request<Subscription>(domain, 'get-subscription', { subscriptionId: id });
-    const psy = await request<{ state: Affect | null }>(domain, 'get-affect', { subscriptionId: id });
-    const cycles = await request<{ state: CycleState | null }>(domain, 'get-cycles', { subscriptionId: id });
+    if (value.id !== id || value.observerId !== boundCharacter.current) throw new DomainError('protocol-error');
     const automatic = await request<AutomaticStatus>(domain, 'automatic-status', { subscriptionId: id });
     const extracted = await request<{ state: ExtractionState }>(domain, 'get-extraction', { subscriptionId: id });
-    const cognitive = await request<{ state: CognitionState | null }>(domain, 'get-cognition', { subscriptionId: id }); check();
     recentExtracted.current = { subscriptionId: id, ids: [...extracted.state.recentIds] };
-    setSelected(value); setAffect(psy.state); setCycle(cycles.state); setAutomaticRuntime(automatic); setExtraction(extracted.state); setCognition(cognitive.state); return value;
+    await loadCharacterPsychology(value.observerId);
+    setSelected(value); setAutomaticRuntime(automatic); setExtraction(extracted.state); return value;
+  };
+  const loadGraphIdentities = async (ids:string[]) => {
+    const distinct=[...new Set(ids)].filter(id=>id!==roles.current.narratorId).slice(0,256);
+    const names:Record<string,string>={};
+    const images:Record<string,AssetRef|null>={};
+    const signal=abort.current?.signal??new AbortController().signal;
+    for(let i=0;i<distinct.length;i+=32){
+      check();
+      const chunk=distinct.slice(i,i+32);
+      try {Object.assign(names,Object.fromEntries(await objectLabels(client.current!.bridge,chunk,signal)));}
+      catch {check();}
+    }
+    for(let i=0;i<distinct.length;i+=4){
+      const results=await Promise.allSettled(distinct.slice(i,i+4).map(id=>catalog<Character>(client.current!.characters,'get',{itemId:id})));
+      check();
+      for(const [offset,result] of results.entries()){
+        if(result.status!=='fulfilled'||result.value.id!==distinct[i+offset])continue;
+        const actor=result.value;
+        names[actor.id]=actor.profile.name;
+        images[actor.id]=actor.profile.portrait??null;
+      }
+    }
+    setRelationshipLabels(old=>({...old,...names}));
+    setPortraits(old=>({...old,...images}));
+  };
+  const loadCharacterPsychology = async (id:string) => {
+    const domain=client.current!.memory;
+    const psy=await request<{state:(Affect & CycleState)|null}>(domain,'get-affect',{characterId:id});
+    const cognitive=await request<{state:CognitionState|null}>(domain,'get-cognition',{characterId:id});check();
+    await loadGraphIdentities([id,...(cognitive.state?.value.relationships??[]).map(r=>r.targetId)]);
+    setAffect(psy.state);setCognition(cognitive.state&&{...cognitive.state,value:{...cognitive.state.value,relationships:cognitive.state.value.relationships.filter(r=>r.targetId!==roles.current.narratorId)}});
+  };
+  const loadIncoming = async (observer:string,world:boolean) => {
+    const candidates:string[]=[];
+    let after:string|undefined;
+    do {
+      const page=await catalog<Page<string>>(client.current!.memory,'list-cognition',after?{after}:{});
+      candidates.push(...page.items.filter(id=>!excluded(id)));after=page.next??undefined;
+    }while(after&&candidates.length<=128);
+    const result=await graphRelationships(observer,candidates,async id=>{
+      check();return (await request<{state:CognitionState|null}>(client.current!.memory,'get-cognition',{characterId:id})).state;
+    },world);
+    result.edges=result.edges.filter(e=>!excluded(e.sourceId)&&e.targetId!==roles.current.narratorId);
+    await loadGraphIdentities(result.edges.flatMap(e=>[e.sourceId,e.targetId]));
+    setWorldGraph(world);setIncoming(result.edges);
+    setIncomingNotice(after||result.incomplete?'Network is partial.':'Network loaded.');
   };
   const loadRecord = async (id: string) => {
     const value = await readRecordValue<MemoryRecord>('get-record', { recordId: id }); check();
+    if(value.observerId!==boundCharacter.current)throw new DomainError('protocol-error');
     rememberBody(value);
     if (value.status === 'active' && value.kind !== 'transcript-observation') {
       setRecords(old => ({ ...old, items: merge(old.items, [value]).sort((a,b) => b.id.localeCompare(a.id)) }));
@@ -190,8 +268,8 @@ function App() {
   };
   const clearPair = () => {
     bodyCache.current = {}; recentExtracted.current = null; recentAuthored.current = [];
-    setSelected(null); setRecords(empty()); setSources(null); setBodies({}); setRecord(null); setDraft(''); setAuthoring(false); setEditMode(false);
-    setAffect(null); setCycle(null); setExtraction(null); setCognition(null); setAutomaticRuntime(null); setAppraisal(null); setErrors({}); setNotice('');
+    setSelected(null); setRecords(empty()); setSources(null); setBodies({}); setRecord(null); setDraft(''); setAuthoring(false); setEditMode(false);setPsychEditing(false);
+    setIncoming([]); setIncomingNotice(''); setRelationshipLabels({}); setAffect(null); setExtraction(null); setCognition(null); setAutomaticRuntime(null); setAppraisal(null); setErrors({}); setNotice('');
   };
   const findPair = async (chat: string, observer: string) => {
     let after: string | undefined, found: Subscription | undefined;
@@ -207,13 +285,24 @@ function App() {
     return found;
   };
   const openPair = async (chat: string, observer: string) => {
+    if (observer !== boundCharacter.current) throw new DomainError('protocol-error');
     clearPair(); setConversationId(chat); setObserverId(observer);
-    if (!chat || !observer) return;
+    if (!observer) return;
+    await loadCharacterPsychology(observer);
+    if (!chat) { await loadRecords(null); await loadIncoming(observer,false); return; }
     const found = await findPair(chat, observer);
     if (found) { await loadSubscription(found.id); await loadRecords(found.id); }
+    else await loadRecords(null);
+    await loadIncoming(observer,false);
   };
   const refresh = async () => {
-    await loadEnrollmentPolicy().catch(() => {}); await loadCharacters(); await loadChats(); await loadSubscriptions();
+    await loadCharacter(boundCharacter.current);
+    if (boundCharacter.current === roles.current.playerId) {
+      await loadIncoming(boundCharacter.current,worldGraph);
+      return;
+    }
+    if (excluded(boundCharacter.current)) return;
+    await loadEnrollmentPolicy().catch(() => {}); await loadChats();
     if (selected) { await loadSubscription(selected.id); await loadRecords(selected.id); }
     else await openPair(conversationId, observerId);
   };
@@ -223,11 +312,28 @@ function App() {
       if (!mounted.current) { bridge.dispose(); return; }
       client.current = { bridge, memory: new DomainClient(bridge, 'rintawa/memory/v1'), characters: new DomainClient(bridge, 'rintawa/character/v2'), chats: new DomainClient(bridge, 'rintawa/chat/v1'), scenes: new DomainClient(bridge, 'rintawa/scenes/v2'), roleplay: new DomainClient(bridge, 'rintawa/roleplay/v2') };
       await run(async () => {
-        setReady(true); await loadEnrollmentPolicy().catch(() => {}); await loadCharacters(); const chatPage = await loadChats(); const subs = await loadSubscriptions();
         const initial = bridge.initialState;
-        const chat = typeof initial.conversationId === 'string' ? initial.conversationId : subs.items[0]?.conversationId ?? chatPage.items[0]?.id ?? '';
-        const observer = typeof initial.observerId === 'string' ? initial.observerId : subs.items.find(s => s.conversationId === chat)?.observerId ?? '';
-        await openPair(chat, observer);
+        const bound = initial.characterId;
+        if (typeof bound !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(bound)) throw new Error('Open Psychology from a Character profile.');
+        boundCharacter.current = bound;
+        await loadCharacter(bound);
+        try { roles.current=await request(client.current!.roleplay,'get-roles'); } catch(failure) { if(!['not-found','unavailable','no-provider','not-supported'].includes(code(failure))) throw failure; }
+        if(excluded(bound)){
+          setExcludedRole(bound===roles.current.narratorId?'Narrator':'Player');
+          setObserverId(bound);setReady(true);
+          if(bound===roles.current.playerId)await loadIncoming(bound,false);
+          return;
+        }
+        setReady(true); await loadEnrollmentPolicy().catch(() => {});
+        const chatPage = await loadChats();
+        let after: string | undefined, firstChat: string | undefined;
+        do {
+          const page = await loadSubscriptions(after);
+          firstChat = page.items.find(s => s.observerId === bound)?.conversationId;
+          after = page.next ?? undefined;
+        } while (!firstChat && after);
+        const chat = typeof initial.conversationId === 'string' ? initial.conversationId : firstChat ?? chatPage.items[0]?.id ?? '';
+        await openPair(chat, bound);
       });
     }).catch(error => fail('Connection', error));
     return () => { mounted.current = false; abort.current?.abort(); if (!running.current) dispose(); };
@@ -236,7 +342,7 @@ function App() {
     if (!ready || !selected) return;
     const id = selected.id, controller = new AbortController(); let active = true, inFlight = false, lastReport = '';
     const poll = async () => {
-      if (inFlight || running.current || editing.current || document.visibilityState !== 'visible' || !client.current) return;
+      if (inFlight || running.current || editing.current || document.visibilityState !== 'visible' || !client.current || !client.current.bridge.visible) return;
       inFlight = true;
       try {
         const value = await client.current.memory.request<AutomaticStatus>('automatic-status', { subscriptionId: id }, controller.signal);
@@ -255,7 +361,7 @@ function App() {
   useEffect(() => {
     if (!ready || !enrollmentPolicy?.enabled || selected || !conversationId || !observerId) return;
     const timer = setInterval(() => {
-      if (running.current || editing.current || document.visibilityState !== 'visible') return;
+      if (running.current || editing.current || document.visibilityState !== 'visible' || !client.current?.bridge.visible) return;
       void run(async () => {
         const found = await findPair(conversationId, observerId);
         if (found) { await loadSubscription(found.id); await loadRecords(found.id); }
@@ -283,6 +389,7 @@ function App() {
   const reconcile = async (capture: Unknown) => {
     try {
       if (capture.kind === 'policy') { await loadEnrollmentPolicy(); }
+      else if (capture.kind === 'character') { if(capture.id===boundCharacter.current)await loadCharacterPsychology(capture.id);else await request(client.current!.memory,'get-cognition',{characterId:capture.id}); }
       else if (capture.kind === 'subscription') { const sub = await loadSubscription(capture.id); setObserverId(sub.observerId); setConversationId(sub.conversationId); await loadRecords(capture.id); await loadSubscriptions(); }
       else {
         const item = await readRecordValue<MemoryRecord>('get-record', { recordId: capture.id }); check();
@@ -300,9 +407,9 @@ function App() {
     if (!selected) return; const captured = selected;
     void run(async () => { await mutate(method, { subscriptionId: captured.id, expectedRevision: captured.revision, ...extra }, captureSub(captured), async () => { await loadSubscription(captured.id); await loadRecords(captured.id); }); });
   };
-  const affectAction = (method: string, extra: Record<string, unknown>) => {
-    if (!selected) return; const captured = selected;
-    void run(async () => { await mutate(method, { subscriptionId: captured.id, ...extra }, captureSub(captured), async () => { await loadSubscription(captured.id); if (record) await loadRecord(record.id); }); });
+  const affectAction = (method: string, extra: Record<string, unknown>, confirmed?:()=>void) => {
+    const id=boundCharacter.current; if(!id)return;
+    void run(async () => { await mutate(method, {characterId:id,...extra}, {id,kind:'character'}, async()=>{await loadCharacterPsychology(id);if(record)await loadRecord(record.id);confirmed?.();}); });
   };
   const savePolicy = (enabled: boolean, targetMessages: number) => {
     if (!selected) return; let captured = selected;
@@ -351,7 +458,7 @@ function App() {
         isDuplicate: isDuplicateSubscription,
         progress,
       });
-      if (enabled?.length) await openPair(conversation, observerId || enabled[0]);
+      if (enabled?.length) await openPair(conversation, boundCharacter.current);
     });
   };
   const updateRecord = (status: RecordSummary['status'], body: string) => {
@@ -362,31 +469,73 @@ function App() {
     }); });
   };
   const locked = !ready || busy || !!unknown, pairLocked = locked || authoring || editMode;
-  const name = (id: string) => characters.items.find(item => item.id === id)?.profile.name ?? 'Character';
+  const name = (id: string) => (character?.id === id ? character.profile.name : undefined) ?? relationshipLabels[id] ?? id.slice(0, 8);
   const characterName = name(observerId);
   const visibleRecords = records.items.filter(item => item.status === 'active' && item.kind !== 'transcript-observation');
-  const state = cycle?.enabled ? cycle : affect?.enabled ? affect : null;
+  const state = affect?.enabled ? affect : null;
   const report = automaticRuntime?.report;
-  const mood = state ? `${state.stress >= 60 ? 'Tense' : state.activation >= 60 ? 'Energised' : 'Calm'}${state.valence < -25 ? ', low mood' : state.valence > 25 ? ', positive mood' : ', neutral mood'}` : 'No mood analysis enabled';
   const recordLimit = record?.kind === 'extracted' ? 4096 : maxBody;
   const editor = <div className="memory-editor"><label className="sr-only" htmlFor="memory-body">Memory text</label><textarea id="memory-body" autoFocus value={draft} disabled={locked} onChange={e => setDraft(e.target.value)}/><small>{byteLength(draft)} / {recordLimit} UTF-8 bytes</small>
     {record && errors.action && <><Button disabled={locked} onClick={() => { const id = record.id; void run(async () => { const saved = await readRecordValue<MemoryRecord>('get-record', { recordId: id }); check(); setRecord(saved); rememberBody(saved); setNotice('Saved version reloaded; your draft is unchanged. Review before saving again.'); }); }}>Check saved version, keep draft</Button><details><summary>Last loaded saved text</summary><p className="memory-body">{record.body}</p></details></>}
     <div className="actions"><Button className="primary" disabled={locked || !draft.trim() || byteLength(draft) > recordLimit || !!record && draft === record.body} onClick={() => {
       if (record) { updateRecord(record.status, draft); return; }
-      if (!selected) return; const binding = selected.id, body = draft;
-      void run(async () => { const [id] = await client.current!.memory.allocate(1); await mutate('begin-create-authored', { subscriptionId: binding, recordId: id, body }, { id, kind: 'record' }, async () => { await loadRecords(binding); await loadRecord(id); }); });
+      const binding = selected?.id??null, body = draft;
+      void run(async () => { const [id] = await client.current!.memory.allocate(1); await mutate('begin-create-authored', { characterId: boundCharacter.current, recordId: id, body }, { id, kind: 'record' }, async () => { await loadRecords(binding); await loadRecord(id); }); });
     }}>Save memory</Button><Button disabled={busy || !!unknown} onClick={() => { setDraft(record?.body ?? ''); setEditMode(false); setAuthoring(false); }}>Cancel</Button></div>
   </div>;
+  if(excludedRole==='Narrator')return <main className="memory"><p className="memory-empty">The narrator has no simulated psychology.</p></main>;
+  const player=excludedRole==='Player';
   return <main className="memory">
-    <header><h1>Psychology</h1><small>Memory and mood in this story</small></header>
+    {!player&&<nav className="psy-navigation" aria-label="Psychology sections" role="tablist">{(['overview','personality','cognition','memory'] as const).map(tab=><button key={tab} role="tab" aria-selected={section===tab} disabled={authoring||editMode||psychEditing||!!unknown} onClick={()=>setSection(tab)}>{tab==='overview'?'Overview':tab==='cognition'?'Mind':tab[0].toUpperCase()+tab.slice(1)}</button>)}</nav>}
+    {!ready && <Status>Connecting…</Status>}{notice && <Status>{notice}</Status>}
+    {Object.entries(errors).filter(([, error]) => error).map(([key, error]) => <Status key={key} error>{key.startsWith('Memory ') ? 'Could not load a memory' : key}: {error}</Status>)}
+    {Object.values(errors).some(Boolean) && <Button disabled={locked || editing.current} onClick={() => void run(refresh)}>Retry loading</Button>}
+    {unknown && <section className="memory-unknown"><h2>Check an unconfirmed change</h2><p>Do not repeat the change until you have checked the saved state.</p><div className="actions"><Button disabled={busy} onClick={() => void run(() => reconcile(unknown))}>Check saved state</Button><Button disabled={busy || !unknown.reconciled} onClick={() => { setUnknown(null); setNotice('Saved state reviewed. Your next change will be a new action.'); }}>I have reviewed it</Button></div><details><summary>Operation details</summary><small>{JSON.stringify(unknown)}</small></details></section>}
+    {ready&&section==='overview'&&<>
+      <div className={player?"psychology-dashboard player-relationships":"psychology-dashboard"}>
+        {!player&&<section><h2>Emotional state</h2><EmotionMap state={state} baseline={affect?.settings.baseline} history={affect?.history}/>{(cognition?.value.activeGoal||cognition?.value.tension)&&<div className="psych-overview-summary">
+        {cognition.value.activeGoal&&<p><small>Current goal</small>{cognition.value.activeGoal}</p>}
+        {cognition.value.tension&&<p><small>Inner conflict</small>{cognition.value.tension}</p>}
+      </div>}</section>}
+        <section><h2>Relationships <span className="graph-scope"><Button aria-pressed={!worldGraph} disabled={locked} onClick={()=>void run(()=>loadIncoming(observerId,false))}>Local</Button><Button aria-pressed={worldGraph} disabled={locked} onClick={()=>void run(()=>loadIncoming(observerId,true))}>World</Button></span></h2><small className={incomingNotice.includes("partial")?"":"sr-only"} role="status">{incomingNotice}</small><RelationshipGraph canSelect={id=>id!==observerId&&Object.hasOwn(portraits,id)} onSelect={id=>void client.current?.bridge.request('ui.slot.notify',{state:{action:'select-character',characterId:id}}).catch(e=>fail('action',e))} client={client.current?.bridge} excluded={[roles.current.narratorId??'']} key={observerId+String(worldGraph)} observer={{id:observerId,label:characterName}} relationships={cognition?.value.relationships ?? []} incoming={incoming} label={name} world={worldGraph} avatar={id=>client.current&&portraits[id]?<AssetImage client={client.current.bridge} reference={portraits[id]} alt="" className="graph-portrait" viewable={false} fallback={name(id).slice(0,1).toUpperCase()}/>:null} disabled={pairLocked} onSave={player?undefined:(relation,confirmed)=>{if(relation.targetId===roles.current.narratorId){fail('action',new Error('Narrator cannot be a relationship target.'));return;}const value=cognition?.value??emptyCognition();affectAction('begin-configure-cognition',{expectedStateRevision:cognition?.revision??null,enabled:cognition?.enabled??false,value:{...value,relationships:[...value.relationships.filter(r=>r.targetId!==relation.targetId&&r.targetId!==roles.current.narratorId),relation]}},confirmed)}}/></section>
+      </div>
+</>}
+    {ready&&section==='cognition'&&<>
+      <section className="memory-cognition"><h2>Cognition &amp; drives <Button disabled={locked||psychEditing} onClick={()=>setPsychEditing(true)}>Edit</Button></h2>
+        {psychEditing&&<CognitionEditor state={cognition} disabled={locked} onClose={()=>setPsychEditing(false)} onSave={(value,revision)=>affectAction('begin-configure-cognition',{expectedStateRevision:revision,enabled:cognition?.enabled??false,value})}/>}
+        <label className="memory-toggle"><span><strong>Update private cognition</strong><small>Update beliefs, motives and goals from story events.</small></span><input type="checkbox" role="switch" aria-label="Update private cognition" checked={!!cognition?.enabled} disabled={pairLocked} onChange={() => affectAction('begin-configure-cognition', { expectedStateRevision: cognition?.revision ?? null, enabled: !cognition?.enabled, value:null })}/></label>
+        {cognition&&!psychEditing&&<div className="mind-summary">{([['Active goal',cognition.value.activeGoal],['Focus',cognition.value.focus],['Internal conflict',cognition.value.tension]] as const).filter(([,v])=>v).map(([k,v])=><div key={k}><small>{k}</small><p>{v}</p></div>)}{(['goals','needs','motives','beliefs'] as const).filter(k=>cognition.value[k].length).map(k=><div key={k}><small>{k}</small><ul>{cognition.value[k].map((v,i)=><li key={i}>{v}</li>)}</ul></div>)}</div>}
+        {!psychEditing&&(!cognition||!['activeGoal','focus','tension'].some(k=>cognition.value[k as 'activeGoal'])&&!(['goals','needs','motives','beliefs'] as const).some(k=>cognition.value[k].length))&&<p className="memory-empty">No thoughts or goals yet.</p>}
+      </section></>}
+    {ready&&section==='personality'&&<>        <CycleControls key={observerId} state={affect} disabled={pairLocked} onConfigure={(enabled, settings) => affectAction('begin-configure-cycles', { expectedStateRevision: affect?.revision ?? null, enabled, settings })}/>
+        <details><summary>Authored mood and simulation time</summary><AffectControls state={affect} disabled={pairLocked} onToggle={() => affectAction('begin-set-affect', { expectedStateRevision: affect?.revision ?? null, enabled: !affect?.enabled })} onAdvance={seconds => affectAction('begin-advance-affect', { expectedStateRevision: affect!.revision, elapsedSeconds: seconds })}/></details>
+</>}
+    {ready&&section==='memory'&&<>      <div className="memory-overview">
+        <section className="memory-recollections"><h2><span className="sr-only">Memories</span><Button aria-label="Add memory" title="Add memory" disabled={locked || editMode || authoring} onClick={() => { setRecord(null); setDraft(''); setAuthoring(true); }}>+</Button></h2>
+          {authoring && editor}
+          <div className="memory-list">{visibleRecords.length === 0 && <p className="memory-empty">{records.next ? 'No memories on this page' : 'No memories yet'}</p>}{visibleRecords.map(item => {
+            const value = bodies[item.id], expanded = record?.id === item.id;
+            return <article className="memory-entry" key={item.id}><button className="memory-preview" aria-expanded={expanded} disabled={locked || authoring || editMode} onClick={() => { if (expanded) setRecord(null); else void run(async () => { await loadRecord(item.id); }); }}><span aria-hidden="true">{expanded ? '▾' : '▸'}</span><span>{value ? value.body : 'Memory text unavailable — open to retry'}</span></button>
+              {expanded && <div className="memory-expanded">{editMode ? editor : <><p className="memory-body">{record.body}</p><small>{item.kind === 'authored' ? 'Written by you' : item.authorEdited ? 'Extracted from a conversation · edited by you' : 'Extracted from a conversation'}</small><div className="actions memory-record-actions"><Button aria-label="Edit memory" title="Edit memory" disabled={locked} onClick={() => { setDraft(record.body); setEditMode(true); }}>✎</Button><Button aria-label="Delete memory" title="Delete memory" disabled={locked} onClick={() => updateRecord('suppressed', record.body)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></Button></div></>}</div>}
+            </article>;
+          })}</div>
+          {records.next && <Button disabled={locked || editMode || authoring} onClick={() => void run(() => loadRecords(selected?.id??null, records.next!))}>Load more memories</Button>}
+        </section>
+
+
+      </div>
+        <details><summary>Source records and removed memories</summary><section><small>Deleting a memory removes it from active recall. Source evidence and the removed record remain available here.</small>{sources?.items.map(item => <Button key={item.id} disabled={locked || authoring || editMode} onClick={() => void run(async () => { await loadRecord(item.id); })}>{item.kind} · {item.status} · {item.id.slice(0, 8)}</Button>)}{!sources && <Button disabled={locked} onClick={() => void run(() => loadSources())}>Load source records</Button>}{sources?.next && <Button disabled={locked} onClick={() => void run(() => loadSources(sources.next!))}>Load more source records</Button>}
+          {record && <div className="memory-source"><h3>Selected record</h3><p className="memory-body">{record.body}</p><small>{record.id} · revision {record.revision} · {record.status}</small>{record.evidence && <pre>{JSON.stringify(record.evidence, null, 2)}</pre>}{record.provenance && <pre>{JSON.stringify(record.provenance, null, 2)}</pre>}{record.status === 'suppressed' && <Button disabled={locked} onClick={() => updateRecord('active', record.body)}>Restore memory</Button>}{record.kind !== 'extracted' && <AppraisalControls relationships={cognition?.value.relationships??[]} label={name} key={record.id} state={affect} appraisal={appraisal} recordRevision={record.revision} disabled={locked || record.status !== 'active'} onAppraise={(seconds, deltas: Deltas) => affectAction('begin-appraise', { recordId: record.id, expectedRecordRevision: record.revision, expectedStateRevision: affect!.revision, elapsedSeconds: seconds, deltas })}/>}</div>}
+        </section></details>
+</>}
+    {ready&&section==='memory'&&<details className="memory-source-settings"><summary>Event sources</summary>
     <nav className="memory-path" aria-label="Memory context">
-      <label><small>Conversation</small><select aria-label="Conversation" disabled={pairLocked} value={conversationId} onChange={e => {
+      <label><small>Event source</small><select aria-label="Conversation" disabled={pairLocked} value={conversationId} onChange={e => {
         const chat = e.target.value;
-        const observer = subscriptions.items.find(s => s.conversationId === chat)?.observerId ?? '';
+        const observer = boundCharacter.current;
         void run(() => openPair(chat, observer));
       }}><option value="">Choose conversation</option>{conversationId && !chats.items.some(c => c.id === conversationId) && <option value={conversationId}>Current conversation</option>}{chats.items.map(item => <option key={item.id} value={item.id}>{item.conversation.title}</option>)}</select></label>
-      <label><small>Character</small><select aria-label="Character" disabled={pairLocked || !conversationId} value={observerId} onChange={e => void run(() => openPair(conversationId, e.target.value))}><option value="">Choose character</option>{observerId && !characters.items.some(c => c.id === observerId) && <option value={observerId}>Current character</option>}{characters.items.map(item => <option key={item.id} value={item.id}>{item.profile.name}</option>)}</select></label>
-      {(characters.next || chats.next) && <details><summary>More choices</summary><div className="actions">{chats.next && <Button disabled={pairLocked} onClick={() => void run(async () => { await loadChats(chats.next!); })}>Load more conversations</Button>}{characters.next && <Button disabled={pairLocked} onClick={() => void run(async () => { await loadCharacters(characters.next!); })}>Load more characters</Button>}</div></details>}
+      {chats.next && <Button disabled={pairLocked} onClick={() => void run(async () => { await loadChats(chats.next!); })}>Load more conversations</Button>}
     </nav>
     {enrollmentPolicyError && <section><Status error>Automatic default policy unavailable: {enrollmentPolicyError}. Existing subscription controls remain available.</Status><Button disabled={pairLocked} onClick={() => void run(async () => { await loadEnrollmentPolicy(); })}>Retry policy read</Button></section>}
     {(enrollmentPolicy || conversationId) && <details className="memory-setup">
@@ -396,42 +545,17 @@ function App() {
         {conversationId && <ScenePsychologyControls key={conversationId} disabled={pairLocked} onEnable={setupScenePsychology}/>}
       </div>
     </details>}
-    {!ready && <Status>Connecting…</Status>}{notice && <Status>{notice}</Status>}
-    {Object.entries(errors).filter(([, error]) => error).map(([key, error]) => <Status key={key} error>{key.startsWith('Memory ') ? 'Could not load a memory' : key}: {error}</Status>)}
-    {Object.values(errors).some(Boolean) && <Button disabled={locked || editing.current} onClick={() => void run(refresh)}>Retry loading</Button>}
-    {unknown && <section className="memory-unknown"><h2>Check an unconfirmed change</h2><p>Do not repeat the change until you have checked the saved state.</p><div className="actions"><Button disabled={busy} onClick={() => void run(() => reconcile(unknown))}>Check saved state</Button><Button disabled={busy || !unknown.reconciled} onClick={() => { setUnknown(null); setNotice('Saved state reviewed. Your next change will be a new action.'); }}>I have reviewed it</Button></div><details><summary>Operation details</summary><small>{JSON.stringify(unknown)}</small></details></section>}
     {selected ? <>
-      <div className="memory-heading"><div><h2>{characterName}’s psychology</h2><small role="status">{busy ? 'Updating…' : !selected.enabled ? 'Memory paused' : report?.status === 'pending' ? 'Updating after a reply…' : report?.result?.status === 'waiting' ? `${report.result.available ?? 0} new messages · waiting for ${report.result.target}` : report?.result?.status === 'failed' ? 'An update needs attention' : 'Ready'}</small></div><Button className="primary" disabled={locked || !selected.enabled || editing.current} onClick={() => startSubMutation('begin-process')}>Update now</Button></div>
-      <div className="memory-overview">
-        <section className="memory-recollections"><h2>What {characterName} remembers<Button aria-label="Add memory" title="Add memory" disabled={locked || editMode || authoring} onClick={() => { setRecord(null); setDraft(''); setAuthoring(true); }}>+</Button></h2><small>Personal recollections, which may be mistaken. Opening them does not call AI.</small>
-          {authoring && editor}
-          <div className="memory-list">{visibleRecords.length === 0 && <p className="memory-empty">{records.next ? 'No active memories in this part of history. Load more to continue.' : extraction?.settings.enabled ? 'No memories yet. They will appear as the character observes the story.' : 'No memories yet. Add one with +, or enable memory extraction in Advanced settings.'}</p>}{visibleRecords.map(item => {
-            const value = bodies[item.id], expanded = record?.id === item.id;
-            return <article className="memory-entry" key={item.id}><button className="memory-preview" aria-expanded={expanded} disabled={locked || authoring || editMode} onClick={() => { if (expanded) setRecord(null); else void run(async () => { await loadRecord(item.id); }); }}><span aria-hidden="true">{expanded ? '▾' : '▸'}</span><span>{value ? value.body : 'Memory text unavailable — open to retry'}</span></button>
-              {expanded && <div className="memory-expanded">{editMode ? editor : <><p className="memory-body">{record.body}</p><small>{item.kind === 'authored' ? 'Written by you' : item.authorEdited ? 'Extracted from this conversation · edited by you' : 'Extracted from this conversation'}</small><div className="actions memory-record-actions"><Button aria-label="Edit memory" title="Edit memory" disabled={locked} onClick={() => { setDraft(record.body); setEditMode(true); }}>✎</Button><Button aria-label="Delete memory" title="Delete memory" disabled={locked} onClick={() => updateRecord('suppressed', record.body)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></Button></div></>}</div>}
-            </article>;
-          })}</div>
-          {records.next && <Button disabled={locked || editMode || authoring} onClick={() => void run(() => loadRecords(selected.id, records.next!))}>Load more memories</Button>}
-        </section>
-        <section className="memory-mood"><h2>How {characterName} feels</h2><p className="mood-label">{mood}</p>{state && <div className="mood-bars">{[{ label: 'Mood', value: state.valence, min: -100 }, { label: 'Energy', value: state.activation, min: 0 }, { label: 'Stress', value: state.stress, min: 0 }].map(axis => <label key={axis.label}><span>{axis.label}</span><meter min={axis.min} max={100} value={axis.value} aria-label={axis.label}/><small>{axis.value}</small></label>)}</div>}<small>Fictional emotional state. Configure analysis or author adjustments below.</small></section>
-      </div>
-      <section className="memory-cognition"><h2>What {characterName} thinks and wants</h2>
-        <label className="memory-toggle"><span><strong>Update private cognition</strong><small>Interpret the next batch of dialogue using this character's authored identity and prior beliefs. Uses the same AI call as enabled memory and mood analysis; no extra call. Turning this off keeps saved interpretations.</small></span><input type="checkbox" role="switch" aria-label="Update private cognition" checked={!!cognition?.enabled} disabled={pairLocked} onChange={() => affectAction('begin-configure-cognition', { expectedSubscriptionRevision: selected.revision, expectedStateRevision: cognition?.revision ?? null, enabled: !cognition?.enabled })}/></label>
-        {cognition && <><dl><dt>Active goal</dt><dd>{cognition.value.activeGoal || '—'}</dd><dt>Immediate focus</dt><dd>{cognition.value.focus || '—'}</dd><dt>Internal tension</dt><dd>{cognition.value.tension || '—'}</dd></dl><h3>Beliefs</h3>{cognition.value.beliefs.length ? <ul>{cognition.value.beliefs.map((belief, i) => <li key={i}>{belief}</li>)}</ul> : <p>No beliefs inferred yet.</p>}<h3>Personal relationships</h3>{cognition.value.relationships.length ? cognition.value.relationships.map(r => <article key={r.targetId}><strong>{characters.items.find(c => c.id === r.targetId)?.profile.name ?? r.targetId}</strong><p>{r.perception}</p><p>{r.stance}</p>{r.unresolvedTension && <p>Unresolved: {r.unresolvedTension}</p>}<small>{r.targetId}</small></article>) : <p>No relationships inferred yet.</p>}<small>Private interpretations, not shared knowledge or established facts · revision {cognition.revision}</small></>}
-      </section>
+      <div className="memory-heading"><div><h2>Event processing</h2><small role="status">{busy ? 'Updating…' : !selected.enabled ? 'Memory paused' : report?.status === 'pending' ? 'Updating after a reply…' : report?.result?.status === 'waiting' ? `${report.result.available ?? 0} new messages · waiting for ${report.result.target}` : report?.result?.status === 'failed' ? 'An update needs attention' : 'Ready'}</small></div><Button className="primary" disabled={locked || !selected.enabled || editing.current} onClick={() => startSubMutation('begin-process')}>Update now</Button></div>
       <section><label className="memory-toggle"><span><strong>Use in {characterName}'s replies</strong><small>Send eligible memories, private cognition and mood through Narrator to the configured AI when generating a reply. Stored memories stay here when off.</small></span><input type="checkbox" role="switch" aria-label="Use memories and mood in replies" checked={!!selected.narrationEnabled} disabled={locked || editMode || authoring} onChange={() => startSubMutation('begin-set-narration', { enabled: !selected.narrationEnabled })}/></label></section>
-      <AutomaticControls key={selected.id} enabled={!!selected.automaticEnabled} runtime={automaticRuntime} disabled={locked || editMode || authoring} onSave={savePolicy} usesAI={!!extraction?.settings.enabled || !!cycle?.enabled || !!cognition?.enabled}/>
+      <AutomaticControls key={selected.id} enabled={!!selected.automaticEnabled} runtime={automaticRuntime} disabled={locked || editMode || authoring} onSave={savePolicy} usesAI={!!extraction?.settings.enabled || !!affect?.automaticEnabled || !!cognition?.enabled}/>
       <details className="memory-advanced"><summary>Advanced settings and sources</summary><div className="memory-advanced-content">
         <section><h2>Memory in this conversation</h2><Button disabled={pairLocked} onClick={() => startSubMutation('begin-set-enabled', { enabled: !selected.enabled })}>{selected.enabled ? 'Pause memory' : 'Resume memory'}</Button><small>Pausing keeps saved memories and stops processing and narration context for this pair.</small></section>
         <ExtractionControls key={selected.id} state={extraction} disabled={pairLocked} onConfigure={settings => startSubMutation('begin-configure-extraction', { settings })}/>
-        <CycleControls key={selected.id} state={cycle} disabled={pairLocked} onConfigure={(enabled, settings) => affectAction('begin-configure-cycles', { expectedSubscriptionRevision: selected.revision, expectedStateRevision: cycle?.revision ?? null, enabled, settings })}/>
-        <details><summary>Authored mood and simulation time</summary><AffectControls state={affect} disabled={pairLocked || !!cycle?.enabled} onToggle={() => affectAction('begin-set-affect', { expectedSubscriptionRevision: selected.revision, expectedStateRevision: affect?.revision ?? null, enabled: !affect?.enabled })} onAdvance={seconds => affectAction('begin-advance-affect', { expectedStateRevision: affect!.revision, elapsedSeconds: seconds })}/></details>
-        <details><summary>Source records and removed memories</summary><section><small>Deleting a memory removes it from active recall. Source evidence and the removed record remain available here.</small>{sources?.items.map(item => <Button key={item.id} disabled={locked || authoring || editMode} onClick={() => void run(async () => { await loadRecord(item.id); })}>{item.kind} · {item.status} · {item.id.slice(0, 8)}</Button>)}{!sources && <Button disabled={locked} onClick={() => void run(() => loadSources(selected.id))}>Load source records</Button>}{sources?.next && <Button disabled={locked} onClick={() => void run(() => loadSources(selected.id, sources.next!))}>Load more source records</Button>}
-          {record && <div className="memory-source"><h3>Selected record</h3><p className="memory-body">{record.body}</p><small>{record.id} · revision {record.revision} · {record.status}</small>{record.evidence && <pre>{JSON.stringify(record.evidence, null, 2)}</pre>}{record.provenance && <pre>{JSON.stringify(record.provenance, null, 2)}</pre>}{record.status === 'suppressed' && <Button disabled={locked} onClick={() => updateRecord('active', record.body)}>Restore memory</Button>}{record.kind !== 'extracted' && <AppraisalControls key={record.id} state={affect} appraisal={appraisal} recordRevision={record.revision} disabled={locked || !!cycle?.enabled || record.status !== 'active'} onAppraise={(seconds, deltas: Deltas) => affectAction('begin-appraise', { recordId: record.id, expectedRecordRevision: record.revision, expectedStateRevision: affect!.revision, elapsedSeconds: seconds, deltas })}/>}</div>}
-        </section></details>
         <details><summary>Processing details</summary><section><small>Subscription {selected.id} · revision {selected.revision}<br/>Checkpoint {selected.lastEntryId ?? 'Not processed'}</small><pre>{JSON.stringify(automaticRuntime?.report ?? null, null, 2)}</pre><small>Recent activity resets after restart. A missing result does not prove success. Update now processes one bounded batch; repeat explicitly for remaining history.</small></section></details>
       </div></details>
-    </> : <section className="memory-empty"><h2>{conversationId && observerId ? `Give ${characterName} a memory in this story` : 'Choose a conversation and character'}</h2><p>Each character has their own memories and mood in each conversation.</p>{enrollmentPolicy?.enabled && <small>Eligible new scene actors are configured automatically in the background. This panel updates when a subscription becomes available.</small>}{conversationId && observerId && <Button className="primary" disabled={locked || Object.values(errors).some(Boolean)} onClick={createPair}>Set up memory</Button>}</section>}
+    </> : <section className="memory-empty"><h2>{conversationId && observerId ? `Connect ${characterName} to this conversation` : 'Choose a conversation source'}</h2><p>Mood and cognition are shared by this character across conversations. Choose a source to process events.</p>{enrollmentPolicy?.enabled && <small>Eligible new scene actors are configured automatically in the background. This panel updates when a subscription becomes available.</small>}{conversationId && observerId && <Button className="primary" disabled={locked || Object.values(errors).some(Boolean)} onClick={createPair}>Set up memory</Button>}</section>}
+    </details>}
   </main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

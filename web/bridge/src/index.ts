@@ -149,6 +149,7 @@ export class Client {
   visible = true;
   onVisibilityChanged(handler: () => void): () => void { this.#visibilityListeners.add(handler); return () => { this.#visibilityListeners.delete(handler); }; }
   visibilityChanged(visible: boolean): void { if (this.visible === visible) return; this.visible = visible; for (const handler of this.#visibilityListeners) handler(); }
+  #slotMessages = new Map<string,(value:ViewState)=>void>();
   #slots = new Map<string, () => void>();
   onPermissionsChanged(handler: () => void): () => void { this.#policyListeners.add(handler); return () => { this.#policyListeners.delete(handler); }; }
   permissionsChanged(): void { if (!this.#closed) for (const handler of this.#policyListeners) handler(); }
@@ -301,8 +302,9 @@ export class Client {
     }
   }
   async views(): Promise<View[]> { return await this.request('ui.views') as View[]; }
+  slotMessage(slot:string,value:ViewState):void { this.#slotMessages.get(slot)?.(value); }
   slotClosed(slot: string): void { this.#slots.get(slot)?.(); this.#slots.delete(slot); }
-  async mountView(view: View, element: HTMLElement, state: ViewState = {}, onClosed: () => void = () => {}): Promise<{ close: () => Promise<void> }> {
+  async mountView(view: View, element: HTMLElement, state: ViewState = {}, onClosed: () => void = () => {}, onMessage?: (value:ViewState)=>void): Promise<{ close: () => Promise<void> }> {
     if (!viewState(state)) throw new BridgeError('invalid-request', 'not-started');
     const slot = [...crypto.getRandomValues(new Uint8Array(12))].map(v => v.toString(16).padStart(2, '0')).join('');
     const ancestors: HTMLElement[] = [];
@@ -345,8 +347,9 @@ export class Client {
       });
     };
     const observer = new ResizeObserver(update);
-    const cleanup = () => { if (closed) return; closed = true; observer.disconnect(); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); this.#slots.delete(slot); onClosed(); };
+    const cleanup = () => { if (closed) return; closed = true; observer.disconnect(); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); this.#slots.delete(slot); this.#slotMessages.delete(slot); onClosed(); };
     this.#slots.set(slot, cleanup);
+    if(onMessage)this.#slotMessages.set(slot,onMessage);
     try {
       await this.request('ui.slot.mount', { slot, reference: { instanceId: view.restoreKey.instanceId, componentId: view.restoreKey.componentId, activation: view.activation }, ...geometry(), state });
       if (closed || this.#closed) { void closeSlot().catch(() => {}); throw new BridgeError('channel-closed'); }
@@ -461,6 +464,7 @@ export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => 
           try { present(value.theme, value.revision); } catch { dispose(); }
         } else if (record(value) && value.v === 1 && value.type === 'visibility' && typeof value.visible === 'boolean') client.visibilityChanged(value.visible);
         else if (record(value) && value.v === 1 && value.type === 'permissions-changed') client.permissionsChanged();
+        else if (record(value) && value.v === 1 && value.type === 'slot-message' && typeof value.slot === 'string' && viewState(value.state)) client.slotMessage(value.slot,value.state);
         else if (record(value) && value.v === 1 && value.type === 'slot-closed' && typeof value.slot === 'string') client.slotClosed(value.slot);
         else if (record(value) && value.v === 1 && value.type === 'close') dispose();
         else rpc.accept(value);
@@ -764,6 +768,14 @@ export class RootBridge {
     // Releasing a bound child is idempotent and needs no fresh catalog authority.
     if (method === 'ui.slot.close' || method === 'ui.slot.clear') return this.#slot(binding, method, args, []);
     if (binding.parent) { await this.list(); if (binding.closed) throw new BridgeError('channel-closed', 'not-started'); }
+    if(method==='ui.slot.notify'){
+      if(!binding.parent || Object.keys(args).length!==1 || !viewState(args.state))throw new BridgeError('invalid-request','not-started');
+      const owner=binding.parent;
+      const entry=[...owner.slots].find(([,s])=>s.frame===binding.frame);
+      if(!entry||owner.closed||!owner.port)throw new BridgeError('channel-closed','not-started');
+      owner.port.postMessage({v:1,type:'slot-message',slot:entry[0],state:args.state});
+      return null;
+    }
     if (method === 'ui.open-view') return this.#openView(binding, args);
     if (method === 'ui.close-view') {
       if (Object.keys(args).length || binding.parent || !binding.onCloseRequest) throw new BridgeError('invalid-request','not-started');

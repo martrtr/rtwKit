@@ -39,13 +39,13 @@ enum Call {
         enabled: bool,
     },
     GetCognition {
-        subscription_id: Uuid,
+        character_id: Uuid,
     },
     BeginConfigureCognition {
-        subscription_id: Uuid,
-        expected_subscription_revision: String,
+        character_id: Uuid,
         expected_state_revision: Option<String>,
         enabled: bool,
+        value: Option<cognition::Cognition>,
     },
     GetExtraction {
         subscription_id: Uuid,
@@ -74,30 +74,25 @@ enum Call {
         expected_revision: String,
         enabled: bool,
     },
-    GetCycles {
-        subscription_id: Uuid,
-    },
     BeginConfigureCycles {
-        subscription_id: Uuid,
-        expected_subscription_revision: String,
+        character_id: Uuid,
         expected_state_revision: Option<String>,
         enabled: bool,
         settings: cycles::Settings,
     },
     GetAffect {
-        subscription_id: Uuid,
+        character_id: Uuid,
     },
     GetAppraisal {
         record_id: Uuid,
     },
     BeginSetAffect {
-        subscription_id: Uuid,
-        expected_subscription_revision: String,
+        character_id: Uuid,
         expected_state_revision: Option<String>,
         enabled: bool,
     },
     BeginAppraise {
-        subscription_id: Uuid,
+        character_id: Uuid,
         record_id: Uuid,
         expected_state_revision: String,
         expected_record_revision: String,
@@ -105,7 +100,7 @@ enum Call {
         deltas: affect::Deltas,
     },
     BeginAdvanceAffect {
-        subscription_id: Uuid,
+        character_id: Uuid,
         expected_state_revision: String,
         elapsed_seconds: u32,
     },
@@ -122,6 +117,10 @@ enum Call {
     Allocate {
         count: u32,
     },
+    ListCognition {
+        #[serde(default)]
+        after: Option<Uuid>,
+    },
     ListSubscriptions {
         #[serde(default)]
         after: Option<Uuid>,
@@ -130,7 +129,7 @@ enum Call {
         subscription_id: Uuid,
     },
     ListRecords {
-        subscription_id: Uuid,
+        character_id: Uuid,
         #[serde(default)]
         after: Option<Uuid>,
         #[serde(default)]
@@ -154,7 +153,7 @@ enum Call {
         expected_revision: String,
     },
     BeginCreateAuthored {
-        subscription_id: Uuid,
+        character_id: Uuid,
         record_id: Uuid,
         body: String,
     },
@@ -179,6 +178,7 @@ enum AutoPhase {
 }
 struct Work {
     auto_phase: Option<AutoPhase>,
+    roles: Option<(Option<Uuid>, Option<Uuid>)>,
     execution: Option<execution::Mode>,
     auto_key: Option<(Uuid, Uuid)>,
     auto_head: Option<Uuid>,
@@ -188,6 +188,8 @@ struct Work {
     window: Option<Window>,
     cognitive: Option<cognition::State>,
     observer_profile: Option<Value>,
+    perception_query: Option<(u64, u64)>,
+    perceived_targets: Option<Vec<extraction::PerceivedTarget>>,
     observer_evidence: Option<Value>,
     analysis_text: Option<String>,
     inference: Option<Inference>,
@@ -206,6 +208,9 @@ struct Work {
 impl Drop for Work {
     fn drop(&mut self) {
         self.query.close(queries::close);
+        if let Some((handle, _)) = self.perception_query.take() {
+            queries::close(handle);
+        }
         if let Some(t) = self.ticket.take() {
             let _ = world_data::close(t);
         }
@@ -490,6 +495,101 @@ impl exports::rintawa::engine::guest::Guest for Memory {
                 world_registration::SchemaKind::Command,
                 crate::extraction_schemas::PROCESS,
             ),
+            (
+                enrollment::POLICY,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::ENROLLMENT_POLICY,
+            ),
+            (
+                enrollment::CONFIGURE,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::ENROLLMENT_CONFIGURE,
+            ),
+            (
+                enrollment::ENROLL,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::ENROLLMENT_ENROLL,
+            ),
+            (
+                cognition::STATE,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::COGNITION_STATE,
+            ),
+            (
+                cognition::COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::COGNITION_COMMAND,
+            ),
+            (
+                automatic::POLICY,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::AUTOMATIC_POLICY,
+            ),
+            (
+                automatic::POLICY_COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::AUTOMATIC_POLICY_COMMAND,
+            ),
+            (
+                automatic::STATE,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::AUTOMATIC_STATE,
+            ),
+            (
+                automatic::COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::AUTOMATIC_COMMAND,
+            ),
+            (
+                cycles::COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::CYCLES_COMMAND,
+            ),
+            (
+                cycles::PROCESS,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::CYCLES_PROCESS,
+            ),
+            (
+                affect::STATE,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::AFFECT_STATE,
+            ),
+            (
+                affect::APPRAISAL,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::AFFECT_APPRAISAL,
+            ),
+            (
+                affect::COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::AFFECT_COMMAND,
+            ),
+            (
+                model::NARRATION_COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::MODEL_NARRATION_COMMAND,
+            ),
+            (
+                model::NARRATION,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::MODEL_NARRATION,
+            ),
+            (
+                SUBSCRIPTION,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::MODEL_SUBSCRIPTION,
+            ),
+            (
+                RECORD,
+                world_registration::SchemaKind::Property,
+                crate::extraction_schemas::MODEL_RECORD,
+            ),
+            (
+                COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::MODEL_COMMAND,
+            ),
         ] {
             world_registration::register_world_schema(
                 key.rsplit_once('@').unwrap().0,
@@ -497,117 +597,6 @@ impl exports::rintawa::engine::guest::Guest for Memory {
                 kind,
                 world_registration::SchemaOwnership::Exclusive,
                 schema,
-            )
-            .expect("Memory schema");
-        }
-        for (key, kind, schema) in [
-            (
-                enrollment::POLICY,
-                world_registration::SchemaKind::Property,
-                enrollment::policy_schema(),
-            ),
-            (
-                enrollment::CONFIGURE,
-                world_registration::SchemaKind::Command,
-                enrollment::configure_schema(),
-            ),
-            (
-                enrollment::ENROLL,
-                world_registration::SchemaKind::Command,
-                enrollment::enroll_schema(),
-            ),
-            (
-                cognition::STATE,
-                world_registration::SchemaKind::Property,
-                cognition::state_schema(),
-            ),
-            (
-                cognition::COMMAND,
-                world_registration::SchemaKind::Command,
-                cognition::command_schema(),
-            ),
-            (
-                automatic::POLICY,
-                world_registration::SchemaKind::Property,
-                automatic::policy_schema(),
-            ),
-            (
-                automatic::POLICY_COMMAND,
-                world_registration::SchemaKind::Command,
-                automatic::policy_command_schema(),
-            ),
-            (
-                automatic::STATE,
-                world_registration::SchemaKind::Property,
-                automatic::schema(),
-            ),
-            (
-                automatic::COMMAND,
-                world_registration::SchemaKind::Command,
-                automatic::command_schema(),
-            ),
-            (
-                cycles::STATE,
-                world_registration::SchemaKind::Property,
-                cycles::state_schema(),
-            ),
-            (
-                cycles::COMMAND,
-                world_registration::SchemaKind::Command,
-                cycles::configure_schema(),
-            ),
-            (
-                cycles::PROCESS,
-                world_registration::SchemaKind::Command,
-                cycles::process_schema(),
-            ),
-            (
-                affect::STATE,
-                world_registration::SchemaKind::Property,
-                affect::state_schema(),
-            ),
-            (
-                affect::APPRAISAL,
-                world_registration::SchemaKind::Property,
-                affect::appraisal_schema(),
-            ),
-            (
-                affect::COMMAND,
-                world_registration::SchemaKind::Command,
-                affect::command_schema(),
-            ),
-            (
-                model::NARRATION_COMMAND,
-                world_registration::SchemaKind::Command,
-                model::narration_command_schema(),
-            ),
-            (
-                model::NARRATION,
-                world_registration::SchemaKind::Property,
-                model::narration_schema(),
-            ),
-            (
-                SUBSCRIPTION,
-                world_registration::SchemaKind::Property,
-                model::subscription_schema(),
-            ),
-            (
-                RECORD,
-                world_registration::SchemaKind::Property,
-                model::record_schema(),
-            ),
-            (
-                COMMAND,
-                world_registration::SchemaKind::Command,
-                model::command_schema(),
-            ),
-        ] {
-            world_registration::register_world_schema(
-                key.rsplit_once('@').unwrap().0,
-                key.rsplit_once('@').unwrap().1.parse().unwrap(),
-                kind,
-                world_registration::SchemaOwnership::Exclusive,
-                &schema.to_string(),
             )
             .expect("Memory schema");
         }
@@ -804,9 +793,9 @@ impl State {
         };
         match &c {
             Call::GetEnrollmentPolicy {} => return enrollment::inspect(&Live),
-            Call::GetCognition { subscription_id } => {
+            Call::GetCognition { character_id } => {
                 return Ok(
-                    json!({"subscriptionId":subscription_id,"state":cognition::state(&Live,*subscription_id)?}),
+                    json!({"characterId":character_id,"state":cognition::character_state(&Live,*character_id)?}),
                 );
             }
             Call::GetExtraction { subscription_id } => {
@@ -836,12 +825,7 @@ impl State {
                     json!({"subscriptionId":subscription_id,"enabled":automatic::enabled(&Live,*subscription_id)?,"targetMessages":automatic::target(&Live,*subscription_id)?,"report":report}),
                 );
             }
-            Call::GetCycles { subscription_id } => {
-                return Ok(
-                    json!({"subscriptionId":subscription_id,"state":cycles::state(&Live,*subscription_id)?}),
-                );
-            }
-            Call::GetAffect { subscription_id } => return affect::inspect(&Live, *subscription_id),
+            Call::GetAffect { character_id } => return affect::inspect(&Live, *character_id),
             Call::GetAppraisal { record_id } => {
                 return Ok(
                     json!({"recordId":record_id,"appraisal":affect::appraisal(&Live,*record_id)?}),
@@ -876,6 +860,15 @@ impl State {
                     .map_err(|_| "invalid-operation")?;
                 return Ok(Value::Null);
             }
+            Call::ListCognition { after } => {
+                let ids = Live.page(cognition::STATE, *after)?;
+                let next = if ids.len() == model::PAGE as usize {
+                    ids.last().copied()
+                } else {
+                    None
+                };
+                return Ok(json!({"items":ids,"next":next}));
+            }
             Call::ListSubscriptions { after } => return page_subs(*after),
             Call::GetSubscription { subscription_id } => {
                 return subscription_dto(*subscription_id);
@@ -887,9 +880,7 @@ impl State {
     fn admit(&mut self, c: Call, who: Caller, execution: Option<execution::Mode>) -> Result<Value> {
         let ids = match &c {
             Call::BeginSetEnrollmentPolicy { .. } => vec![enrollment::ROOT.to_string()],
-            Call::BeginConfigureCognition {
-                subscription_id, ..
-            } => vec![subscription_id.to_string()],
+            Call::BeginConfigureCognition { character_id, .. } => vec![character_id.to_string()],
             Call::BeginConfigureExtraction {
                 subscription_id, ..
             } => vec![subscription_id.to_string()],
@@ -900,18 +891,10 @@ impl State {
             Call::BeginSetAutomatic {
                 subscription_id, ..
             } => vec![subscription_id.to_string()],
-            Call::BeginConfigureCycles {
-                subscription_id, ..
-            } => vec![subscription_id.to_string()],
-            Call::BeginSetAffect {
-                subscription_id, ..
-            }
-            | Call::BeginAdvanceAffect {
-                subscription_id, ..
-            }
-            | Call::BeginAppraise {
-                subscription_id, ..
-            } => vec![subscription_id.to_string()],
+            Call::BeginConfigureCycles { character_id, .. } => vec![character_id.to_string()],
+            Call::BeginSetAffect { character_id, .. }
+            | Call::BeginAdvanceAffect { character_id, .. }
+            | Call::BeginAppraise { character_id, .. } => vec![character_id.to_string()],
             Call::BeginCreateSubscription {
                 subscription_id, ..
             }
@@ -944,6 +927,7 @@ impl State {
                 Work {
                     execution,
                     auto_phase: None,
+                    roles: None,
                     auto_key: None,
                     auto_head: None,
                     auto_observation: None,
@@ -952,6 +936,8 @@ impl State {
                     window: None,
                     cognitive: None,
                     observer_profile: None,
+                    perception_query: None,
+                    perceived_targets: None,
                     observer_evidence: None,
                     analysis_text: None,
                     inference: None,
@@ -1098,6 +1084,12 @@ impl Work {
         if !sub.enabled || !flag.enabled {
             return Err("automatic-disabled");
         }
+        if !self.read_roles()? {
+            return Ok(None);
+        }
+        if self.excluded(sub.observer_id) {
+            return Ok(Some(json!({"status":"skipped","reason":"role-excluded"})));
+        }
         match self.auto_phase.as_ref().unwrap() {
             AutoPhase::Source => {
                 if sub.revision != *expected_revision {
@@ -1224,10 +1216,13 @@ impl Work {
     fn process_window(&mut self, subscription_id: Uuid, w: Window) -> Result<Option<Value>> {
         let s = self.sub.clone().unwrap();
         let cap = self.captured.clone().unwrap();
-        let cycle = cycles::state(&Live, subscription_id)?.filter(|s| s.enabled);
+        let cycle = cycles::state(&Live, subscription_id)?.filter(|s| s.automatic_enabled);
         let extract = extraction::state(&Live, subscription_id)?;
         let cognitive = cognition::state(&Live, subscription_id)?;
-        let joint = extract.settings.enabled || cognitive.as_ref().is_some_and(|s| s.enabled);
+        let joint = extract.settings.enabled
+            || cognitive.as_ref().is_some_and(|s| {
+                s.enabled || (cycle.is_some() && !s.value.relationships.is_empty())
+            });
         if cycle.is_some() || joint {
             let batch = cycle.as_ref().map_or(8, |s| s.settings.batch_size).min(
                 if extract.settings.enabled {
@@ -1280,13 +1275,20 @@ impl Work {
                 .filter(|s| s.len() <= 512)
                 .ok_or("invalid-observer")?;
             let profile = &actor["profile"];
-            self.observer_profile = Some(if self.extraction.is_some() {
-                json!({"name":name,"description":read_profile_text(&profile["description"])?,
+            self.observer_profile = Some(
+                if self.extraction.as_ref().is_some_and(|s| s.settings.enabled)
+                    || self.cognitive.as_ref().is_some_and(|s| s.enabled)
+                {
+                    json!({"name":name,"description":read_profile_text(&profile["description"])?,
                     "personality":read_profile_text(&profile["personality"])?})
-            } else {
-                json!({"name":name})
-            });
+                } else {
+                    json!({"name":name})
+                },
+            );
             self.observer_evidence = Some(actor);
+            return Ok(None);
+        }
+        if self.perceived_targets.is_none() && !self.resolve_perception_targets()? {
             return Ok(None);
         }
         if self.inference.is_none() && self.analysis_text.is_none() {
@@ -1298,22 +1300,30 @@ impl Work {
             }
             let observer = self.sub.as_ref().unwrap().observer_id;
             let profile = self.observer_profile.as_ref().unwrap();
-            let window = self.window.as_ref().unwrap();
+            let analysis_window = self.analysis_window();
+            let window = &analysis_window;
             let (prompt, schema, limit) = if let Some(s) = &self.extraction {
                 (
-                    extraction::prompt(
-                        &s.settings,
-                        self.cycle_state.as_ref(),
-                        self.cognitive.as_ref(),
-                        observer,
-                        profile,
-                        window,
+                    extraction::perception_prompt(
+                        extraction::prompt(
+                            &s.settings,
+                            self.cycle_state.as_ref(),
+                            self.cognitive.as_ref(),
+                            observer,
+                            profile,
+                            window,
+                        )?,
+                        self.perceived_targets.as_deref().unwrap_or_default(),
                     )?,
-                    extraction::response_schema(
-                        &s.settings,
-                        self.cycle_state.as_ref(),
-                        self.cognitive.as_ref(),
-                        observer,
+                    extraction::perception_schema(
+                        extraction::response_schema(
+                            &s.settings,
+                            self.cycle_state.as_ref(),
+                            self.cognitive.as_ref(),
+                            observer,
+                            window,
+                        ),
+                        self.perceived_targets.as_deref().unwrap_or_default(),
                         window,
                     ),
                     16 * 1024,
@@ -1400,13 +1410,15 @@ impl Work {
         }
         let text = self.analysis_text.take().unwrap();
         if let Some(expected_extraction) = self.extraction.take() {
-            let output = extraction::parse(
+            let analysis_window = self.analysis_window();
+            let output = extraction::parse_with_perceptions(
                 &text,
                 &expected_extraction.settings,
-                self.window.as_ref().unwrap(),
+                &analysis_window,
                 self.cycle_state.as_ref(),
                 self.cognitive.as_ref(),
                 sub.observer_id,
+                self.perceived_targets.as_deref().unwrap_or_default(),
             )?;
             let window = self.window.take().unwrap();
             let ids =
@@ -1471,6 +1483,169 @@ impl Work {
             .map_err(err)?,
         );
         Ok(None)
+    }
+    fn read_roles(&mut self) -> Result<bool> {
+        if self.roles.is_some() {
+            return Ok(true);
+        }
+        let providers = runtime_context::selected_providers("rintawa.roleplay.workflow", 2)
+            .map_err(|_| "roles-unavailable")?;
+        if providers.is_empty() {
+            self.roles = Some((None, None));
+            return Ok(true);
+        }
+        let Some(v) = self.query(
+            "rintawa.roleplay.workflow",
+            2,
+            "rintawa/roleplay/v2",
+            json!({"method":"get-roles"}),
+        )?
+        else {
+            return Ok(false);
+        };
+        self.roles = Some((
+            Some(model::decode(v["playerId"].clone(), "invalid-roles")?),
+            Some(model::decode(v["narratorId"].clone(), "invalid-roles")?),
+        ));
+        Ok(true)
+    }
+    fn excluded(&self, id: Uuid) -> bool {
+        self.roles
+            .is_some_and(|(player, narrator)| player == Some(id) || narrator == Some(id))
+    }
+    fn narrator(&self) -> Option<Uuid> {
+        self.roles.and_then(|(_, narrator)| narrator)
+    }
+    fn resolve_perception_targets(&mut self) -> Result<bool> {
+        let observer = self.sub.as_ref().unwrap().observer_id;
+        let window = self.analysis_window();
+        let mut ids: Vec<_> = self
+            .cognitive
+            .as_ref()
+            .into_iter()
+            .flat_map(|s| &s.value.relationships)
+            .map(|r| r.target_id)
+            .filter(|id| *id != observer && Some(*id) != self.narrator())
+            .take(32)
+            .collect();
+        ids.sort_unstable();
+        if self.cycle_state.is_none() || self.extraction.is_none() || ids.is_empty() {
+            self.perceived_targets = Some(vec![]);
+            return Ok(true);
+        }
+        if self.perception_query.is_none() {
+            if !queries::flush() {
+                self.perceived_targets = Some(vec![]);
+                return Ok(true);
+            }
+            let payload = serde_json::to_vec(&json!({"method":"describe-items","itemIds":ids}))
+                .map_err(|_| "invalid-request")?;
+            match transport::begin_query("rintawa/scenes/catalogs/v1", &payload) {
+                Ok(handle) => {
+                    self.perception_query = Some((
+                        handle,
+                        host::monotonic_millis()
+                            .map_err(|_| "unavailable")?
+                            .saturating_add(2_000),
+                    ))
+                }
+                Err(_) => {
+                    self.perceived_targets = Some(vec![]);
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        let (handle, deadline) = self.perception_query.unwrap();
+        let rows = match transport::poll_query_sourced(handle) {
+            Ok(None) if host::monotonic_millis().map_err(|_| "unavailable")? < deadline => {
+                return Ok(false);
+            }
+            Ok(None) => vec![],
+            Ok(Some(rows)) => rows,
+            Err(_) => vec![],
+        };
+        queries::close(handle);
+        self.perception_query = None;
+        // Missing, malformed, or conflicting catalog identities do not establish evidence.
+        let mut names =
+            std::collections::BTreeMap::<Uuid, std::collections::BTreeSet<String>>::new();
+        for row in rows {
+            if row.payload.len() > model::MAX_REPLY {
+                continue;
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&row.payload) else {
+                continue;
+            };
+            if value["ok"] != true {
+                continue;
+            }
+            let Some(items) = value["value"]["items"].as_array().filter(|v| v.len() <= 32) else {
+                continue;
+            };
+            for item in items {
+                let Ok(id) = serde_json::from_value::<Uuid>(item["itemId"].clone()) else {
+                    continue;
+                };
+                let Some(label) = item["label"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+                else {
+                    continue;
+                };
+                if ids.contains(&id) {
+                    names.entry(id).or_default().insert(label.to_owned());
+                }
+            }
+        }
+        let labels = names
+            .into_iter()
+            .filter_map(|(id, names)| {
+                (names.len() == 1).then(|| (id, names.into_iter().next().unwrap()))
+            })
+            .collect();
+        self.perceived_targets = Some(extraction::perceived_targets(
+            self.cognitive.as_ref(),
+            &labels,
+            observer,
+            &window,
+        ));
+        Ok(true)
+    }
+    fn analysis_window(&self) -> Window {
+        let mut w = self.window.as_ref().unwrap().clone();
+        if let Some(narrator) = self.narrator() {
+            for e in &mut w.items {
+                if e.attribution
+                    .as_ref()
+                    .is_some_and(|a| a.subject == narrator)
+                {
+                    e.attribution = None;
+                }
+            }
+        }
+        w
+    }
+    fn validate_character(&mut self, character_id: Uuid) -> Result<bool> {
+        if !self.read_roles()? {
+            return Ok(false);
+        }
+        if self.excluded(character_id) {
+            return Err("role-excluded");
+        }
+        let Some(v) = self.query(
+            "rintawa.character",
+            2,
+            "rintawa/character/v2",
+            json!({"method":"get","itemId":character_id}),
+        )?
+        else {
+            return Ok(false);
+        };
+        if v["id"] != json!(character_id) || !v["profile"].is_object() {
+            return Err("invalid-observer");
+        }
+        Ok(true)
     }
     fn submit_affect(&mut self, c: affect::Command) -> Result<Option<Value>> {
         self.ticket = Some(
@@ -1551,16 +1726,26 @@ impl Work {
                 Ok(None)
             }
             Call::BeginConfigureCognition {
-                subscription_id,
-                expected_subscription_revision,
+                character_id,
                 expected_state_revision,
                 enabled,
+                value,
             } => {
+                if !self.validate_character(character_id)? {
+                    return Ok(None);
+                }
+                if let Some(narrator) = self.narrator()
+                    && value
+                        .as_ref()
+                        .is_some_and(|v| v.relationships.iter().any(|r| r.target_id == narrator))
+                {
+                    return Err("invalid-cognition-target");
+                }
                 let c = cognition::Configure {
-                    subscription_id,
-                    expected_subscription_revision,
+                    character_id,
                     expected_state_revision,
                     enabled,
+                    value,
                 };
                 self.ticket = Some(
                     world_data::submit(
@@ -1650,15 +1835,16 @@ impl Work {
                 Ok(None)
             }
             Call::BeginConfigureCycles {
-                subscription_id,
-                expected_subscription_revision,
+                character_id,
                 expected_state_revision,
                 enabled,
                 settings,
             } => {
+                if !self.validate_character(character_id)? {
+                    return Ok(None);
+                }
                 let c = cycles::Configure {
-                    subscription_id,
-                    expected_subscription_revision,
+                    character_id,
                     expected_state_revision,
                     enabled,
                     settings,
@@ -1673,40 +1859,53 @@ impl Work {
                 Ok(None)
             }
             Call::BeginSetAffect {
-                subscription_id,
-                expected_subscription_revision,
+                character_id,
                 expected_state_revision,
                 enabled,
-            } => self.submit_affect(affect::Command::SetEnabled {
-                subscription_id,
-                expected_subscription_revision,
-                expected_state_revision,
-                enabled,
-            }),
+            } => {
+                if !self.validate_character(character_id)? {
+                    return Ok(None);
+                }
+                self.submit_affect(affect::Command::SetEnabled {
+                    character_id,
+                    expected_state_revision,
+                    enabled,
+                })
+            }
             Call::BeginAppraise {
-                subscription_id,
+                character_id,
                 record_id,
                 expected_state_revision,
                 expected_record_revision,
                 elapsed_seconds,
                 deltas,
-            } => self.submit_affect(affect::Command::Appraise {
-                subscription_id,
-                record_id,
-                expected_state_revision,
-                expected_record_revision,
-                elapsed_seconds,
-                deltas,
-            }),
+            } => {
+                if !self.validate_character(character_id)? {
+                    return Ok(None);
+                }
+                self.submit_affect(affect::Command::Appraise {
+                    character_id,
+                    record_id,
+                    expected_state_revision,
+                    expected_record_revision,
+                    elapsed_seconds,
+                    deltas,
+                })
+            }
             Call::BeginAdvanceAffect {
-                subscription_id,
+                character_id,
                 expected_state_revision,
                 elapsed_seconds,
-            } => self.submit_affect(affect::Command::AdvanceTime {
-                subscription_id,
-                expected_state_revision,
-                elapsed_seconds,
-            }),
+            } => {
+                if !self.validate_character(character_id)? {
+                    return Ok(None);
+                }
+                self.submit_affect(affect::Command::AdvanceTime {
+                    character_id,
+                    expected_state_revision,
+                    elapsed_seconds,
+                })
+            }
             Call::BeginSetNarration {
                 subscription_id,
                 expected_revision,
@@ -1720,6 +1919,14 @@ impl Work {
                 observer_id,
                 conversation_id,
             } => {
+                if !self.read_roles()? {
+                    return Ok(None);
+                }
+                if self.excluded(observer_id) {
+                    return Ok(Some(
+                        json!({"status":"ready","value":crate::context::context_value(observer_id,conversation_id,None,None,&[],false,0)}),
+                    ));
+                }
                 if self.stage == 0 {
                     let batch = Live.page(SUBSCRIPTION, self.search_after)?;
                     let end = batch.len() < model::PAGE as usize;
@@ -1766,9 +1973,20 @@ impl Work {
                     .map(execution::Mode::recall_query)
                     .transpose()?
                     .unwrap_or_default();
-                Ok(Some(
-                    json!({"status":"ready","value":crate::context::context_records(&Live,observer_id,conversation_id,id,&s,&recall_query)?}),
-                ))
+                let mut value = crate::context::context_records(
+                    &Live,
+                    observer_id,
+                    conversation_id,
+                    id,
+                    &s,
+                    &recall_query,
+                )?;
+                if let Some(narrator) = self.narrator()
+                    && let Some(rows) = value["cognition"]["value"]["relationships"].as_array_mut()
+                {
+                    rows.retain(|r| r["targetId"] != json!(narrator));
+                }
+                Ok(Some(json!({"status":"ready","value":value})))
             }
             Call::BeginCreateSubscription {
                 subscription_id,
@@ -1776,17 +1994,8 @@ impl Work {
                 conversation_id,
             } => {
                 if self.stage == 0 {
-                    let Some(v) = self.query(
-                        "rintawa.character",
-                        2,
-                        "rintawa/character/v2",
-                        json!({"method":"get","itemId":observer_id}),
-                    )?
-                    else {
+                    if !self.validate_character(observer_id)? {
                         return Ok(None);
-                    };
-                    if v["id"] != json!(observer_id) || !v["profile"].is_object() {
-                        return Err("invalid-observer");
                     }
                     self.stage = 1;
                     return Ok(None);
@@ -1818,14 +2027,19 @@ impl Work {
                 enabled,
             }),
             Call::BeginCreateAuthored {
-                subscription_id,
+                character_id,
                 record_id,
                 body,
-            } => self.submit(Mutation::CreateAuthored {
-                subscription_id,
-                record_id,
-                body,
-            }),
+            } => {
+                if !self.validate_character(character_id)? {
+                    return Ok(None);
+                }
+                self.submit(Mutation::CreateAuthored {
+                    observer_id: character_id,
+                    record_id,
+                    body,
+                })
+            }
             Call::BeginUpdateRecord {
                 record_id,
                 expected_revision,
@@ -1863,6 +2077,12 @@ impl Work {
                     self.sub = Some(s);
                 }
                 let s = self.sub.clone().unwrap();
+                if !self.read_roles()? {
+                    return Ok(None);
+                }
+                if self.excluded(s.observer_id) {
+                    return Err("role-excluded");
+                }
                 if self.captured.is_none() {
                     let Some(v) = self.query(
                         "rintawa.chat",
@@ -1888,44 +2108,15 @@ impl Work {
                 self.process_window(subscription_id, w)
             }
             Call::ListRecords {
-                subscription_id,
+                character_id,
                 after,
                 view,
-            } => {
-                let s = model::subscription(&Live, subscription_id)?;
-                let Some(v) = self.query(
-                    "rintawa.chat",
-                    1,
-                    "rintawa/chat/v1",
-                    json!({"method":"source-state","conversationId":s.conversation_id}),
-                )?
-                else {
-                    return Ok(None);
-                };
-                let cap: SourceState = model::decode(v, "invalid-source-response")?;
-                cap.validate(&s)?;
-                Ok(Some(
-                    json!({"status":"ready","value":extraction::page_records(&Live,subscription_id,after,view)?}),
-                ))
-            }
-            Call::GetRecord { record_id } => {
-                let r = extraction::any_record(&Live, record_id, false)?;
-                let subscription_id: Uuid = serde_json::from_value(r["subscriptionId"].clone())
-                    .map_err(|_| "invalid-stored-data")?;
-                let s = model::subscription(&Live, subscription_id)?;
-                let Some(v) = self.query(
-                    "rintawa.chat",
-                    1,
-                    "rintawa/chat/v1",
-                    json!({"method":"source-state","conversationId":s.conversation_id}),
-                )?
-                else {
-                    return Ok(None);
-                };
-                let cap: SourceState = model::decode(v, "invalid-source-response")?;
-                cap.validate(&s)?;
-                Ok(Some(json!({"status":"ready","value":r})))
-            }
+            } => Ok(Some(
+                json!({"status":"ready","value":extraction::page_records(&Live,character_id,after,view)?}),
+            )),
+            Call::GetRecord { record_id } => Ok(Some(
+                json!({"status":"ready","value":extraction::any_record(&Live,record_id,false)?}),
+            )),
             _ => Err("invalid-request"),
         }
     }

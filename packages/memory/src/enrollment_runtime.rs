@@ -180,6 +180,7 @@ impl Worker {
                     return Ok(());
                 };
                 let _: Uuid = model::decode(v["playerId"].clone(), "invalid-roles")?;
+                let _: Uuid = model::decode(v["narratorId"].clone(), "invalid-roles")?;
                 if v["revision"]
                     .as_str()
                     .is_none_or(|s| s.is_empty() || s.len() > 128)
@@ -205,11 +206,15 @@ impl Worker {
                     self.roles.as_ref().unwrap()["playerId"].clone(),
                     "invalid-roles",
                 )?;
+                let narrator: Uuid = model::decode(
+                    self.roles.as_ref().unwrap()["narratorId"].clone(),
+                    "invalid-roles",
+                )?;
                 self.candidates = members
                     .items
                     .iter()
                     .copied()
-                    .filter(|id| *id != player)
+                    .filter(|id| *id != player && *id != narrator)
                     .collect();
                 self.members = Some(members);
                 self.phase = Phase::Existing;

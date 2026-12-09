@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError, observeResource, type Observation, type Operation } from '@rintawa/domain';
 import { Button, Input, Status } from '@rintawa/ui';
-import { discover, search, labels, type Catalog, type Item } from './catalogs';
+import { discover, search, labels, type Catalog, type Item } from '@rintawa/ui/catalogs';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { SceneSelection } from './SceneSelection';
