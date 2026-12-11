@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { Client, ViewState } from '@rintawa/bridge';
 import { observeResource } from '@rintawa/domain';
@@ -64,8 +65,8 @@ export function MessageView({ client, expansion, onClose }: { client: Client; ex
     return () => { disposed = true; observer.disconnect(); void binding?.close().catch(() => {}); };
   }, [client, expansion]);
   return <section className="message-view" aria-label={expansion.item.label}>
-    <header><span>{expansion.item.label}</span><Button aria-label={`Close ${expansion.item.label}`} onClick={onClose}>Close</Button></header>
-    {error && <Status error>{error}</Status>}
+    <header><span>{expansion.item.label}</span><Button aria-label={`Close ${expansion.item.label}`} onClick={onClose}>{t('Close')}</Button></header>
+    {error && <Status error>{t(error)}</Status>}
     <div className="message-view-slot" ref={container} />
   </section>;
 }

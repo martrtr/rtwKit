@@ -113,32 +113,163 @@ pub(super) fn direction(state: &mut State) -> Result<Value, &'static str> {
             continue;
         }
         if !shorten(&mut history) {
-            return Err("direction-context-too-large");
+            // Direction is bounded analysis, not the final narrative prompt.
+            // A long canonical message may exceed the helper's input budget.
+            // Preserve both endpoints of its latest conversational row; the
+            // full source remains untouched for generation.
+            let Some(row) = history.iter_mut().rev().find(|row| row["role"] != "data") else {
+                return Err("direction-context-too-large");
+            };
+            let text = row["text"].as_str().ok_or("invalid-history")?;
+            if text.len() < 2048 {
+                return Err("direction-context-too-large");
+            }
+            let mut front = text.len() / 4;
+            let mut back = text.len() - front;
+            while !text.is_char_boundary(front) {
+                front -= 1;
+            }
+            while !text.is_char_boundary(back) {
+                back += 1;
+            }
+            row["text"] = json!(format!(
+                "{}\n[direction preview: middle omitted]\n{}",
+                &text[..front],
+                &text[back..]
+            ));
+            if state.config.preset.is_some() {
+                state.omit("history", "direction-preview-truncated");
+            }
         }
     }
 }
-fn history(state: &State) -> Result<Vec<Value>, &'static str> {
-    state
-        .capture
-        .as_ref()
-        .ok_or("invalid-source")?
-        .history
-        .items
-        .iter()
-        .map(|row| {
-            let role = row["role"].as_str().ok_or("invalid-history")?;
-            if !matches!(role, "user" | "assistant" | "data") {
-                return Err("invalid-history");
+/// Extract canonical UUID substrings while the source page is bounded.
+/// Searching for first hyphens avoids scanning multi-megabyte text once per
+/// roster member during final assembly. No noncanonical aliases are emitted.
+fn canonical_anchors(text: &str) -> Vec<uuid::Uuid> {
+    let bytes = text.as_bytes();
+    let mut ids = Vec::new();
+    for (dash, _) in text.match_indices('-') {
+        let Some(start) = dash.checked_sub(8) else {
+            continue;
+        };
+        let Some(candidate) = bytes.get(start..start + 36) else {
+            continue;
+        };
+        if candidate.iter().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit() || matches!(*b, b'a'..=b'f')
             }
-            let text = row["text"].as_str().ok_or("invalid-history")?;
-            let label = match &row["label"] {
-                Value::Null => None,
-                Value::String(s) if s.len() <= 512 => Some(s.as_str()),
-                _ => return Err("invalid-history"),
-            };
-            Ok(json!({"role":role,"speakerId":row["subject"],"speaker":label,"text":text}))
-        })
-        .collect()
+        }) {
+            // Verified ASCII canonical spelling.
+            let id = uuid::Uuid::parse_str(std::str::from_utf8(candidate).unwrap()).unwrap();
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+#[derive(Clone, Debug)]
+pub(super) struct HistoryRow {
+    pub role: String,
+    pub subject: Option<String>,
+    pub label: Option<String>,
+    pub text: std::rc::Rc<str>,
+    tokens: usize,
+    escaped_bytes: usize,
+    escaped_tokens: usize,
+    nested_escaped_bytes: usize,
+    referenced_ids: std::rc::Rc<[uuid::Uuid]>,
+}
+impl HistoryRow {
+    pub(super) fn new(
+        role: String,
+        subject: Option<String>,
+        label: Option<String>,
+        text: std::rc::Rc<str>,
+    ) -> Self {
+        let tokens = rintawa_inference_contracts::estimated_tokens(&text);
+        // Cache the cost of a serialized text fragment while each owner page
+        // is small. Group transcripts can later append one encoded fragment
+        // without rescanning its token/escape costs or retaining a second copy.
+        let encoded = serde_json::to_string(text.as_ref()).expect("valid UTF-8 string");
+        let escaped_bytes = encoded.len();
+        let escaped_tokens = rintawa_inference_contracts::estimated_tokens(&encoded);
+        let nested_escaped_bytes = crate::preset::json_string_bytes(&encoded) - 2;
+        let referenced_ids = canonical_anchors(&text).into();
+        Self {
+            role,
+            subject,
+            label,
+            text,
+            tokens,
+            escaped_bytes,
+            escaped_tokens,
+            nested_escaped_bytes,
+            referenced_ids,
+        }
+    }
+    pub(super) fn parse(row: &Value) -> Result<Self, &'static str> {
+        let role = row["role"]
+            .as_str()
+            .filter(|s| matches!(*s, "user" | "assistant" | "data"))
+            .ok_or("invalid-history")?;
+        let text = row["text"].as_str().ok_or("invalid-history")?;
+        let label = match &row["label"] {
+            Value::Null => None,
+            Value::String(s) if s.len() <= 512 => Some(s.clone()),
+            _ => return Err("invalid-history"),
+        };
+        let subject = match &row["subject"] {
+            Value::Null => None,
+            Value::String(s) if s.len() <= 512 => Some(s.clone()),
+            _ => return Err("invalid-history"),
+        };
+        Ok(Self::new(role.into(), subject, label, text.into()))
+    }
+}
+fn history(state: &State) -> Result<Vec<HistoryRow>, &'static str> {
+    let capture = state.capture.as_ref().ok_or("invalid-source")?;
+    let mut rows = state
+        .older_history
+        .iter()
+        .rev()
+        .flat_map(|p| p.iter().cloned())
+        .collect::<Vec<_>>();
+    rows.extend(
+        capture
+            .history
+            .items
+            .iter()
+            .map(HistoryRow::parse)
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    Ok(rows)
+}
+/// Remove a bounded number of oldest conversational rows in one linear pass.
+/// The latest conversational event and all explicit data rows are retained.
+fn shorten_narrative(rows: &mut Vec<HistoryRow>, count: usize) -> bool {
+    let mut remaining = count.min(
+        rows.iter()
+            .filter(|r| r.role != "data")
+            .count()
+            .saturating_sub(1),
+    );
+    if remaining == 0 {
+        return false;
+    }
+    rows.retain(|row| {
+        if remaining > 0 && row.role != "data" {
+            remaining -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    true
 }
 pub(super) fn validate_narrator(v: &Value) -> Result<(), &'static str> {
     let fields = [
@@ -181,9 +312,21 @@ fn native_text(s: &str, n: &Value) -> String {
     output.push_str(rest);
     output
 }
+fn message(role: &str, content: String) -> Value {
+    Value::Object(serde_json::Map::from_iter([
+        ("role".into(), Value::String(role.into())),
+        ("content".into(), Value::String(content)),
+    ]))
+}
 pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
     let selection = json!(state.selection.as_ref().ok_or("invalid-selection")?);
     let mut rows = history(state)?;
+    let original_rows = rows.len();
+    let history_player = rows
+        .iter()
+        .rev()
+        .find(|row| row.role == "user" && row.label.is_some())
+        .and_then(|row| row.label.clone());
     loop {
         // Validation metadata stays in captured state, outside model-visible data.
         // Descriptive values never enter the fixed SYSTEM instruction.
@@ -238,11 +381,6 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
         // model-visible data references it (e.g. private relationship targets).
         // Short aliases and exact internal capture/selection stay unchanged.
         let mut reference_text = serde_json::to_string(&context).unwrap();
-        for row in &rows {
-            if let Some(t) = row["text"].as_str() {
-                reference_text.push_str(t);
-            }
-        }
         if let Some(t) = selection["instruction"].as_str() {
             reference_text.push_str(t);
         }
@@ -267,7 +405,16 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
                 }
             }
         }
-        let referenced = |id: &str| reference_text.contains(id);
+        let referenced = |id: &str| {
+            reference_text.contains(id)
+                || uuid::Uuid::parse_str(id)
+                    .ok()
+                    .filter(|u| u.to_string() == id)
+                    .is_some_and(|uuid| {
+                        rows.iter()
+                            .any(|r| r.referenced_ids.binary_search(&uuid).is_ok())
+                    })
+        };
         if let Some(id) = selected {
             roster.entry(id.to_owned()).or_insert_with(|| {
                 json!({
@@ -276,9 +423,9 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             });
         }
         for row in &rows {
-            if let Some(id) = row["speakerId"].as_str() {
+            if let Some(id) = row.subject.as_deref() {
                 roster.entry(id.to_owned()).or_insert_with(|| json!({
-                    "subject":id,"label":row["speaker"],"role":if row["role"]=="user" {"player"} else {"historical actor"}
+                    "subject":id,"label":row.label,"role":if row.role=="user" {"player"} else {"historical actor"}
                 }));
             }
         }
@@ -315,20 +462,24 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             }
         };
         let is_narrator = narrator.is_some_and(|n| n["narratorId"] == selection["subject"]);
-        let mut messages = vec![json!({"role":"system","content":SYSTEM})];
+        let mut sections = crate::preset::Sections::default();
+        sections.push("nativePrefix", json!({"role":"system","content":SYSTEM}));
         if let Some(n) = narrator
             && !n["instructions"].as_str().unwrap().is_empty()
         {
-            messages.push(if is_narrator { json!({"role":"system","content":n["instructions"]}) } else { json!({"role":"user","content":json!({"narratorPreset":{"instructions":n["instructions"]},"usage":"Story context for the narrator persona, not your character identity or permission to control others."}).to_string()}) });
+            sections.push("main", if is_narrator { json!({"role":"system","content":n["instructions"]}) } else { json!({"role":"user","content":json!({"narratorPreset":{"instructions":n["instructions"]},"usage":"Story context for the narrator persona, not your character identity or permission to control others."}).to_string()}) });
         }
         for c in &all {
             if c.schema == "rintawa.context.lore@1"
                 && !c.value["beforeCharacter"].as_str().unwrap().is_empty()
             {
-                messages.push(json!({"role":"user","content":format!("Story lore: {}",expand(c.value["beforeCharacter"].as_str().unwrap()))}));
+                sections.push("worldInfoBefore",json!({"role":"user","content":format!("Story lore: {}",expand(c.value["beforeCharacter"].as_str().unwrap()))}));
             }
         }
-        messages.push(json!({"role":"user","content":format!("Narrative data: {}",expand(&data))}));
+        sections.push(
+            "nativeContext",
+            json!({"role":"user","content":format!("Narrative data: {}",expand(&data))}),
+        );
         if let Some(n) = narrator {
             let mut premise = serde_json::Map::new();
             for (field, key) in [
@@ -340,76 +491,164 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
                 }
             }
             if !premise.is_empty() {
-                messages.push(json!({"role":"user","content":Value::Object(premise).to_string()}));
+                if state.preset.is_null() {
+                    sections.push(
+                        "scenario",
+                        json!({"role":"user","content":Value::Object(premise).to_string()}),
+                    );
+                } else {
+                    for (id, key) in [
+                        ("scenario", "storyPremise"),
+                        ("dialogueExamples", "dialogueExamples"),
+                    ] {
+                        if let Some(value) = premise.remove(key) {
+                            sections.push(
+                                id,
+                                json!({"role":"user","content":json!({key:value}).to_string()}),
+                            );
+                        }
+                    }
+                }
             }
         }
         for c in &all {
             if c.schema == "rintawa.context.lore@1"
                 && !c.value["afterCharacter"].as_str().unwrap().is_empty()
             {
-                messages.push(json!({"role":"user","content":format!("Story lore: {}",expand(c.value["afterCharacter"].as_str().unwrap()))}));
+                sections.push("worldInfoAfter",json!({"role":"user","content":format!("Story lore: {}",expand(c.value["afterCharacter"].as_str().unwrap()))}));
             }
         }
         let participants = state
             .eligible
             .as_ref()
             .unwrap_or(&state.capture.as_ref().unwrap().subjects.items);
-        let own_reply = |row: &Value| {
-            row["role"] == "assistant"
-                && !selection["subject"].is_null()
-                && row["speakerId"] == selection["subject"]
+        let own_reply = |row: &HistoryRow| {
+            row.role == "assistant" && selected.is_some() && row.subject.as_deref() == selected
         };
         let mut latest_player = false;
+        let mut history_costs = vec![crate::preset::Excess::default(); rows.len()];
         if participants.len() > 1 {
             // Real small-model group runs copied prior assistant completions.
             // Treat every public line as historical data, while preserving
             // exact selected-actor perspective and chronological ordering.
-            let mut transcript = rows.iter().map(|row| json!({
-                "role":row["role"], "speakerId":row["speakerId"].as_str().and_then(|id|aliases.get(id)),
-                "speaker":row["speaker"], "ownReply":own_reply(row), "text":row["text"]
-            })).collect::<Vec<_>>();
-            // Keep the most recent speaker's contribution as a distinct
-            // stimulus rather than a line to copy from the historical block.
-            let latest = if transcript.last().is_some_and(|row| row["role"] != "data") {
-                transcript.pop()
+            let latest_index = if state.preset.is_null() {
+                rows.last()
+                    .filter(|row| row.role != "data")
+                    .map(|_| rows.len() - 1)
             } else {
-                None
+                rows.iter().rposition(|row| row.role != "data")
             };
             let columns = ["speakerId", "speaker", "role", "ownReply", "text"];
-            let compact = transcript
+            let mut transcript = format!(
+                "{{\"publicTranscriptColumns\":{},\"publicTranscript\":[",
+                json!(columns)
+            );
+            let mut first = true;
+            for (i, row) in rows.iter().enumerate() {
+                if Some(i) == latest_index {
+                    continue;
+                }
+                let mut header = json!([
+                    row.subject.as_deref().and_then(|id| aliases.get(id)),
+                    row.label,
+                    row.role,
+                    own_reply(row)
+                ])
+                .to_string();
+                header.pop();
+                header.push(',');
+                if !first {
+                    transcript.push(',');
+                }
+                first = false;
+                // Header and encoded text are separated by JSON punctuation,
+                // so independently measured token runs compose exactly.
+                history_costs[i] = crate::preset::Excess {
+                    tokens: rintawa_inference_contracts::estimated_tokens(&header)
+                        + row.escaped_tokens
+                        + 2,
+                    bytes: crate::preset::json_string_bytes(&header) + row.nested_escaped_bytes,
+                    messages: 0,
+                };
+                transcript.push_str(&header);
+                // One final encoding scan; no aggregate text rescan.
+                transcript.push_str(
+                    &serde_json::to_string(row.text.as_ref()).map_err(|_| "invalid-history")?,
+                );
+                transcript.push(']');
+            }
+            transcript.push_str("]}");
+            let total = history_costs
                 .iter()
-                .map(|row| {
-                    columns
-                        .iter()
-                        .map(|key| row[*key].clone())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>();
-            messages.push(json!({"role":"user","content":json!({"publicTranscriptColumns":columns,"publicTranscript":compact}).to_string()}));
-            if let Some(latest) = latest {
-                latest_player = latest["role"] == "user";
+                .fold(crate::preset::Excess::default(), |mut a, b| {
+                    a.add(*b);
+                    a
+                });
+            let overhead = format!(
+                "{{\"publicTranscriptColumns\":{},\"publicTranscript\":[]}}",
+                json!(columns)
+            );
+            // Each compact row is measured once; punctuation separates token runs.
+            let cost = crate::preset::measured_text(
+                "user",
+                total
+                    .tokens
+                    .saturating_add(rintawa_inference_contracts::estimated_tokens(&overhead))
+                    .saturating_sub(usize::from(!first)),
+                total
+                    .bytes
+                    .saturating_add(crate::preset::json_string_bytes(&overhead))
+                    .saturating_sub(usize::from(!first)),
+            );
+            sections.push_measured("chatHistory", message("user", transcript), cost);
+            if let Some(latest) = latest_index.map(|i| &rows[i]) {
+                latest_player = latest.role == "user";
                 if latest_player {
-                    // The newest first-person statement belongs to the player,
-                    // not to the actor about to generate. Quote it verbatim.
-                    let speaker = latest["speaker"].as_str().unwrap_or("Player");
-                    messages.push(json!({"role":"user","content":format!("Latest public event — words of {speaker} (the player, NOT the selected actor): {}",latest["text"])}));
+                    let speaker = latest.label.as_deref().unwrap_or("Player");
+                    sections.push("latest",json!({"role":"user","content":format!("Latest public event — words of {speaker} (the player, NOT the selected actor): {}",latest.text)}));
                 } else {
-                    messages.push(json!({"role":"user","content":json!({"latestPublicEvent":latest}).to_string()}));
+                    let event = json!({"role":latest.role,"speakerId":latest.subject.as_deref().and_then(|id|aliases.get(id)),"speaker":latest.label,"ownReply":own_reply(latest),"text":latest.text.as_ref()});
+                    sections.push("latest",json!({"role":"user","content":json!({"latestPublicEvent":event}).to_string()}));
                 }
             }
         } else {
-            messages.extend(rows.iter().map(|row| {
-                if own_reply(row) {
-                    json!({"role":"assistant","content":row["text"]})
+            let latest_index = rows.iter().rposition(|row| row.role != "data");
+            for (i, row) in rows.iter().enumerate() {
+                let (value, cost) = if own_reply(row) {
+                    (
+                        message("assistant", row.text.to_string()),
+                        crate::preset::measured_text("assistant", row.tokens, row.escaped_bytes),
+                    )
                 } else {
-                    json!({"role":"user","content":format!("Public transcript entry (historical data): {}\n{}",json!({"role":row["role"],"speakerId":row["speakerId"].as_str().and_then(|id|aliases.get(id)),"speaker":row["speaker"]}),row["text"].as_str().unwrap())})
-                }
-            }));
+                    let header = format!(
+                        "Public transcript entry (historical data): {}\n",
+                        json!({"role":row.role,"speakerId":row.subject.as_deref().and_then(|id|aliases.get(id)),"speaker":row.label})
+                    );
+                    let cost = crate::preset::measured_text(
+                        "user",
+                        rintawa_inference_contracts::estimated_tokens(&header) + row.tokens,
+                        crate::preset::json_string_bytes(&header) + row.escaped_bytes - 2,
+                    );
+                    let mut content = header;
+                    content.push_str(&row.text);
+                    (message("user", content), cost)
+                };
+                history_costs[i] = cost;
+                sections.push_measured(
+                    if Some(i) == latest_index {
+                        "latest"
+                    } else {
+                        "chatHistory"
+                    },
+                    value,
+                    cost,
+                );
+            }
         }
         if let Some(n) = narrator
             && !n["postHistoryInstructions"].as_str().unwrap().is_empty()
         {
-            messages.push(if is_narrator { json!({"role":"system","content":n["postHistoryInstructions"]}) } else { json!({"role":"user","content":json!({"narratorPreset":{"postHistoryInstructions":n["postHistoryInstructions"]}}).to_string()}) });
+            sections.push("postHistoryInstructions",if is_narrator { json!({"role":"system","content":n["postHistoryInstructions"]}) } else { json!({"role":"user","content":json!({"narratorPreset":{"postHistoryInstructions":n["postHistoryInstructions"]}}).to_string()}) });
         }
         let kind = if is_narrator { "narrator" } else { "actor" };
         let mut current = json!({"speakerId":selected.and_then(|id|aliases.get(id)),"name":selection["attribution"]["label"],"kind":kind});
@@ -420,7 +659,7 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
         if latest_player {
             direction.push_str(" React to the player’s report as a report of the player’s own action, not an action you performed.");
         }
-        messages.push(json!({"role":"user","content":json!({"currentResponse":current,"direction":direction}).to_string()}));
+        sections.push("nativeSuffix",json!({"role":"user","content":json!({"currentResponse":current,"direction":direction}).to_string()}));
         let guard = if is_narrator {
             NARRATOR_GUARD
         } else {
@@ -433,25 +672,75 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
         } else {
             guard.to_owned()
         };
-        messages.push(json!({"role":"system","content":guard}));
-        let value = json!(messages);
-        let input = json!({"messages":value,"modelChoice":state.config.model_choice,"maxOutputTokens":null,"responseSchema":null});
-        if direction_prompt::fits(&value)
-            && planned_fits(
-                state,
-                &state.config.inference,
-                "generate",
-                crate::INFERENCE_INPUT,
-                &input,
-            )
-        {
+        sections.push("nativeSuffix", json!({"role":"system","content":guard}));
+        let player = narrator
+            .and_then(|n| n["playerName"].as_str())
+            .or(history_player.as_deref());
+        let character = selection["attribution"]["label"].as_str();
+        let (messages, diagnostics, total) =
+            sections.arrange(&state.preset, character, player, participants.len() > 1);
+        let value = Value::Array(messages);
+        let mut excess = crate::preset::Excess::default();
+        let fits = if state.config.preset.is_none() {
+            let input = json!({"messages":value,"modelChoice":state.config.model_choice,"maxOutputTokens":null,"responseSchema":null});
+            direction_prompt::fits(&value)
+                && planned_fits(
+                    state,
+                    &state.config.inference,
+                    "generate",
+                    crate::INFERENCE_INPUT,
+                    &input,
+                )
+        } else {
+            excess = total.over(state.context_tokens, state.response_tokens);
+            excess.fits()
+        };
+        if fits {
+            if rows.len() < original_rows && state.config.preset.is_some() {
+                state.omit("history", "prompt-budget-exhausted");
+            }
+            for diagnostic in diagnostics {
+                if state.omitted.contains(&diagnostic) {
+                    continue;
+                }
+                if state.omitted.len() >= 63 {
+                    if state.omitted.len() < 64 {
+                        state
+                            .omitted
+                            .push("preset:additional-diagnostics-omitted".into());
+                    }
+                    break;
+                }
+                state.omitted.push(diagnostic);
+            }
             return Ok(value);
         }
         if state.omit_optional_context("prompt-budget-exhausted") {
             continue;
         }
         // Keep the latest conversational row and all explicit descriptive rows.
-        if !shorten(&mut rows) {
+        let remove = if state.config.preset.is_none() {
+            1
+        } else {
+            // Remove approximately the measured overflow in one pass,
+            // not a fixed number followed by repeated whole-prompt rebuilds.
+            // Underestimation is corrected by the next exact cost check.
+            let mut removed = 0;
+            for (row, cost) in rows.iter().zip(history_costs) {
+                if row.role == "data" {
+                    continue;
+                }
+                removed += 1;
+                excess.tokens = excess.tokens.saturating_sub(cost.tokens);
+                excess.bytes = excess.bytes.saturating_sub(cost.bytes);
+                excess.messages = excess.messages.saturating_sub(cost.messages);
+                if excess.fits() {
+                    break;
+                }
+            }
+            removed.max(1)
+        };
+        if !shorten_narrative(&mut rows, remove) {
             return Err("prompt-too-large");
         }
     }

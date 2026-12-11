@@ -1,7 +1,11 @@
+import { getLocale } from '@rintawa/bridge';
+import { t } from '@rintawa/ui/i18n';
+
 export type ModelChoice = { id: string; name?: string; ownedBy?: string; contextLength?: number };
 
-const compact = new Intl.NumberFormat('en', {notation:'compact', maximumFractionDigits:1});
-export const formatContext = (tokens: number) => `${compact.format(tokens)} context`;
+export const formatContext = (tokens: number) => t('{tokens} context', {
+  tokens: new Intl.NumberFormat(getLocale(), {notation:'compact', maximumFractionDigits:1}).format(tokens),
+});
 
 export function searchModels(models: readonly ModelChoice[], query: string): ModelChoice[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);

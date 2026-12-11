@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { Markdown, markdownWebUrl, defaultUrlTransform, type Components } from '@rintawa/ui/markdown';
 import { previewImageProps } from '@rintawa/ui';
@@ -29,7 +30,7 @@ function RemoteMedia({ client, url, originalUrl, alt, streaming }: { client: Cli
     });
     return()=>{active=false;lease.release();};
   },[client,url,visible,streaming]);
-  const status=failure==='media-too-large'?'Media too large to preview':failure==='unsupported-media'?'Unsupported media format':failure?'Media unavailable':streaming&&!loaded?'Waiting for media…':'Loading media…';
+  const status=failure==='media-too-large'?'Media too large to preview':failure==='unsupported-media'?'Unsupported media format':failure?'Media unavailable':streaming&&!loaded? t('Waiting for media…') : t('Loading media…');
   const video=loaded?.reference.mediaType.startsWith('video/');
   return <span ref={slot} className="attachment-image">
     {(!ready||failure) && <MediaStatus text={status} label={alt||undefined}/>}

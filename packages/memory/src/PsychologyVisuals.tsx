@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import type {Client} from '@rintawa/bridge';
 import {TargetPicker} from './TargetPicker';
@@ -17,7 +18,7 @@ function tone(valence:number,dominance:number){
   return valence>15?'#8dbca5':'var(--rtw-muted)';
 }
 function Grid({horizontal,vertical,ends,compact=false,children}:{horizontal:string;vertical:string;ends:[IconName,IconName,IconName,IconName];compact?:boolean;children?:ReactNode}){
-  return <svg className="coordinate-grid" viewBox="-19 -19 278 278" role="img" aria-label={horizontal+' / '+vertical}>
+  return <svg className="coordinate-grid" viewBox="-19 -19 278 278" role="img" aria-label={t(horizontal)+' / '+t(vertical)}>
     <rect width={plotSize} height={plotSize} rx="3" fill="none" stroke="var(--rtw-border)" strokeWidth=".8"/>
     {[60,180].map(v=><path key={v} d={`M${v} 0V240 M0 ${v}H240`} className="coordinate-minor"/>)}
     <path d="M120 0V240 M0 120H240" className="coordinate-axis"/>
@@ -28,7 +29,7 @@ function Grid({horizontal,vertical,ends,compact=false,children}:{horizontal:stri
         const [x,y]=[[120,compact?18:13],[120,compact?222:227],[compact?18:13,104],[compact?222:227,104]][i];
         return <g key={i} className={`coordinate-icon axis-end-${i}`} transform={`translate(${x-size/2} ${y-size/2}) scale(${size/24})`}><Icon name={name} size={24}/></g>;
       })}
-      {!compact&&<><text x="130" y="36">{vertical}</text><text x="226" y="139" textAnchor="end">{horizontal}</text></>}
+      {!compact&&<><text x="130" y="36">{t(vertical)}</text><text x="226" y="139" textAnchor="end">{t(horizontal)}</text></>}
     </g>
   </svg>;
 }
@@ -48,7 +49,7 @@ function MoodPoint({state}:{state:Mood}){
       })}
       <path d={`M-5 5 Q0 ${5+state.valence/14} 5 5`} fill="none" stroke="#22232b" strokeWidth="1.6" strokeLinecap="round"/>
     </g>
-    <title>{`Valence ${state.valence}, arousal ${state.activation}, dominance ${state.dominance}, stress ${state.stress}`}</title>
+    <title>{t('Valence {valence}, arousal {activation}, dominance {dominance}, stress {stress}', {...state})}</title>
   </g>;
 }
 export function EmotionMap({ state, baseline, history=[] }: { state: Mood | null; baseline?: Mood; history?: { axes: Mood }[] }) {
@@ -58,17 +59,17 @@ export function EmotionMap({ state, baseline, history=[] }: { state: Mood | null
   return <div className="emotion-map">
     <Grid horizontal="Valence" vertical="Arousal" ends={['bolt','moon','frown','smile']}>
       {history.length>1&&<polyline points={history.map(({axes})=>{const p=coordinate(axes.valence,axes.activation);return `${p.x},${p.y}`}).join(' ')} fill="none" stroke="var(--rtw-muted)" strokeDasharray="2 3" strokeWidth=".8" opacity=".55"/>}
-      {b&&<circle cx={b.x} cy={b.y} r="3.5" fill="none" stroke="var(--rtw-muted)" strokeDasharray="2 2"><title>Baseline</title></circle>}
+      {b&&<circle cx={b.x} cy={b.y} r="3.5" fill="none" stroke="var(--rtw-muted)" strokeDasharray="2 2"><title>{t('Baseline')}</title></circle>}
       {current&&<MoodPoint state={current}/>}
-      {!current&&<text x="120" y="133" textAnchor="middle" className="coordinate-empty">Not configured</text>}
+      {!current&&<text x="120" y="133" textAnchor="middle" className="coordinate-empty">{t('Not configured')}</text>}
     </Grid>
-    {current&&<><button className="mood-detail-toggle" aria-expanded={details} onClick={()=>setDetails(v=>!v)}>Details <span className={details?'chevron-open':''}><Icon name="chevron" size={14}/></span></button>{details&&<div className="psych-metrics">{([['Valence',current.valence],['Arousal',current.activation],['Dominance',current.dominance],['Stress',current.stress]] as const).map(([label,value])=><span key={label}>{label}<b>{value}</b></span>)}</div>}</>}
+    {current&&<><button className="mood-detail-toggle" aria-expanded={details} onClick={()=>setDetails(v=>!v)}>{t('Details')} <span className={details?'chevron-open':''}><Icon name="chevron" size={14}/></span></button>{details&&<div className="psych-metrics">{([['Valence',current.valence],['Arousal',current.activation],['Dominance',current.dominance],['Stress',current.stress]] as const).map(([label,value])=><span key={label}>{t(label)}<b>{value}</b></span>)}</div>}</>}
   </div>;
 }
 function RelationMap({relation}:{relation:Relation}){
   const point=relation.affinity!==null&&relation.trust!==null?signedCoordinate(relation.affinity,relation.trust):null;
   return <div className="emotion-map relation-map"><Grid horizontal="Affinity" vertical="Trust" compact ends={['unlock','lock','heartBroken','heart']}>
-    {point?<circle cx={point.x} cy={point.y} r="18" fill={tone(relation.affinity!,relation.trust!)} stroke="var(--rtw-surface)" strokeWidth="1.2"/>:<text x="120" y="133" textAnchor="middle" className="coordinate-empty">Unknown</text>}
+    {point?<circle cx={point.x} cy={point.y} r="18" fill={tone(relation.affinity!,relation.trust!)} stroke="var(--rtw-surface)" strokeWidth="1.2"/>:<text x="120" y="133" textAnchor="middle" className="coordinate-empty">{t('Unknown')}</text>}
   </Grid></div>;
 }
 
@@ -86,7 +87,7 @@ function RelationshipEditor({ relation, disabled, onSave, client, excluded=[] }:
   }
   return <div className="relationship-editor">
     {!relation&&client&&<TargetPicker client={client} excluded={excluded} select={targetId=>setDraft({...draft,targetId})}/>}
-    {!relation&&<details><summary>Object ID</summary><label>World object ID<input value={draft.targetId} onChange={e=>setDraft({...draft,targetId:e.target.value.trim()})} placeholder="Object UUID" disabled={disabled}/></label></details>}
+    {!relation&&<details><summary>{t('Object ID')}</summary><label>{t('World object ID')}<input value={draft.targetId} onChange={e=>setDraft({...draft,targetId:e.target.value.trim()})} placeholder={t('Object UUID')} disabled={disabled}/></label></details>}
     <div className="relation-pad" onPointerDown={e=>{
       if(disabled||e.button!==0)return;
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -94,14 +95,14 @@ function RelationshipEditor({ relation, disabled, onSave, client, excluded=[] }:
     }} onPointerMove={e=>{if(!disabled&&e.currentTarget.hasPointerCapture(e.pointerId))plot(e);}}>
       <RelationMap relation={draft}/>
     </div>
-    <div className="relation-sliders">{relationKeys.map(k=><label key={k}><span>{k} <output>{draft[k]??'—'}</output></span>
+    <div className="relation-sliders">{relationKeys.map(k=><label key={k}><span>{t(k[0].toUpperCase()+k.slice(1))} <output>{draft[k]??'—'}</output></span>
       <input type="range" min={k==='affinity'||k==='trust'?-100:0} max={100} value={draft[k]??0} disabled={disabled} onChange={e=>setDraft({...draft,[k]:Number(e.target.value)})}/>
-      <button type="button" aria-label={`Clear ${k}`} disabled={disabled||draft[k]===null} onClick={()=>setDraft({...draft,[k]:null})}>×</button>
+      <button type="button" aria-label={t('Clear {field}', {field:t(k[0].toUpperCase()+k.slice(1))})} disabled={disabled||draft[k]===null} onClick={()=>setDraft({...draft,[k]:null})}>×</button>
     </label>)}</div>
-    <label>Perception<textarea value={draft.perception} onChange={e=>setDraft({...draft,perception:e.target.value})} maxLength={512} disabled={disabled}/></label>
-    <label>Attitude<textarea value={draft.stance} onChange={e=>setDraft({...draft,stance:e.target.value})} maxLength={512} disabled={disabled}/></label>
-    <label>Unresolved tension<textarea value={draft.unresolvedTension} onChange={e=>setDraft({...draft,unresolvedTension:e.target.value})} maxLength={512} disabled={disabled}/></label>
-    <button disabled={disabled||!valid||excluded.includes(draft.targetId)} onClick={()=>onSave(draft)}>Save relationship</button>
+    <label>{t('Perception')}<textarea value={draft.perception} onChange={e=>setDraft({...draft,perception:e.target.value})} maxLength={512} disabled={disabled}/></label>
+    <label>{t('Attitude')}<textarea value={draft.stance} onChange={e=>setDraft({...draft,stance:e.target.value})} maxLength={512} disabled={disabled}/></label>
+    <label>{t('Unresolved tension')}<textarea value={draft.unresolvedTension} onChange={e=>setDraft({...draft,unresolvedTension:e.target.value})} maxLength={512} disabled={disabled}/></label>
+    <button disabled={disabled||!valid||excluded.includes(draft.targetId)} onClick={()=>onSave(draft)}>{t('Save relationship')}</button>
   </div>;
 }
 
@@ -234,18 +235,18 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
     svg.current?.setPointerCapture(event.pointerId);
   };
   return <div className="relationship-graph">
-    <div className="graph-tools">{onSave&&<button aria-label="New relationship" title="New relationship" disabled={disabled} onClick={()=>setEditor("new")}>+</button>}<button aria-label="Graph controls" aria-expanded={showTools} title="Graph controls" onClick={()=>setShowTools(v=>!v)}><Icon name="search" size={15}/></button></div>
+    <div className="graph-tools">{onSave&&<button aria-label={t('New relationship')} title={t('New relationship')} disabled={disabled} onClick={()=>setEditor("new")}>+</button>}<button aria-label={t('Graph controls')} aria-expanded={showTools} title={t('Graph controls')} onClick={()=>setShowTools(v=>!v)}><Icon name="search" size={15}/></button></div>
     {showTools&&<div className="graph-options">
-      <div className="graph-filter"><input aria-label="Filter relationships" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Find a node…"/>
-        <button aria-label="Zoom out" onClick={()=>zoomBy(1/1.25)}>−</button>
-        <button aria-label="Zoom in" onClick={()=>zoomBy(1.25)}>+</button>
+      <div className="graph-filter"><input aria-label={t('Filter relationships')} value={query} onChange={event=>setQuery(event.target.value)} placeholder={t('Find a node…')}/>
+        <button aria-label={t('Zoom out')} onClick={()=>zoomBy(1/1.25)}>−</button>
+        <button aria-label={t('Zoom in')} onClick={()=>zoomBy(1.25)}>+</button>
       </div>
     </div>}
-    {editor&&onSave&&<Dialog open title={editor==='new'?'New relationship':`${observer.label} → ${label(editor.targetId)}`} onClose={()=>setEditor(null)}>
+    {editor&&onSave&&<Dialog open title={editor==='new'?t('New relationship'):`${observer.label} → ${label(editor.targetId)}`} onClose={()=>setEditor(null)}>
       <RelationshipEditor client={client} relation={editor==='new'?undefined:editor} excluded={editor==='new'?[observer.id,...excluded,...relationships.map(r=>r.targetId)]:[]} disabled={disabled} onSave={r=>onSave(r,()=>setEditor(null))}/>
     </Dialog>}
-    {visibleEdges.length<edges.length&&<small>Filter to inspect more nodes.</small>}
-    <svg ref={svg} viewBox="0 0 430 290" role="group" aria-label={world?"World relationship network":"Personal relationship network"}
+    {visibleEdges.length<edges.length&&<small>{t('Filter to inspect more nodes.')}</small>}
+    <svg ref={svg} viewBox="0 0 430 290" role="group" aria-label={world?t('World relationship network'):t('Personal relationship network')}
       tabIndex={0} aria-keyshortcuts="Home + - ArrowLeft ArrowRight ArrowUp ArrowDown" onDoubleClick={e=>{if(!(e.target as Element).closest('.graph-node,.graph-edge'))reset();}}
       onKeyDown={e=>{if(e.target!==e.currentTarget)return;
         if(e.key==='Home')reset();else if(e.key==='+'||e.key==='=')zoomBy(1.25);else if(e.key==='-')zoomBy(1/1.25);else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){stopZoom();const amount=e.shiftKey?64:24;setPan(p=>({x:p.x+(e.key==='ArrowLeft'?amount:e.key==='ArrowRight'?-amount:0),y:p.y+(e.key==='ArrowUp'?amount:e.key==='ArrowDown'?-amount:0)}));}else return;
@@ -276,7 +277,7 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
           const sr=11,tr=11;
           const path=`M${from.x+ux*sr+ox} ${from.y+uy*sr+oy} L${to.x-ux*(tr+4)+ox} ${to.y-uy*(tr+4)+oy}`;
           const x=(from.x+to.x)/2+ox,y=(from.y+to.y)/2+oy;
-          return <g key={key} className={active&&edgeKey(active)===key?'graph-edge active':'graph-edge'} tabIndex={0} role="button" aria-label={`${label(r.sourceId)} toward ${label(r.targetId)}`} aria-pressed={pinned===key}
+          return <g key={key} className={active&&edgeKey(active)===key?'graph-edge active':'graph-edge'} tabIndex={0} role="button" aria-label={t('{source} toward {target}', {source:label(r.sourceId),target:label(r.targetId)})} aria-pressed={pinned===key}
             onPointerEnter={()=>setHover(key)} onPointerLeave={()=>setHover(null)} onFocus={()=>setHover(key)} onBlur={()=>setHover(null)}
             onClick={()=>setPinned(v=>v===key?null:key)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setPinned(v=>v===key?null:key)}}}>
             <path d={path} stroke="transparent" strokeWidth="9"/>
@@ -298,6 +299,6 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
       </g>
       {active&&activePoint&&<foreignObject x={previewX} y={previewY} width="78" height="78" className="relation-mini"><div className="relation-mini-card"><RelationMap relation={active}/></div></foreignObject>}
     </svg>
-    {inspected&&<div className={"relationship-inspector"+(pinned?" pinned":"")} aria-live="polite"><><div className="relation-inspector-heading"><strong>{label(inspected.sourceId)} → {label(inspected.targetId)}</strong>{pinned&&<button onClick={()=>{setPinned(null);setHover(null)}} aria-label="Close relationship"><Icon name="close" size={15}/></button>}</div><RelationMap relation={inspected}/><div className="relation-facts">{([["Attachment",inspected.attachment],["Fear",inspected.fear],["Importance",inspected.significance]] as const).filter(([,v])=>v!==null).map(([k,v])=><small key={k}>{k} {v}</small>)}</div><p>{inspected.perception}</p><p>{inspected.stance}</p>{inspected.unresolvedTension && <small>{inspected.unresolvedTension}</small>}{onSave&&pinned===edgeKey(inspected)&&inspected.sourceId===observer.id&&<button disabled={disabled} onClick={()=>{const {sourceId,...relation}=inspected;setEditor(relation);}}>Edit relationship</button>}</></div>}
+    {inspected&&<div className={"relationship-inspector"+(pinned?" pinned":"")} aria-live="polite"><><div className="relation-inspector-heading"><strong>{label(inspected.sourceId)} → {label(inspected.targetId)}</strong>{pinned&&<button onClick={()=>{setPinned(null);setHover(null)}} aria-label={t('Close relationship')}><Icon name="close" size={15}/></button>}</div><RelationMap relation={inspected}/><div className="relation-facts">{([["Attachment",inspected.attachment],["Fear",inspected.fear],["Importance",inspected.significance]] as const).filter(([,v])=>v!==null).map(([k,v])=><small key={k}>{t(k)} {v}</small>)}</div><p>{inspected.perception}</p><p>{inspected.stance}</p>{inspected.unresolvedTension && <small>{inspected.unresolvedTension}</small>}{onSave&&pinned===edgeKey(inspected)&&inspected.sourceId===observer.id&&<button disabled={disabled} onClick={()=>{const {sourceId,...relation}=inspected;setEditor(relation);}}>{t('Edit relationship')}</button>}</></div>}
   </div>;
 }

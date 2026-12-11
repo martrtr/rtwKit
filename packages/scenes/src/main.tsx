@@ -1,3 +1,4 @@
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
@@ -12,6 +13,7 @@ type Summary = { id: string; title: string; revision: string };
 type Member = { id: string; itemId: string };
 const failure = (e: unknown) => e instanceof Error ? e.message : 'Unavailable';
 function App() {
+  useLocale();
   const client = useRef<Client | null>(null), domain = useRef<DomainClient | null>(null), alive = useRef(false);
   const selectedRef = useRef<string | null>(null), dirty = useRef(false), pages = useRef(1), listPages = useRef(1);
   const draftRevision = useRef<string | null>(null);
@@ -126,27 +128,27 @@ function App() {
     } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   };
   const locked = busy || unknown || !ready, memberIds = new Set(members.map(m => m.itemId));
-  return <><nav aria-label="Scenes tools"><Button aria-pressed={tab === 'editor'} onClick={() => setTab('editor')}>Scene editor</Button><Button aria-pressed={tab === 'selection'} onClick={() => setTab('selection')}>Current scenes</Button></nav>
+  return <><nav aria-label={t('Scenes tools')}><Button aria-pressed={tab === 'editor'} onClick={() => setTab('editor')}>{t('Scene editor')}</Button><Button aria-pressed={tab === 'selection'} onClick={() => setTab('selection')}>{t('Current scenes')}</Button></nav>
     {tab === 'selection' && client.current && <SceneSelection connection={client.current}/>}
-    <main className="scenes" hidden={tab !== 'editor'}><aside><h1>Scenes</h1><p>Create and edit scene contexts.</p>
-    <Button disabled={locked} onClick={() => select(null)}>New scene</Button><nav>{rows.map(r => <Button key={r.id} disabled={locked} aria-label={r.title} aria-current={selected === r.id ? 'page' : undefined} onClick={() => select(r.id)}>{r.title}</Button>)}</nav>
-    {listNext && <Button disabled={locked} onClick={() => { listPages.current++; void listWatch.current?.refresh(); }}>More scenes</Button>}</aside>
-    <section><h2>{selected ? scene?.title ?? 'Loading scene…' : 'New scene'}</h2>
-      <label>Scene name<Input aria-label="Scene name" disabled={locked || !!selected && !scene} value={title} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setTitle(e.target.value); }} /></label>
-      <label>Context description<textarea aria-label="Scene description" disabled={locked || !!selected && !scene} value={description} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setDescription(e.target.value); }} /></label>
-      <Button disabled={locked || !!selected && !scene || !title.trim() || new TextEncoder().encode(title).length > 256 || new TextEncoder().encode(description).length > 4096 || !!selected && !changed} onClick={() => void save()}>Save scene</Button>
-      {changed && selected && <Button disabled={locked} onClick={() => { dirty.current = false; setChanged(false); setTitle(scene!.title); setDescription(scene!.description); }}>Discard draft</Button>}
-      {selected && scene && <><h3>In this scene</h3><p>Items included in this scene.</p>
-        <div className="member-list">{members.map(m => <div className="scene-member" key={m.id}><span>{names.get(m.itemId) ?? `Item ${m.itemId}`}<small>{names.has(m.itemId) ? 'World item' : 'Description unavailable'}</small></span><Button disabled={locked || changed} onClick={() => void membership(m.itemId, false)}>Remove</Button></div>)}{!members.length && <p>No items in this scene yet.</p>}</div>
-        {next && <Button disabled={locked} onClick={() => { pages.current++; void sceneWatch.current?.refresh(); }}>More items</Button>}
-        <h3>Add to this scene</h3><label>Catalog<select aria-label="Item catalog" disabled={locked} value={catalog?.key ?? ''} onChange={e => { setCatalogKey(e.target.value); setSearchAfter(null); }}>{catalogs.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
-        {!catalogs.length && <p>No item catalogs are available. Existing scene items are kept.</p>}
-        <Input aria-label="Search context items" placeholder="Search this catalog…" disabled={locked || !catalog} value={query} onChange={e => { setQuery(e.target.value); setSearchAfter(null); }} />
-        {searching && <p>Searching…</p>}<div className="member-list">{results.map(r => <div className="scene-member" key={r.itemId}><span>{r.label}{r.detail && <small>{r.detail}</small>}</span><Button disabled={locked || changed || memberIds.has(r.itemId) || searching} onClick={() => void membership(r.itemId, true)}>{memberIds.has(r.itemId) ? 'Added' : 'Add'}</Button></div>)}</div>
-        {searchNext && <Button disabled={locked || searching} onClick={() => setSearchAfter(searchNext)}>Next results</Button>}
-        <Status error>{catalogError}</Status><details><summary>Add an item by ID</summary><p>Advanced fallback for items without a catalog.</p><Input aria-label="World item ID" value={manual} onChange={e => setManual(e.target.value)} /><Button disabled={locked || changed || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(manual)} onClick={() => void membership(manual, true)}>Add item</Button></details>
+    <main className="scenes" hidden={tab !== 'editor'}><aside><h1>{t('Scenes')}</h1><p>{t('Create and edit scene contexts.')}</p>
+    <Button disabled={locked} onClick={() => select(null)}>{t('New scene')}</Button><nav>{rows.map(r => <Button key={r.id} disabled={locked} aria-label={r.title} aria-current={selected === r.id ? 'page' : undefined} onClick={() => select(r.id)}>{r.title}</Button>)}</nav>
+    {listNext && <Button disabled={locked} onClick={() => { listPages.current++; void listWatch.current?.refresh(); }}>{t('More scenes')}</Button>}</aside>
+    <section><h2>{selected ? scene?.title ?? t('Loading scene…') : t('New scene')}</h2>
+      <label>{t('Scene name')}<Input aria-label={t('Scene name')} disabled={locked || !!selected && !scene} value={title} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setTitle(e.target.value); }} /></label>
+      <label>{t('Context description')}<textarea aria-label={t('Scene description')} disabled={locked || !!selected && !scene} value={description} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setDescription(e.target.value); }} /></label>
+      <Button disabled={locked || !!selected && !scene || !title.trim() || new TextEncoder().encode(title).length > 256 || new TextEncoder().encode(description).length > 4096 || !!selected && !changed} onClick={() => void save()}>{t('Save scene')}</Button>
+      {changed && selected && <Button disabled={locked} onClick={() => { dirty.current = false; setChanged(false); setTitle(scene!.title); setDescription(scene!.description); }}>{t('Discard draft')}</Button>}
+      {selected && scene && <><h3>{t('In this scene')}</h3><p>{t('Items included in this scene.')}</p>
+        <div className="member-list">{members.map(m => <div className="scene-member" key={m.id}><span>{names.get(m.itemId) ?? `Item ${m.itemId}`}<small>{names.has(m.itemId) ? t('World item') : t('Description unavailable')}</small></span><Button disabled={locked || changed} onClick={() => void membership(m.itemId, false)}>{t('Remove')}</Button></div>)}{!members.length && <p>{t('No items in this scene yet.')}</p>}</div>
+        {next && <Button disabled={locked} onClick={() => { pages.current++; void sceneWatch.current?.refresh(); }}>{t('More items')}</Button>}
+        <h3>{t('Add to this scene')}</h3><label>{t('Catalog')}<select aria-label={t('Item catalog')} disabled={locked} value={catalog?.key ?? ''} onChange={e => { setCatalogKey(e.target.value); setSearchAfter(null); }}>{catalogs.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
+        {!catalogs.length && <p>{t('No item catalogs are available. Existing scene items are kept.')}</p>}
+        <Input aria-label={t('Search context items')} placeholder={t('Search this catalog…')} disabled={locked || !catalog} value={query} onChange={e => { setQuery(e.target.value); setSearchAfter(null); }} />
+        {searching && <p>{t('Searching…')}</p>}<div className="member-list">{results.map(r => <div className="scene-member" key={r.itemId}><span>{r.label}{r.detail && <small>{r.detail}</small>}</span><Button disabled={locked || changed || memberIds.has(r.itemId) || searching} onClick={() => void membership(r.itemId, true)}>{memberIds.has(r.itemId) ? t('Added') : t('Add')}</Button></div>)}</div>
+        {searchNext && <Button disabled={locked || searching} onClick={() => setSearchAfter(searchNext)}>{t('Next results')}</Button>}
+        <Status error>{t(catalogError)}</Status><details><summary>{t('Add an item by ID')}</summary><p>{t('Advanced fallback for items without a catalog.')}</p><Input aria-label={t('World item ID')} value={manual} onChange={e => setManual(e.target.value)} /><Button disabled={locked || changed || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(manual)} onClick={() => void membership(manual, true)}>{t('Add item')}</Button></details>
       </>}
-      <Status error>{error}</Status><Status>{notice}</Status>{unknown && <div role="alert"><p>The outcome is unknown. Nothing will be repeated automatically.</p><Button disabled={busy} onClick={() => void reconcile()}>Reload current state</Button></div>}
+      <Status error>{t(error)}</Status><Status>{t(notice)}</Status>{unknown && <div role="alert"><p>{t('The outcome is unknown. Nothing will be repeated automatically.')}</p><Button disabled={busy} onClick={() => void reconcile()}>{t('Reload current state')}</Button></div>}
     </section></main></>;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<App/>);

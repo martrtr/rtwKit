@@ -79,7 +79,6 @@ pub fn window(
         let (message, attribution) = load_message(entry.message_id)?;
         if !matches!(message.role.as_str(), "user" | "assistant")
             || message.validate().is_err()
-            || message.text.len() > 16 * 1024
             || model::revision(&message.revision).is_err()
         {
             return Err("invalid-stored-data");

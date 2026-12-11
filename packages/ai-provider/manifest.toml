@@ -9,7 +9,7 @@ target = "rintawa.runtime.wasm-component@1"
 entry = "backend.wasm"
 published-preference = "rintawa.ai.connections.v2"
 [components.permissions]
-runtime = ["background-task", "http-request", "published-preference-read", "published-preference-write", "shared-credential-read"]
+runtime = ["background-task", "http-request", "published-preference-read", "published-preference-write", "shared-credential-read", "user-resource-read"]
 secret-read = ["shared.global.ai.*", "shared.local.ai.*"]
 
 [[components]]
@@ -18,4 +18,4 @@ kind = "ui"
 target = "rintawa.runtime.web-bundle@2"
 entry = "web-bundle.toml"
 [components.permissions]
-runtime = ["background-task", "secret-prompt", "credential-manage"]
+runtime = ["background-task", "secret-prompt", "credential-manage", "asset-import", "asset-read"]

@@ -43,6 +43,10 @@ async function stop(){
   host.kill('SIGINT');await Promise.race([new Promise(r=>host.once('exit',r)),pause(15000)]);
   if(host.exitCode===null)host.kill('SIGKILL');assert.equal(host.exitCode,0);
 }
+async function leavePage(){
+  await cdp.call('Page.navigate',{url:'about:blank'});
+  await eventually(()=>cdp.evaluate("location.href==='about:blank'"),'closed app before Host shutdown');
+}
 async function navigate(url){cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();}
 async function settings(scope){
   await cdp.openSettingsSection('Ai Provider',scope);
@@ -74,13 +78,15 @@ async function probe(frame,label,path){
   await eventually(()=>(hits.get(path+'/models')??0)>before,'authenticated request '+label);
 }
 async function selected(frame,label,masked){
-  await cardAction(frame,label,'Edit');await cdp.waitText('Selected:',frame);await cdp.waitText(masked,frame);await cdp.click('Cancel',frame);
+  await cardAction(frame,label,'Edit');
+  await eventually(()=>cdp.evaluate(`document.querySelector('#ai-api-key')?.placeholder.includes(${JSON.stringify(masked)})`,frame),'selected masked key '+label);
+  await cdp.click('Cancel',frame);
 }
 async function openWorld(title){
   await cdp.click('Home');await cdp.openWorld(title);
-  await eventually(async()=>{const body=await cdp.body();return body.includes('Start World')||body.includes('Stop World');},'world lifecycle');
-  if((await cdp.body()).includes('Start World'))await cdp.click('Start World');
-  await cdp.waitText('Stop World');
+  const status=await eventually(()=>cdp.evaluate(`document.querySelector('.world-title strong')?.textContent===${JSON.stringify(title)} && document.querySelector('.world-power:not(:disabled)')?.textContent.trim()`),'selected World lifecycle');
+  if(status==='Start World')await cdp.click('Start World');
+  await eventually(()=>cdp.evaluate("document.querySelector('.world-power:not(:disabled)')?.textContent.trim()==='Stop World'"),'World active '+title,60000);
   return settings('world');
 }
 function pass(message){checks.push(message);console.log('PASS',message);}
@@ -88,8 +94,14 @@ try{
   const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
   install('web-ui',{shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import','secret-manage'],home:['background-task','world-session-read','asset-read']});
   install('settings-ui',{settings:['background-task'],appearance:['background-task']});
-  const owner=install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task','credential-manage','secret-prompt']});
-  cli('grant-http-origin',owner,'backend',origin);
+  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task','credential-manage','secret-prompt']});
+  const digest=/^digest = (sha256:[0-9a-f]+)$/m.exec(cli('package-install',join(artifacts,'TextRoleplay.rtw')))[1];
+  const createWorld=title=>/^world = (.+)$/m.exec(cli('world-create','--template',digest,'--title',title,'--approve-runtime-permissions'))[1];
+  const first=createWorld('Scope A');
+  const profile=await readFile(join(home,'worlds',first,'composition.toml'),'utf8');
+  const row=profile.split('[[activations]]').find(s=>s.includes('subject = "rintawa.rtwkit.ai-provider"'));
+  const worldOwner=/instance-id = "([^"]+)"/.exec(row)[1];
+  cli('grant-http-origin',worldOwner,'backend',origin,'--scope','world:'+first);
   await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
   let url=await start();chrome=spawn('/usr/bin/chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+join(root,'chromium'),'about:blank'],{stdio:'ignore'});
   const port=await eventually(async()=>{try{return(await readFile(join(root,'chromium/DevToolsActivePort'),'utf8')).split('\n')[0];}catch{return null;}},'Chromium debugger');
@@ -97,20 +109,21 @@ try{
   cdp=await CDP.connect(targets.find(t=>t.type==='page').webSocketDebuggerUrl);await cdp.call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});
   for(const m of ['Runtime.enable','Page.enable','Log.enable','Network.enable'])await cdp.call(m);
   await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
-  await navigate(url);let frame=await settings('general');
-  await add(frame,'Global provider','/global',false,'For baseline only');
+  await navigate(url);let frame=await openWorld('Scope A');
+  await add(frame,'Global provider','/global',false,'For this World only');
+  await cdp.waitText('Allow access');
+  await cdp.waitText('Remember for this extension build in Home and all current and future Worlds');
+  assert.ok((await cdp.body()).includes(origin));
+  await cdp.click('Allow selected');
+  await closeSettings();
+  frame=await settings('general');
+  await expectLabels(frame,['Global provider']);await selected(frame,'Global provider','••••••-one');
+  await probe(frame,'Global provider','/global');
   await add(frame,'Baseline provider','/baseline',true,'For baseline only');
-  await expectLabels(frame,['Global provider','Baseline provider']);await probe(frame,'Global provider','/global');await probe(frame,'Baseline provider','/baseline');
-  pass('baseline can create both shared and baseline-only authenticated providers');
-  await stop();
-  const digest=/^digest = (sha256:[0-9a-f]+)$/m.exec(cli('package-install',join(artifacts,'TextRoleplay.rtw')))[1];
-  for(const title of ['Scope A','Scope B']){
-    const id=/^world = (.+)$/m.exec(cli('world-create','--template',digest,'--title',title,'--approve-runtime-permissions'))[1];
-    const profile=await readFile(join(home,'worlds',id,'composition.toml'),'utf8');
-    const row=profile.split('[[activations]]').find(s=>s.includes('subject = "rintawa.rtwkit.ai-provider"'));
-    const instance=/instance-id = "([^"]+)"/.exec(row)[1];
-    cli('grant-http-origin',instance,'backend',origin,'--scope','world:'+id);
-  }
+  await expectLabels(frame,['Global provider','Baseline provider']);await probe(frame,'Baseline provider','/baseline');
+  await closeSettings();
+  pass('one approval in an already locally authorized World lets Home use its new shared provider');
+  await leavePage();await stop();createWorld('Scope B');
   url=await start();await navigate(url);frame=await openWorld('Scope A');
   await expectLabels(frame,['Global provider']);await selected(frame,'Global provider','••••••-one');await probe(frame,'Global provider','/global');
   await add(frame,'World A provider','/local',true,'For this World only');await expectLabels(frame,['Global provider','World A provider']);await probe(frame,'World A provider','/local');
@@ -121,14 +134,15 @@ try{
   frame=await openWorld('Scope B');await expectLabels(frame,['Global provider']);await selected(frame,'Global provider','••••••-two');await probe(frame,'Global provider','/global');await closeSettings();
   frame=await settings('general');await expectLabels(frame,['Global provider','Baseline provider']);await selected(frame,'Global provider','••••••-two');await probe(frame,'Global provider','/global');
   pass('key rotation from World A changes baseline and World B without separate selection; local providers remain isolated');
-  await stop();url=await start();await navigate(url);frame=await openWorld('Scope A');await expectLabels(frame,['Global provider','World A provider']);await selected(frame,'Global provider','••••••-two');await probe(frame,'World A provider','/local');await closeSettings();
+  await leavePage();await stop();url=await start();await navigate(url);frame=await openWorld('Scope A');await expectLabels(frame,['Global provider','World A provider']);await selected(frame,'Global provider','••••••-two');await probe(frame,'World A provider','/local');await closeSettings();
   frame=await openWorld('Scope B');await expectLabels(frame,['Global provider']);await probe(frame,'Global provider','/global');
   const db=new DatabaseSync(join(home,'credentials/secrets.sqlite3'),{readOnly:true});
   try{assert.equal(db.prepare('SELECT count(*) AS n FROM shared_selections').get().n,3);}finally{db.close();}
+  assert.deepEqual(cdp.errors,[]);assert.deepEqual(cdp.resourceFailures,[]);
   pass('both scopes and canonical key selections survive a complete Host restart; exactly three selections persist');
 }finally{
   await writeFile(join(root,'checks.json'),JSON.stringify({checks,errors:cdp?.errors,resourceFailures:cdp?.resourceFailures},null,2));
   await writeFile(join(root,'host.log'),redact(logs));
-  if(cdp){try{for(const frame of await cdp.panelContexts('.ai-settings'))await writeFile(join(root,'frame.txt'),redact(await cdp.body(frame)));}catch{}}
+  if(cdp){try{await writeFile(join(root,'body.txt'),redact(await cdp.body()));for(const frame of await cdp.panelContexts('.ai-settings'))await writeFile(join(root,'frame.txt'),redact(await cdp.body(frame)));}catch{}}
   if(chrome&&chrome.exitCode===null)chrome.kill('SIGTERM');await stop();server.closeAllConnections();await new Promise(r=>server.close(r));console.log('Evidence:',root);
 }

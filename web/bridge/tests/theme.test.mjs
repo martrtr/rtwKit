@@ -44,7 +44,7 @@ test('panel applies the initial snapshot before resolving its connection',async(
     const ready=connectPanel((theme,palette)=>{assert.equal(theme.mode,'light');assert.equal(palette.background,'#ffffff');assert.equal(doc.documentElement.style.colorScheme,'light');});
     assert.equal(hello.themeReady,true);
     const ack=new Promise(resolve=>ports.port1.onmessage=e=>resolve(e.data));
-    message(win,{source:win.parent,origin,data:{v:1,type:'rtw:init',nonce,state:{},visible:false,theme:resolveTheme({mode:'light'}),themeRevision:4},ports:[ports.port2]});
+    message(win,{source:win.parent,origin,data:{v:1,type:'rtw:init',nonce,state:{},visible:false,theme:resolveTheme({mode:'light'}),themeRevision:4,worldId:null,locale:'en',localePreference:null},ports:[ports.port2]});
     client=await ready;assert.equal(doc.documentElement.style.values.get('--rtw-background'),'#ffffff');
     assert.deepEqual(await ack,{v:1,type:'theme-ready',revision:4});
   }finally{client?.dispose();ports.port1.close();ports.port2.close();restore();}
@@ -68,6 +68,8 @@ test('new frame stays hidden until its latest bound theme revision is acknowledg
     const nonce=new URL(frame.src).hash.slice(1).split('=')[1];
     message(win,{origin:'null',source:frame.contentWindow,data:{v:1,type:'rtw:hello',nonce,themeReady:true}});
     assert.equal(init.data.theme.mode,'light');
+    assert.equal(init.data.locale,'en');
+    assert.equal(init.data.worldId,null);
     assert.equal(frame.style.visibility,'hidden');
     bridge.theme({mode:'dark'});
     // Stale ACK cannot expose the document under the new theme.

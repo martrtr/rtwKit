@@ -14,16 +14,36 @@ use thiserror::Error;
 pub const INFERENCE_CONTRACT_ID: &str = "rintawa.inference.text";
 /// Major version of the text inference service.
 pub const INFERENCE_CONTRACT_VERSION: u32 = 2;
-/// Maximum encoded request or response across one service call.
-pub const MAX_INFERENCE_MESSAGE_BYTES: usize = 256 * 1024;
+/// Maximum encoded prompt messages carried by an ephemeral resource reference.
+/// This is separate from the small execution wire envelope and host broker quotas.
+pub const MAX_PROMPT_RESOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum number of user-visible model input messages.
-pub const MAX_INFERENCE_MESSAGES: usize = 64;
+pub const MAX_INFERENCE_MESSAGES: usize = 32768;
 /// Maximum UTF-8 bytes in one message.
-pub const MAX_INFERENCE_CONTENT_BYTES: usize = 32 * 1024;
+pub const MAX_INFERENCE_CONTENT_BYTES: usize = MAX_PROMPT_RESOURCE_BYTES;
 /// Maximum encoded consumer-owned structured response schema.
 pub const MAX_RESPONSE_SCHEMA_BYTES: usize = 8 * 1024;
 /// Maximum streamed text bytes per request.
 pub const MAX_INFERENCE_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Heuristic prompt token estimate (not a provider tokenizer). ASCII
+/// alphanumeric/space runs average four bytes per token; punctuation and
+/// non-ASCII Unicode scalars each cost one estimated token.
+pub fn estimated_tokens(text: &str) -> usize {
+    let mut total = 0usize;
+    let mut ascii = 0usize;
+    // UTF-8 is valid; continuation bytes don't introduce another scalar.
+    // Keep the common ASCII path independent of Unicode decoding.
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || b == b' ' || b == b'\t' {
+            ascii += 1;
+        } else if b & 0xc0 != 0x80 {
+            total += ascii.div_ceil(4) + 1;
+            ascii = 0;
+        }
+    }
+    total + ascii.div_ceil(4)
+}
 
 /// A role understood by the neutral text generation contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +177,7 @@ impl InferenceRequest {
             || model
                 .as_ref()
                 .is_some_and(|name| name.trim().is_empty() || name.len() > 160)
-            || max_output_tokens.is_some_and(|limit| limit == 0 || limit > 8192)
+            || max_output_tokens.is_some_and(|limit| limit == 0 || limit > 2_147_483_647)
             || temperature.is_some_and(|value| !value.is_finite() || !(0.0..=2.0).contains(&value))
         {
             return Err(InferenceCodecError::Invalid);
@@ -171,7 +191,7 @@ impl InferenceRequest {
                 return Err(InferenceCodecError::Invalid);
             }
             total = total.saturating_add(message.content.len());
-            if total > MAX_INFERENCE_MESSAGE_BYTES {
+            if total > MAX_PROMPT_RESOURCE_BYTES {
                 return Err(InferenceCodecError::TooLarge);
             }
         }
@@ -182,6 +202,26 @@ impl InferenceRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_estimator_matches_scalar_reference() {
+        let source = "ASCII 123\t words. punctuation!!! 中文 русский 🦀 é e\u{301}\n\u{0}";
+        fn reference(text: &str) -> usize {
+            let (mut count, mut ascii) = (0usize, 0usize);
+            for c in text.chars() {
+                if c.is_ascii_alphanumeric() || matches!(c, ' ' | '\t') {
+                    ascii += 1;
+                } else {
+                    count += ascii.div_ceil(4) + 1;
+                    ascii = 0;
+                }
+            }
+            count + ascii.div_ceil(4)
+        }
+        for end in source.char_indices().map(|(i, _)| i).chain([source.len()]) {
+            assert_eq!(estimated_tokens(&source[..end]), reference(&source[..end]));
+        }
+    }
 
     fn valid() -> InferenceRequest {
         InferenceRequest::Generate {

@@ -66,3 +66,31 @@ test('saved provider branding follows known endpoints, not editable labels', () 
   assert.equal(recognizeProvider('Custom', 'openai-compatible', 'http://127.0.0.1:5000/v1'), undefined);
   assert.equal(recognizeProvider('BotHub', 'openai-compatible', 'https://bothub.chat/api/v2/openai/v1')?.label, 'BotHub');
 });
+
+test('localized capability names remain searchable alongside English aliases', () => {
+  for (const [query, locale, capability] of [
+    ['эмбеддинги', 'ru', 'Embeddings'],
+    ['Bildverständnis', 'de', 'Vision'],
+    ['文生图', 'zh-Hans', 'Text-to-image'],
+    ['音声合成', 'ja', 'Speech'],
+  ]) {
+    const results = searchProviders(query, locale);
+    assert.ok(results.length);
+    assert.ok(results.every(provider => provider.capabilities.includes(capability)));
+  }
+  assert.deepEqual(searchProviders('image2video', 'ja'), searchProviders('image2video', 'en'));
+  assert.ok(searchProviders('локально', 'ru').every(provider => provider.local));
+  assert.ok(searchProviders('локально', 'ru').length);
+});
+
+test('all built-in provider descriptions and capability tags have every supported translation', async () => {
+  const { messages } = await import('../../../web/ui/src/locales/index.ts');
+  for (const [locale, catalog] of Object.entries(messages)) {
+    if (locale === 'en') continue;
+    for (const provider of providerTemplates) {
+      for (const key of [provider.description, ...provider.capabilities, 'Local']) {
+        assert.ok(Object.hasOwn(catalog, key), locale + ': ' + key);
+      }
+    }
+  }
+});

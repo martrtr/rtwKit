@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { BridgeError, handle, type RootBridge } from '@rintawa/bridge';
+import { BridgeError, handle, setLocalePreference, type RootBridge } from '@rintawa/bridge';
 import { Button, Dialog, Icon, Status } from '@rintawa/ui';
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { checkCancelled, closePackage, packageRead, pause, savePackage, waitPackage, type SavePicker } from '@rintawa/ui/packages';
 type World = { worldId: string; title: string; active: boolean; pendingActive: boolean | null; lastError: string | null };
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
@@ -11,6 +12,7 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
   reset: () => Promise<void>; refresh: () => Promise<unknown>;
   hostTools: {id:string;title:string;open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
+  useLocale();
   const menu = useRef<HTMLDivElement>(null); const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false); const [remove, setRemove] = useState<World | null>(null);
   const [job, setJob] = useState<Export | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
@@ -54,6 +56,7 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
         const rows = await packageRead<World[]>(bridge.client, 'world-sessions.list-worlds');
         if (rows.some(row => row.worldId === target.worldId)) throw failure;
       }
+      try { setLocalePreference(target.worldId, null); } catch { /* World deletion has already succeeded. */ }
       await deleted(target.worldId); setRemove(null);
     } catch (failure) { if (!cancelled(failure)) setError(message(failure)); }
     finally { controller.current = null; setBusy(false); setProgress(''); void refresh().catch(fail); }
@@ -94,35 +97,35 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
   };
   const menuAction = (work: () => void | Promise<void>) => { hideMenu(); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
   return <>
-    <button ref={trigger} className="icon-button" title="Workspace controls" aria-label="Workspace controls" aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded={menuOpen} popoverTarget="workspace-menu"><Icon name="menu" /></button>
+    <button ref={trigger} className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')} aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded={menuOpen} popoverTarget="workspace-menu"><Icon name="menu" /></button>
     <div ref={menu} id="workspace-menu" className="shell-popup-menu workspace-menu" popover="auto" role="menu" onToggle={event => { const opened = (event.nativeEvent as ToggleEvent).newState === 'open'; setMenuOpen(opened); if (opened) menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }} onKeyDown={event => {
       const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus(); }
       if (event.key === 'Escape') { hideMenu(); trigger.current?.focus(); }
     }}>
-      <button role="menuitem" onClick={() => menuAction(settings)}><Icon name="settings" size={15} />Settings</button>
-      {hostTools.map(tool=><button key={tool.id} role="menuitem" onClick={()=>menuAction(tool.open)}>{tool.title}</button>)}
+      <button role="menuitem" onClick={() => menuAction(settings)}><Icon name="settings" size={15} />{t('Settings')}</button>
+      {hostTools.map(tool=><button key={tool.id} role="menuitem" onClick={()=>menuAction(tool.open)}>{t(tool.title)}</button>)}
       {world && <>
-      <button role="menuitem" disabled={!canCloseView} onClick={()=>menuAction(closeView)}>Close active view</button>
-      <button role="menuitem" disabled={!world} onClick={() => menuAction(() => { setError(''); setJob({ world: world!, phase: 'review' }); })}>Export World…</button>
-      <button role="menuitem" className="danger" disabled={!world} onClick={() => menuAction(() => { setError(''); setRemove(world); })}>Delete World…</button>
+      <button role="menuitem" disabled={!canCloseView} onClick={()=>menuAction(closeView)}>{t('Close active view')}</button>
+      <button role="menuitem" disabled={!world} onClick={() => menuAction(() => { setError(''); setJob({ world: world!, phase: 'review' }); })}>{t('Export World…')}</button>
+      <button role="menuitem" className="danger" disabled={!world} onClick={() => menuAction(() => { setError(''); setRemove(world); })}>{t('Delete World…')}</button>
       <div className="menu-divider" role="separator" />
-      <button role="menuitem" onClick={() => menuAction(reset)}>Reset layout</button>
+      <button role="menuitem" onClick={() => menuAction(reset)}>{t('Reset layout')}</button>
       </>}
     </div>
-    <Dialog open={!!remove} title="Delete World" onClose={() => { if (!busy) { setRemove(null); setError(''); } }}>
-      <p>Delete <strong>{remove?.title}</strong> and all of its saved data? This cannot be undone.</p>
-      {(remove?.active || remove?.pendingActive !== null) && <p>The World will be stopped first.</p>}
-      {progress && <Status>{progress}</Status>}{error && <Status error>{error}</Status>}
-      <footer><Button disabled={busy} onClick={() => { setRemove(null); setError(''); }}>Cancel</Button><Button className="danger" disabled={busy} onClick={() => void deleteWorld()}>Delete World</Button></footer>
+    <Dialog open={!!remove} title={t('Delete World')} onClose={() => { if (!busy) { setRemove(null); setError(''); } }}>
+      <p>{t('Delete {name} and all of its saved data? This cannot be undone.',{name:remove?.title??''})}</p>
+      {(remove?.active || remove?.pendingActive !== null) && <p>{t('The World will be stopped first.')}</p>}
+      {progress && <Status>{t(progress)}</Status>}{error && <Status error>{t(error)}</Status>}
+      <footer><Button disabled={busy} onClick={() => { setRemove(null); setError(''); }}>{t('Cancel')}</Button><Button className="danger" disabled={busy} onClick={() => void deleteWorld()}>{t('Delete World')}</Button></footer>
     </Dialog>
-    <Dialog open={!!job} title="Export World" onClose={dismiss}>
+    <Dialog open={!!job} title={t('Export World')} onClose={dismiss}>
       <p><strong>{job?.world.title}</strong></p>
-      {job?.phase === 'review' && <p>The export includes saved chats, Characters and their assets. Local credentials are excluded. The World will be stopped; unfinished work may be discarded.</p>}
-      {job?.phase === 'ready' && <Status>Export ready · {Math.ceil((job.size ?? 0) / 1024)} KiB</Status>}
-      {progress && <Status>{progress}</Status>}{error && <Status error>{error}</Status>}
-      <footer><Button onClick={dismiss}>Cancel</Button>{job?.phase === 'review' && <Button className="primary" disabled={busy} onClick={() => void prepareExport()}>Create export</Button>}{job?.phase === 'ready' && <Button className="primary" disabled={busy} onClick={() => void downloadExport()}>Download .rtw</Button>}</footer>
+      {job?.phase === 'review' && <p>{t('The export includes saved chats, Characters and their assets. Local credentials are excluded. The World will be stopped; unfinished work may be discarded.')}</p>}
+      {job?.phase === 'ready' && <Status>{t('Export ready · {size} KiB',{size:Math.ceil((job.size ?? 0) / 1024)})}</Status>}
+      {progress && <Status>{t(progress)}</Status>}{error && <Status error>{t(error)}</Status>}
+      <footer><Button onClick={dismiss}>{t('Cancel')}</Button>{job?.phase === 'review' && <Button className="primary" disabled={busy} onClick={() => void prepareExport()}>{t('Create export')}</Button>}{job?.phase === 'ready' && <Button className="primary" disabled={busy} onClick={() => void downloadExport()}>{t('Download .rtw')}</Button>}</footer>
     </Dialog>
   </>;
 }

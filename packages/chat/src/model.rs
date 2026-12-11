@@ -40,6 +40,8 @@ pub struct Message {
     pub text: String,
     pub attachments: Vec<Attachment>,
 }
+/// The encoded text leaves room for message metadata in one source page.
+pub const MAX_MESSAGE_TEXT_BYTES: usize = 44 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -62,7 +64,10 @@ impl Message {
     pub fn validate(&self) -> Result<(), &'static str> {
         let mut ids = std::collections::HashSet::new();
         if (self.text.trim().is_empty() && self.attachments.is_empty())
-            || self.text.len() > 16 * 1024
+            || self.text.len() > MAX_MESSAGE_TEXT_BYTES
+            || (self.text.len() > 16 * 1024
+                && serde_json::to_vec(&self.text)
+                    .map_or(true, |s| s.len() > MAX_MESSAGE_TEXT_BYTES))
             || self.attachments.len() > 16
             || self.attachments.iter().any(|a| {
                 let r = &a.reference;

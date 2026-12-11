@@ -34,7 +34,7 @@ let host,chrome,cdp,rpc,admin,world,hostLog='',chromeLog='';
 const server=createServer((request,response)=>{let bytes='';request.on('data',b=>bytes+=b);request.on('end',async()=>{
  try{
  const body=JSON.parse(bytes),directing=body.messages[0].content.startsWith('Choose the next public response');
- requests.push({directing,body});assert.equal(body.max_completion_tokens,1024,'inference respects saved ceiling');console.log('AI_REQUEST',directing?'direction':'output');
+ requests.push({directing,body});assert.equal(body.max_tokens,1024,'inference respects saved ceiling');console.log('AI_REQUEST',directing?'direction':'output');
   const start=Date.now();body.model=process.env.RTWKIT_OLLAMA_MODEL??'qwen3.5:4b-q4_K_M';
   const controller=new AbortController();response.on('close',()=>controller.abort());const upstream=await fetch('http://127.0.0.1:11434/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(95000)])});
   assert.equal(upstream.status,200,'real Ollama HTTP status');response.writeHead(200,{'content-type':'text/event-stream'});

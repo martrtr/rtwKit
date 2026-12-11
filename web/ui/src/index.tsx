@@ -1,3 +1,4 @@
+import { t, useLocale } from './i18n.ts';
 import { userError } from './errors';
 import { useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 export function Button({ className = '', type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -8,6 +9,8 @@ const paths = {
   plus: 'M12 5v14M5 12h14',
   close: 'm6 6 12 12M18 6 6 18',
   check: 'm5 12 4 4L19 6',
+  trash: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   edit: 'm15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 16v4Z',
   arrow: 'M5 12h14m-6-6 6 6-6 6',
   chevron: 'm8 10 4 4 4-4',
@@ -41,13 +44,15 @@ export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: num
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 export function Dialog({ open, title, onClose, children, headerActions }: { open: boolean; title: string; onClose: () => void; children: ReactNode; headerActions?: ReactNode }) {
+  useLocale();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (open && !ref.current?.open) ref.current?.showModal(); else if (!open) ref.current?.close(); }, [open]);
-  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}><header><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
+  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}><header><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label={t('Close dialog')} onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
 }
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) { return <input {...props} className="rtw-input" />; }
 export function Status({ children, error = false }: { children: ReactNode; error?: boolean }) {
-  return <p className={`rtw-status${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>{error && typeof children === 'string' ? userError(children) : children}</p>;
+  useLocale();
+  return <p className={`rtw-status${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>{error && typeof children === 'string' ? t(userError(children)) : children}</p>;
 }
 
 export { SplitPane } from './SplitPane';
@@ -57,3 +62,5 @@ export { userError } from './errors';
 
 export { MAX_ASSET_BYTES, MAX_PREVIEW_BYTES } from "./asset-image-cache";
 export { previewImageProps, rasterIcon } from './image-preview';
+
+export { FileInput } from "./FileInput";

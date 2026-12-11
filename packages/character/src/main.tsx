@@ -1,3 +1,4 @@
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
@@ -28,9 +29,10 @@ function DetailView({ client, item, characterId, select }: { client: Client; ite
     }).catch(e => { if (!disposed) setError(String(e)); });
     return () => { disposed = true; void binding?.close().catch(() => {}); };
   }, [client, item.view.id, item.view.activation, characterId]);
-  return <div className="character-detail-view">{error && <Status error>{error}</Status>}<div ref={slot} className="character-detail-slot" /></div>;
+  return <div className="character-detail-view">{error && <Status error>{t(error)}</Status>}<div ref={slot} className="character-detail-slot" /></div>;
 }
 function App() {
+  useLocale();
   const [client, setClient] = useState<Client | null>(null);
   const [items, setItems] = useState<Character[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -116,32 +118,32 @@ function App() {
   const [ratio,setRatio]=useState(.23);
   return <SplitPane className="characters" sidebarId="character-catalog" label="Character list width" open={open} ratio={ratio} onResize={setRatio} onCollapse={()=>setOpen(false)} sidebar={
     <aside id="character-catalog" className="character-sidebar">
-      <header className="character-header"><div className="character-heading"><h1>Characters</h1><span className="character-count">{items.length}{cursor ? '+' : ''}</span></div><Button disabled={busy || editorBusy || !client || creating} onClick={startCreate} aria-label="Add Character">+</Button></header>
-      <input className="character-search" aria-label="Search characters" placeholder="Search characters…" value={filter} onChange={e => setFilter(e.target.value)}/>
-      <nav aria-label="Characters" className="character-list">{client && items.filter(item => item.profile.name.toLowerCase().includes(filter.toLowerCase())).map(item =>
+      <header className="character-header"><div className="character-heading"><h1>{t('Characters')}</h1><span className="character-count">{items.length}{cursor ? '+' : ''}</span></div><Button disabled={busy || editorBusy || !client || creating} onClick={startCreate} aria-label={t('Add Character')}>+</Button></header>
+      <input className="character-search" aria-label={t('Search characters')} placeholder={t('Search characters…')} value={filter} onChange={e => setFilter(e.target.value)}/>
+      <nav aria-label={t('Characters')} className="character-list">{client && items.filter(item => item.profile.name.toLowerCase().includes(filter.toLowerCase())).map(item =>
         <button key={item.id} type="button" className={'character-card-toggle' + (!creating && selected?.id === item.id ? ' selected' : '')} disabled={editorBusy} aria-current={!creating && selected?.id === item.id ? 'true' : undefined} onClick={() => {setCreating(false);setSelectedId(item.id);}}>
           <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" viewable={false} className="character-portrait" fallback={item.profile.name.slice(0, 1).toUpperCase()} /></span><strong className="character-card-text">{item.profile.name}</strong>
         </button>)}
-        {cursor && <Button disabled={busy || editorBusy} onClick={() => { pages.current++; void refresh(); }}>More characters</Button>}
+        {cursor && <Button disabled={busy || editorBusy} onClick={() => { pages.current++; void refresh(); }}>{t('More characters')}</Button>}
       </nav>
     </aside>}>
     <div className="character-body">
-      <button className="character-list-switch" aria-expanded={open} aria-controls="character-catalog" aria-label={open?'Hide character list':'Show character list'} onClick={()=>setOpen(v=>!v)}>{open?'‹':'☰'}</button>
-      {error && <Status error>{error}</Status>}
-      {!client && !error && <Status>Connecting…</Status>}
+      <button className="character-list-switch" aria-expanded={open} aria-controls="character-catalog" aria-label={open? t('Hide character list') : t('Show character list')} onClick={()=>setOpen(v=>!v)}>{open?'‹':'☰'}</button>
+      {error && <Status error>{t(error)}</Status>}
+      {!client && !error && <Status>{t('Connecting…')}</Status>}
       {client && creating && <ProfileEditor client={client} selected={null} onBusyChange={setEditorBusy} onCancel={() => setCreating(false)} onSaved={saved} onDeleted={deleted} />}
-      {client && !creating && !selected && <div className="character-empty"><h2>No characters yet</h2><p>Create a Character to use in a scene.</p><Button onClick={startCreate}>Create Character</Button></div>}
+      {client && !creating && !selected && <div className="character-empty"><h2>{t('No characters yet')}</h2><p>{t('Create a Character to use in a scene.')}</p><Button onClick={startCreate}>{t('Create Character')}</Button></div>}
       {client && !creating && selected && <>
-        <header className="character-identity"><span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><small>CHARACTER</small><h2>{selected.profile.name}</h2></div></header>
-        <nav className="character-tabs" aria-label="Character details">
-          <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>Profile</button>
+        <header className="character-identity"><span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><small>{t('CHARACTER')}</small><h2>{selected.profile.name}</h2></div></header>
+        <nav className="character-tabs" aria-label={t('Character details')}>
+          <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>{t('Profile')}</button>
           {views.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>{item.label}</button>)}
         </nav>
-        {viewError && <Status error>{viewError}</Status>}
+        {viewError && <Status error>{t(viewError)}</Status>}
         {activeView ? <DetailView select={selectFromDetail} key={JSON.stringify([selected.id,activeView.id,activeView.view.activation])} client={client} item={activeView} characterId={selected.id}/> :
           <div className="character-profile"><ProfileEditor key={selected.id + ":" + editorReset} client={client} selected={selected} onBusyChange={setEditorBusy} onCancel={()=>setEditorReset(v=>v+1)} onSaved={saved} onDeleted={deleted}/></div>}
       </>}
     </div>
   </SplitPane>;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<App/>);

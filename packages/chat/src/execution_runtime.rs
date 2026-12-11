@@ -117,6 +117,7 @@ fn checked(
         e::Recent {
             conversation,
             items: vec![],
+            older: None,
         }
     };
     let again = super::read_chat(guard.conversation_id)?;
@@ -136,11 +137,11 @@ struct Page {
     after: String,
 }
 fn capture_reply(guard: e::Guard, recent: &e::Recent) -> Result<Value, &'static str> {
-    let subject = e::collection("subjects", recent, guard.conversation_id)?;
-    let refs = e::collection("contextRefs", recent, guard.conversation_id)?;
-    let history = e::collection("history", recent, guard.conversation_id)?;
+    let subject = e::collection("subjects", guard.conversation_id)?;
+    let refs = e::collection("contextRefs", guard.conversation_id)?;
+    let history = e::history_page(recent)?;
     Ok(
-        json!({"capture":guard,"subjects":e::page(&subject,None)?,"contextRefs":e::page(&refs,None)?,"history":e::page(&history,None)?}),
+        json!({"capture":guard,"subjects":e::page(&subject,None)?,"contextRefs":e::page(&refs,None)?,"history":history}),
     )
 }
 fn descriptor() -> Value {
@@ -370,16 +371,36 @@ impl Service {
                         }
                         "page" if input_schema == SOURCE_INPUT => {
                             let page: Page = parse(&input)?;
-                            let recent =
-                                checked(&page.capture, run_id, page.collection == "history", None)?;
-                            let items = e::collection(
-                                &page.collection,
-                                &recent,
-                                page.capture.conversation_id,
-                            )?;
+                            let current = checked(&page.capture, run_id, false, None)?;
+                            let value = if page.collection == "history" {
+                                let before: Uuid =
+                                    page.after.parse().map_err(|_| "invalid-cursor")?;
+                                if before.to_string() != page.after
+                                    || page.capture.head.is_none_or(|head| before > head)
+                                {
+                                    return Err("invalid-cursor");
+                                }
+                                super::source_membership(page.capture.conversation_id, before)?;
+                                let older = e::older_page(
+                                    super::page(page.capture.conversation_id, Some(before), true)?,
+                                    before,
+                                )?;
+                                if older.conversation.revision != current.conversation.revision
+                                    || older.conversation.last_entry_id
+                                        != current.conversation.last_entry_id
+                                {
+                                    return Err("stale-context");
+                                }
+                                checked(&page.capture, run_id, false, None)?;
+                                e::history_page(&older)?
+                            } else {
+                                let items =
+                                    e::collection(&page.collection, page.capture.conversation_id)?;
+                                e::page(&items, Some(&page.after))?
+                            };
                             Ok(serde_json::to_value(x::ProviderReply::completed(
                                 SOURCE,
-                                e::page(&items, Some(&page.after))?,
+                                value,
                                 Value::Null,
                             ))
                             .unwrap())

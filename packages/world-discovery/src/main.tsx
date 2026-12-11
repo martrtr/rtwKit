@@ -1,3 +1,4 @@
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BridgeError, connectPanel } from '@rintawa/bridge';
@@ -36,18 +37,19 @@ function SourceMessages({record,chat}:{record:Record;chat:DomainClient|null}){
    const result=[];
    for(const ref of record.intent.evidence){
     const source=await chat.request<SourceMessage>('get-message',{conversationId:record.conversationId,entryId:ref.entryId,messageId:ref.messageId,expectedRevision:ref.revision},signal);
-    result.push({entryId:ref.entryId,text:source.text,label:source.attribution?.name??(source.role==='user'?'Player':'Story')});
+    result.push({entryId:ref.entryId,text:source.text,label:source.attribution?.name??(source.role==='user'? t('Player') : t('Story'))});
    }
    if(!signal.aborted)setRows(result);
-  }catch(e){if(!signal.aborted)setError('Original message changed or is unavailable. '+userError(e));}
+  }catch(e){if(!signal.aborted)setError(t('Original message changed or is unavailable. {error}', {error:userError(e)}));}
   finally{if(!signal.aborted)setLoading(false);}
  };
- return <details onToggle={event=>{if(event.currentTarget.open)void read();}}><summary>{record.intent.evidence.length} source {record.intent.evidence.length===1?'message':'messages'}</summary>
-  {loading&&<Status>Reading source…</Status>}{error&&<><Status error>{error}</Status><Button onClick={()=>void read()}>Read again</Button></>}
+ return <details onToggle={event=>{if(event.currentTarget.open)void read();}}><summary>{record.intent.evidence.length} {t('source')} {record.intent.evidence.length===1? t('message') : t('messages')}</summary>
+  {loading&&<Status>{t('Reading source…')}</Status>}{error&&<><Status error>{t(error)}</Status><Button onClick={()=>void read()}>{t('Read again')}</Button></>}
   {rows?.map(row=><blockquote key={row.entryId}><small>{row.label}</small><p>{row.text}</p></blockquote>)}
  </details>;
 }
 function App(){
+  useLocale();
  const domain=useRef<DomainClient|null>(null),chat=useRef<DomainClient|null>(null),pages=useRef(1),active=useRef(true),reading=useRef<Promise<boolean>|null>(null),actionInFlight=useRef(false),uncertainRef=useRef(false);
  const [policy,setPolicy]=useState<Policy|null>(null),[items,setItems]=useState<Record[]>([]),[next,setNext]=useState<string|null>(null),[loaded,setLoaded]=useState(false),[processing,setProcessing]=useState(false),[lastError,setLastError]=useState<string|null>(null),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[readError,setReadError]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[retire,setRetire]=useState<Record|null>(null);
  const refresh=():Promise<boolean>=>{
@@ -91,12 +93,12 @@ function App(){
    }
  };
  const locked=busy||uncertain;
- return <main className="discovery"><header><h1>World discovery</h1><span className="muted">From the story</span></header>
- <section className="discovery-settings"><label><div><strong>Discover story entities automatically</strong><small>After a few committed messages, AI can register newly introduced fictional entities, such as characters and locations, depending on installed extensions. Existing records are not overwritten. This uses occasional additional AI requests.</small></div><input type="checkbox" aria-label="Automatic discovery" checked={policy?.enabled??false} disabled={!policy||locked} onChange={e=>void mutate('begin-set-enabled',{enabled:e.target.checked,expectedRevision:policy?.revision})}/></label></section>
- {processing&&<Status>Checking recent story messages…</Status>}{lastError&&<Status error>Last discovery check: {discoveryError(lastError)}</Status>}{(error||readError)&&<div><Status error>{error||readError}</Status><Button disabled={busy} onClick={()=>void readSavedState()}>Read saved state</Button></div>}{notice&&<Status>{notice}</Status>}
- {!loaded?<Status>Loading discoveries…</Status>:items.length===0?<section className="discovery-empty"><h2>No discoveries yet</h2><p>New named story entities will appear here as the story progresses.</p></section>:<div className="discovery-list">{items.map(item=><article key={item.intent.itemId} className="discovery-card"><header><div><small>{item.intent.label} · Discovered as</small><h2>{item.intent.name}</h2></div><span className={'discovery-state '+item.disposition}>{item.disposition==='provisional'?'Provisional':item.disposition==='kept'?'Kept':'Retired'}</span></header><p>{item.intent.description||'No additional description.'}</p><SourceMessages record={item} chat={chat.current}/><small>Edit details in {item.intent.editorLabel}.</small>{item.disposition!=='retired'&&<footer>{item.disposition==='provisional'&&<Button disabled={locked} onClick={()=>void mutate('begin-keep',{itemId:item.intent.itemId,expectedRevision:item.revision})}>Keep</Button>}<Button disabled={locked} onClick={()=>setRetire(item)}>{item.intent.attachToScene?"Remove from scene":"Retire"}</Button></footer>}</article>)}</div>}
- {next&&<Button disabled={busy} onClick={()=>{pages.current++;void refresh();}}>Load more</Button>}
- <Dialog open={retire!==null} title={retire?.intent.attachToScene?"Remove from scene?":"Retire discovery?"} onClose={()=>setRetire(null)}><p>{retire?.intent.attachToScene?"The record stays saved, including its history. Only its membership in the original scene is removed.":"The record stays saved. Its discovery is marked retired."}</p><Button onClick={()=>{const item=retire;setRetire(null);if(item)void mutate('begin-retire',{itemId:item.intent.itemId,expectedRevision:item.revision});}}>Remove</Button></Dialog>
+ return <main className="discovery"><header><h1>{t('World discovery')}</h1><span className="muted">{t('From the story')}</span></header>
+ <section className="discovery-settings"><label><div><strong>{t('Discover story entities automatically')}</strong><small>{t('After a few committed messages, AI can register newly introduced fictional entities, such as characters and locations, depending on installed extensions. Existing records are not overwritten. This uses occasional additional AI requests.')}</small></div><input type="checkbox" aria-label={t('Automatic discovery')} checked={policy?.enabled??false} disabled={!policy||locked} onChange={e=>void mutate('begin-set-enabled',{enabled:e.target.checked,expectedRevision:policy?.revision})}/></label></section>
+ {processing&&<Status>{t('Checking recent story messages…')}</Status>}{lastError&&<Status error>{t('Last discovery check: {error}', {error:discoveryError(lastError)})}</Status>}{(error||readError)&&<div><Status error>{t(error||readError)}</Status><Button disabled={busy} onClick={()=>void readSavedState()}>{t('Read saved state')}</Button></div>}{notice&&<Status>{t(notice)}</Status>}
+ {!loaded?<Status>{t('Loading discoveries…')}</Status>:items.length===0?<section className="discovery-empty"><h2>{t('No discoveries yet')}</h2><p>{t('New named story entities will appear here as the story progresses.')}</p></section>:<div className="discovery-list">{items.map(item=><article key={item.intent.itemId} className="discovery-card"><header><div><small>{item.intent.label} {t('· Discovered as')}</small><h2>{item.intent.name}</h2></div><span className={'discovery-state '+item.disposition}>{item.disposition==='provisional'?t('Provisional'):item.disposition==='kept'? t('Kept') : t('Retired')}</span></header><p>{item.intent.description||t('No additional description.')}</p><SourceMessages record={item} chat={chat.current}/><small>{t('Edit details in {editor}.', {editor:item.intent.editorLabel})}</small>{item.disposition!=='retired'&&<footer>{item.disposition==='provisional'&&<Button disabled={locked} onClick={()=>void mutate('begin-keep',{itemId:item.intent.itemId,expectedRevision:item.revision})}>{t('Keep')}</Button>}<Button disabled={locked} onClick={()=>setRetire(item)}>{item.intent.attachToScene?t('Remove from scene'):t('Retire')}</Button></footer>}</article>)}</div>}
+ {next&&<Button disabled={busy} onClick={()=>{pages.current++;void refresh();}}>{t('Load more')}</Button>}
+ <Dialog open={retire!==null} title={retire?.intent.attachToScene?t('Remove from scene?'):t('Retire discovery?')} onClose={()=>setRetire(null)}><p>{retire?.intent.attachToScene?t('The record stays saved, including its history. Only its membership in the original scene is removed.'):t('The record stays saved. Its discovery is marked retired.')}</p><Button onClick={()=>{const item=retire;setRetire(null);if(item)void mutate('begin-retire',{itemId:item.intent.itemId,expectedRevision:item.revision});}}>{t('Remove')}</Button></Dialog>
  </main>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

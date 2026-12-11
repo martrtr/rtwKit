@@ -3,67 +3,9 @@ use super::*;
 use rintawa_execution_contracts as x;
 use rintawa_inference_contracts::execution::{INFERENCE, INFERENCE_INPUT};
 fn descriptor() -> Value {
-    let operations = [GenerationClass::Interactive,GenerationClass::Background].into_iter().map(|class|json!({"operation":class.operation(),"inputSchema":INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":16384,"terminalTtlMillis":120000}})).collect::<Vec<_>>();
+    let mut operations = [GenerationClass::Interactive,GenerationClass::Background].into_iter().map(|class|json!({"operation":class.operation(),"inputSchema":INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":crate::generation::MAX_ANSWER_BYTES,"terminalTtlMillis":120000}})).collect::<Vec<_>>();
+    operations.push(json!({"operation":"active-preset","inputSchema":INFERENCE_INPUT,"outputSchema":"rintawa.inference.preset@1","effect":"read","examples":[],"preconditions":["exact owner ACL"],"limits":{}}));
     json!({"contract":"rintawa.execution-call@1","operations":operations})
-}
-fn reply(
-    operation: Option<&str>,
-    result: Option<&ResultValue>,
-    text: &str,
-    after: Option<&str>,
-) -> Result<Value, &'static str> {
-    if let Some(after) = after {
-        crate::generation::cursor(Some(after), text)?;
-    }
-    let value = json!({"text":text});
-    let mut r = match result {
-        None => x::ProviderReply {
-            status: x::Status::Pending,
-            operation: operation.map(str::to_owned),
-            output_schema: INFERENCE.into(),
-            value: value.clone(),
-            error: None,
-            receipt: Value::Null,
-            progress: vec![],
-            next: Some(text.len().to_string()),
-        },
-        Some(ResultValue::Completed { usage, .. }) => x::ProviderReply::completed(
-            INFERENCE,
-            value.clone(),
-            json!({"submitted":true,"response":"completed","usage":usage}),
-        ),
-        Some(ResultValue::Failed { reason, usage, .. }) => x::ProviderReply {
-            status: if reason == "cancelled" {
-                x::Status::Cancelled
-            } else {
-                x::Status::Failed
-            },
-            operation: None,
-            output_schema: INFERENCE.into(),
-            value: value.clone(),
-            error: Some(x::Failure {
-                code: reason.clone(),
-                outcome: x::Outcome::Partial,
-            }),
-            receipt: json!({"submitted":true,"response":"interrupted","usage":usage}),
-            progress: vec![],
-            next: None,
-        },
-        Some(
-            ResultValue::Models { .. } | ResultValue::Saved { .. } | ResultValue::Unknown { .. },
-        ) => return Err("invalid-operation"),
-    };
-    // Cumulative snapshots are cursor-bound. Empty text is still a valid Stop
-    // observation; no fabricated final text or inference retry.
-    if after != Some(text.len().to_string().as_str()) && !text.is_empty() {
-        r.progress.push(x::ProviderProgress {
-            kind: "text".into(),
-            schema: INFERENCE.into(),
-            value,
-        });
-    }
-    r.next = Some(text.len().to_string());
-    serde_json::to_value(r).map_err(|_| "unavailable")
 }
 impl State {
     fn release_operation(&mut self, operation: &str, who: &Caller) -> Result<(), &'static str> {
@@ -111,6 +53,30 @@ impl State {
                 input,
                 ..
             } => {
+                if operation == "active-preset" {
+                    #[derive(Deserialize)]
+                    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                    struct ReadInput {
+                        model_choice: Option<Choice>,
+                    }
+                    if input_schema != INFERENCE_INPUT {
+                        return Err("invalid-request");
+                    }
+                    let input: ReadInput =
+                        serde_json::from_value(input).map_err(|_| "invalid-request")?;
+                    if !instance_policy::permits(&context.principal, p, "generate") {
+                        return Err("access-denied");
+                    }
+                    let catalog = catalog()?;
+                    let preset = catalog.active_preset();
+                    let meter = context_meter_for(context, &catalog, input.model_choice.as_ref())?;
+                    return serde_json::to_value(x::ProviderReply::completed(
+                        "rintawa.inference.preset@1",
+                        json!({"preset":preset,"revision":preset_revision(preset),"contextTokens":meter["contextTokens"],"responseTokens":meter["responseTokens"]}),
+                        Value::Null,
+                    ))
+                    .map_err(|_| "unavailable");
+                }
                 let result = (|| {
                     let class = match operation.as_str() {
                         "generate" => GenerationClass::Interactive,
@@ -181,8 +147,10 @@ impl State {
                             self.now.saturating_sub(h.started_at.unwrap_or(self.now)),
                         );
                     }
+                    let mut terminal = Terminal::new(result, self.now);
+                    terminal.context = Some(h.context.clone());
                     self.operations
-                        .finish(&operation, Terminal::new(result, self.now))
+                        .finish(&operation, terminal)
                         .map_err(|_| "invalid-operation")?;
                 }
                 Ok(json!({"status":"requested"}))
@@ -200,12 +168,18 @@ impl State {
             .status(operation, who)
             .map_err(|_| "invalid-operation")?
         {
-            return reply(None, Some(&t.result), t.result.text().unwrap_or(""), after);
+            return crate::generation::execution_reply(
+                None,
+                Some(&t.result),
+                t.result.text().unwrap_or(""),
+                after,
+                t.context.as_ref(),
+            );
         }
         let Some(Work::Http(h)) = self.operations.work_mut(operation) else {
             return Err("invalid-operation");
         };
-        reply(Some(operation), None, &h.text, after)
+        crate::generation::execution_reply(Some(operation), None, &h.text, after, None)
     }
 }
 impl exports::rintawa::engine::world_system::Guest for Provider {

@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { Client } from '@rintawa/bridge';
 import { Button, Status } from '@rintawa/ui';
@@ -66,8 +67,8 @@ export function ContextComposerActions({ client, draft, revision, textarea, onAp
   };
   return <div className="composer-context-actions">
     {items.map(action => <Button key={action.key} disabled={disabled || busy || saved.length >= 8 || !enabled.get(action.key)} onClick={() => { if (action.shareText) setConsent(action); else void invoke(action, false); }}>{action.label}</Button>)}
-    {consent && <div role="dialog" aria-label="Share draft"><p>Share this draft with {consent.label} for this action?</p><Button onClick={() => void invoke(consent, true)}>Share draft and continue</Button><Button onClick={() => setConsent(null)}>Cancel</Button></div>}
-    {saved.map(row => <div key={row.id}><p>The draft changed. Review this proposal before applying it.</p>{row.proposal.kind !== 'open-view' && <pre>{row.proposal.text}</pre>}<Button disabled={disabled || busy} onClick={() => { void (async () => { try { if (row.expires <= performance.now()) throw Error('proposal-expired'); if (row.context.draftId !== draft.id) throw Error('draft-changed'); if (row.proposal.kind === 'open-view') await openView(row.action, row.proposal, draft.capture(revision)); else if (draft.apply(row.context, row.proposal, range(), true) === 'applied') onApply(draft.text); setSaved(rows => rows.filter(r => r.id !== row.id)); } catch (e) { setError(String(e)); } })(); }}>Apply to current draft</Button><Button onClick={() => setSaved(rows => rows.filter(r => r.id !== row.id))}>Discard</Button></div>)}
-    {error && <Status error>{error}</Status>}
+    {consent && <div role="dialog" aria-label={t('Share draft')}><p>{t('Share this draft with {name} for this action?', {name:consent.label})}</p><Button onClick={() => void invoke(consent, true)}>{t('Share draft and continue')}</Button><Button onClick={() => setConsent(null)}>{t('Cancel')}</Button></div>}
+    {saved.map(row => <div key={row.id}><p>{t('The draft changed. Review this proposal before applying it.')}</p>{row.proposal.kind !== 'open-view' && <pre>{row.proposal.text}</pre>}<Button disabled={disabled || busy} onClick={() => { void (async () => { try { if (row.expires <= performance.now()) throw Error('proposal-expired'); if (row.context.draftId !== draft.id) throw Error('draft-changed'); if (row.proposal.kind === 'open-view') await openView(row.action, row.proposal, draft.capture(revision)); else if (draft.apply(row.context, row.proposal, range(), true) === 'applied') onApply(draft.text); setSaved(rows => rows.filter(r => r.id !== row.id)); } catch (e) { setError(String(e)); } })(); }}>{t('Apply to current draft')}</Button><Button onClick={() => setSaved(rows => rows.filter(r => r.id !== row.id))}>{t('Discard')}</Button></div>)}
+    {error && <Status error>{t(error)}</Status>}
   </div>;
 }

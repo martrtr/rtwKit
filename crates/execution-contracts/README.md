@@ -72,7 +72,10 @@ committed owner effects. Other owners may ignore projection while preserving the
 actual outcome and receipt. Invalid cursors are explicit errors.
 
 A policy may hold bounded private planning state for its original caller activation,
-World and run: 16 sessions, 192 KiB per session, original deadline at most 900 s.
+World and run: the stock narrative policy admits 16 sessions, 192 KiB context
+state per session, up to 6 MiB of older history per run (8 MiB aggregate across
+its sessions), and an original deadline at most 900 s. Oversized inference
+inputs use explicitly granted ephemeral user-resource references.
 The continuation is a sequence marker, not copied history. Finish/fail retires the
 session. On abandoned planning, runner uses the existing step with stopRequested
 and zero remaining budget to reconcile state; its calls are never executed. Cleanup
@@ -80,6 +83,10 @@ is bounded by the original deadline and provider TTL, without a durable job tabl
 
 `context.rs` defines generic source, context, direction, inference and output DTOs.
 Source/context result schema identities cover their capture/page/validation union.
+Source history starts at the newest page; each page is chronological internally,
+and a non-null history cursor requests its immediately older predecessor. The
+stock policy can stop paging at its context/physical/step budget and report omitted
+older history while preserving the latest event.
 Required contributors expose `revalidate` with their captured provenance/revisions;
 source validation and destination atomic guards remain separate. This is not an
 atomic snapshot across owners. A successful revalidation returns exactly

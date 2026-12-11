@@ -27,7 +27,7 @@ for wire/lifecycle semantics, `examples/execution-counter` for real headless exe
 and `scripts/execution-roleplay-smoke.mjs` for real browser/Host/WASM stock acceptance.
 No cross-owner atomic snapshot, persistent job queue or exactly-once HTTP is promised.
 
-Profiles admit up to 128 policy steps (default 64). The stock multi-character composition uses 128 for required preflight and publication revalidation, including profiles configured for the maximum of four public replies; its default is three.
+Profiles admit up to 1024 policy steps (generic default 64). The stock multi-character composition uses 1024 to page bounded recent history while reserving steps for required preflight and publication revalidation. Its default is three public replies (maximum four). Large prompt content travels through bounded ephemeral resource references rather than expanding the 64 KiB execution envelope.
 
 Profiles allow 1–900000 ms for a whole run (generic default 120000 ms; the stock
 roleplay template chooses 900000 ms). Admission returns `deadlineMillis` alongside

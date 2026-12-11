@@ -28,6 +28,8 @@ pub struct Capture {
     pub subjects: Page<Uuid>,
     #[serde(deserialize_with = "x::codec::canonical_uuid_page")]
     pub context_refs: Page<Uuid>,
+    /// Each page is chronological, starting with the newest page. A non-null
+    /// cursor requests the immediately preceding (older) page.
     pub history: Page<Value>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

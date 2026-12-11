@@ -45,6 +45,8 @@ pub struct Config {
     pub context: Vec<ContextBinding>,
     pub direction: String,
     pub inference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub output: String,
     /// AI owner validates this opaque choice. Never an endpoint or API key.
     pub model_choice: Value,
@@ -62,6 +64,7 @@ pub struct Input {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Stage {
+    Preset,
     Capture,
     PageSubjects,
     PageRefs,
@@ -98,6 +101,18 @@ struct ContextSource {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct State {
     config: Config,
+    #[serde(skip)] // Already bounded by the owner wire reply; not part of context-state quota.
+    preset: Value,
+    preset_revision: Value,
+    context_tokens: u64,
+    response_tokens: u64,
+    #[serde(skip)]
+    older_history: Vec<std::rc::Rc<Vec<prompt::HistoryRow>>>,
+    #[serde(skip)]
+    history_cursors: std::collections::BTreeSet<String>,
+    history_bytes: usize,
+    history_available: usize,
+    steps_left: u32,
     request: Value,
     capture: Option<Capture>,
     stage: Stage,
@@ -157,6 +172,7 @@ impl State {
         if c.max_outputs == 0
             || c.max_outputs > 4
             || c.context.len() > 64
+            || c.preset.as_ref().is_some_and(|s| !x::identifier(s))
             || [&c.source, &c.direction, &c.inference, &c.output]
                 .iter()
                 .any(|s| !x::identifier(s))
@@ -176,11 +192,25 @@ impl State {
                 return Err("invalid-policy-config");
             }
         }
+        let stage = if c.preset.is_some() {
+            Stage::Preset
+        } else {
+            Stage::Capture
+        };
         Ok(Self {
             config: input.config,
+            preset: Value::Null,
+            preset_revision: Value::Null,
+            context_tokens: 0,
+            response_tokens: 0,
+            older_history: vec![],
+            history_cursors: Default::default(),
+            history_bytes: 0,
+            history_available: crate::preset::MAX_ALL_HISTORY_BYTES,
+            steps_left: 0,
             request: input.request,
             capture: None,
-            stage: Stage::Capture,
+            stage,
             sequence: 0,
             outputs: 0,
             context: vec![],
@@ -839,6 +869,13 @@ impl State {
     fn plan(&mut self) -> Result<x::Next, &'static str> {
         let id = format!("step-{}", self.sequence);
         let planned = match self.stage {
+            Stage::Preset => call(
+                id,
+                self.config.preset.as_ref().unwrap(),
+                "active-preset",
+                INFERENCE_INPUT,
+                json!({"modelChoice":self.config.model_choice}),
+            ),
             Stage::Capture => call(
                 id,
                 &self.config.source,
@@ -877,12 +914,17 @@ impl State {
             }
             Stage::Inference => {
                 let messages = prompt::messages(self)?;
+                let mut input = json!({"modelChoice":self.config.model_choice,"maxOutputTokens":null,"responseSchema":null});
+                input["messages"] = messages;
+                if self.config.preset.is_some() {
+                    input["presetRevision"] = self.preset_revision.clone();
+                }
                 call(
                     id,
                     &self.config.inference,
                     "generate",
                     INFERENCE_INPUT,
-                    json!({"messages":messages,"modelChoice":self.config.model_choice,"maxOutputTokens":null,"responseSchema":null}),
+                    input,
                 )
             }
             Stage::Revalidate => return self.validation_barrier(),
@@ -906,15 +948,45 @@ impl State {
             calls: vec![planned],
         })
     }
+    fn history_budget(&self) -> usize {
+        if self.config.preset.is_none() {
+            return 0;
+        }
+        let budget = if self.context_tokens == 0 {
+            usize::MAX
+        } else {
+            usize::try_from(
+                self.context_tokens
+                    .saturating_sub(self.response_tokens)
+                    .saturating_mul(6),
+            )
+            .unwrap_or(usize::MAX)
+        };
+        budget
+            .min(crate::preset::MAX_HISTORY_BYTES.saturating_sub(64 * 1024))
+            .min(self.history_available.saturating_sub(64 * 1024))
+    }
+    fn history_reserve(&self) -> u32 {
+        // Leave room for each context call/revalidation, direction and publication.
+        (self.config.context.len() as u32)
+            .saturating_mul(2)
+            .saturating_add(16)
+    }
     fn pages(&mut self) -> Result<x::Next, &'static str> {
         let c = self.capture.as_ref().unwrap();
         self.stage = if c.subjects.next.is_some() {
             Stage::PageSubjects
         } else if c.context_refs.next.is_some() {
             Stage::PageRefs
-        } else if c.history.next.is_some() {
+        } else if c.history.next.is_some()
+            && self.history_budget() > self.history_bytes
+            && self.steps_left > self.history_reserve()
+        {
             Stage::PageHistory
         } else {
+            if c.history.next.is_some() {
+                self.omit("history", "history-budget-exhausted");
+            }
             return self.plan_context(Phase::Candidates);
         };
         self.plan()
@@ -956,11 +1028,31 @@ impl State {
             }
         }
         match self.stage {
+            Stage::Preset => {
+                let v = ok_result(self.single(results)?, "rintawa.inference.preset@1")?;
+                let (preset, revision, context, response) = crate::preset::validate(v)?;
+                self.context_tokens = context;
+                self.response_tokens = response;
+                self.preset = preset;
+                self.preset_revision = revision;
+                self.stage = Stage::Capture;
+            }
             Stage::Capture => {
                 let c: Capture = parse(ok_result(self.single(results)?, SOURCE)?)?;
                 validate_page(&c.subjects)?;
                 validate_page(&c.context_refs)?;
                 validate_page(&c.history)?;
+                self.history_bytes = serde_json::to_vec(&c.history.items)
+                    .map_err(|_| "invalid-history")?
+                    .len();
+                self.older_history.clear();
+                self.history_cursors.clear();
+                if let Some(cursor) = &c.history.next {
+                    self.history_cursors.insert(cursor.clone());
+                }
+                for row in &c.history.items {
+                    prompt::HistoryRow::parse(row)?;
+                }
                 self.capture = Some(c);
                 self.request = Value::Null;
                 return self.pages();
@@ -980,7 +1072,29 @@ impl State {
                         x::codec::canonical_uuid_page(value.clone())
                             .map_err(|_| "invalid-source-page")?,
                     )?,
-                    _ => merge_page(&mut c.history, parse(value)?)?,
+                    _ => {
+                        let new: Page<Value> = parse(value)?;
+                        validate_page(&new)?;
+                        if new
+                            .next
+                            .as_ref()
+                            .is_some_and(|cursor| !self.history_cursors.insert(cursor.clone()))
+                        {
+                            return Err("invalid-source-page");
+                        }
+                        self.history_bytes = self.history_bytes.saturating_add(
+                            serde_json::to_vec(&new.items)
+                                .map_err(|_| "invalid-history")?
+                                .len(),
+                        );
+                        self.older_history.push(std::rc::Rc::new(
+                            new.items
+                                .iter()
+                                .map(prompt::HistoryRow::parse)
+                                .collect::<Result<_, _>>()?,
+                        ));
+                        c.history.next = new.next;
+                    }
                 }
                 if x::encode(&self.capture)?.len() > 60 * 1024 {
                     return Err("source-budget-exhausted");
@@ -1130,7 +1244,11 @@ impl State {
                     Ok(text) => text,
                     Err(code) => return Ok(x::Next::Fail { code: code.into() }),
                 };
-                if text.len() > 16 * 1024 {
+                if serde_json::to_vec(text)
+                    .map_err(|_| "invalid-answer")?
+                    .len()
+                    > 44 * 1024
+                {
                     return Err("answer-too-large");
                 }
                 if text.trim().is_empty() {
@@ -1272,6 +1390,7 @@ mod session;
 pub use session::Policy;
 #[path = "../../narrative-direction/src/prompt.rs"]
 mod direction_prompt;
+mod preset;
 mod prompt;
 
 #[cfg(test)]

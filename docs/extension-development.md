@@ -58,6 +58,29 @@ Install the resulting tarballs together; `@rintawa/ui` also needs its declared R
 
 The libraries are distributed by Git revision and npm tarball until registry releases are published. The [examples](../examples) demonstrate independent service owners.
 
+### Language in web panels
+
+Home follows the browser’s preferred languages until a language is selected in **Settings → Appearance**. Worlds inherit that selection and can override it in their own Appearance settings. Explicit choices are stored in the current browser profile for the shell origin. A native host can supply its preferred language list with `setSystemLocaleSource(() => languages)` from `@rintawa/bridge` before mounting the shell. Set the source again when the native language changes. The shell sends the effective language to each connected panel and its nested views. Changing the language updates mounted panels in place.
+
+In React, subscribe with `useLocale()` and pass the result to `Intl.NumberFormat`, `Intl.DateTimeFormat` or your own translator. A catalog belongs to the extension that defines its messages. Use named placeholders for user text and leave stored content in its original language.
+
+```tsx
+import { createTranslator, useLocale } from '@rintawa/ui/i18n';
+
+const translate = createTranslator({
+  en: { '{count} items': { one: '{count} item', other: '{count} items' } },
+  ru: { '{count} items': { one: '{count} предмет', few: '{count} предмета',
+    many: '{count} предметов', other: '{count} предмета' } },
+});
+
+function Total({ count }: { count: number }) {
+  const locale = useLocale();
+  return <span>{translate('{count} items', { count }, locale)}</span>;
+}
+```
+
+Lookup tries the effective language, its base language and English, then displays the source message. A `count` selects a plural form through `Intl.PluralRules`. Numeric placeholders use locale-specific formatting. Plain JavaScript panels can read `getLocale()` after connecting and register a listener with `subscribeLocale(listener)` from `@rintawa/bridge`. Call the returned unsubscribe function on disposal.
+
 ### Image viewer
 
 `AssetImage` opens the shell image viewer by default; use `viewable={false}` for navigation icons. For custom image rendering, `previewImageProps(client, { blob, reference, url, name })` supplies the click and keyboard handlers. Only `blob` is required (PNG, JPEG, WebP, GIF or AVIF, up to 64 MiB for previews). Reuse the already loaded immutable bytes; `url` is an optional original HTTP(S) link, not a fetch instruction.

@@ -85,3 +85,43 @@ impl exports::rintawa::engine::task_handler::Guest for Component {
     }
 }
 export!(Component);
+
+/// Resource is kept only while the corresponding call is outstanding. Once
+/// the provider has taken it, release of the obsolete capability is harmless.
+pub(super) struct PromptResource(rintawa::engine::user_resources::ResourceRef);
+impl PromptResource {
+    pub(super) fn externalize(reply: &mut x::PolicyReply) -> Result<Option<Self>, &'static str> {
+        let x::Next::Calls { calls } = &mut reply.next else {
+            return Ok(None);
+        };
+        if calls.len() != 1
+            || calls[0].operation != "generate"
+            || calls[0].input_schema != crate::INFERENCE_INPUT
+        {
+            return Ok(None);
+        }
+        let input = calls[0].input.as_object_mut().ok_or("invalid-response")?;
+        let messages = input.get("messages").ok_or("invalid-response")?;
+        let bytes = serde_json::to_vec(messages).map_err(|_| "invalid-response")?;
+        if bytes.len() < 60 * 1024 {
+            return Ok(None);
+        }
+        input.remove("messages");
+        if bytes.len() > rintawa_inference_contracts::MAX_PROMPT_RESOURCE_BYTES {
+            return Err("prompt-too-large");
+        }
+        let reference = rintawa::engine::user_resources::import_transient_resource(
+            &bytes,
+            "application/json",
+            None,
+        )
+        .map_err(|_| "prompt-resource-unavailable")?;
+        input.insert("messagesResource".into(),json!({"id":reference.id,"size":reference.size.to_string(),"mediaType":reference.media_type,"name":reference.name}));
+        Ok(Some(Self(reference)))
+    }
+}
+impl Drop for PromptResource {
+    fn drop(&mut self) {
+        let _ = rintawa::engine::user_resources::release_resource(&self.0);
+    }
+}

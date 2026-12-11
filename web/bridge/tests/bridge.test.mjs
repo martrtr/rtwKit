@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Rpc, Client, BridgeError, handle, encodeBytes, decodeBytes, resolveView, viewState, openViewRequest, resolveOpenView, RootBridge } from '../src/index.ts';
+import { Rpc, Client, BridgeError, handle, encodeBytes, decodeBytes, resolveView, viewState, openViewRequest, resolveOpenView, RootBridge, permissionReview } from '../src/index.ts';
 
 test('peer query uses exact attested target and refuses a foreign reply without replay', async () => {
   const calls = [], target = { instanceId: 'peer', componentId: 'backend', activation: '4' };
@@ -303,4 +303,17 @@ test('image preview admits bounded inert raster bytes and validated optional sou
     {...valid,url:'javascript:alert(1)'},{...valid,url:'https://a:b@example.test/x'},{...valid,unknown:true}]) {
     assert.throws(()=>imagePreview(bad), error=>error.code==='invalid-request'&&error.outcome==='not-started');
   }
+});
+
+test('one consent review bounds all sibling requests and keeps direct secret paths local', () => {
+  const backend = {componentId:'backend',runtime:['http-request'],httpOrigins:['http://127.0.0.1:8000']};
+  const group = {components:[backend,{componentId:'settings',runtime:['credential-manage']}],reuseAcrossScopes:true};
+  assert.deepEqual(permissionReview(group).components.map(c=>c.componentId), ['backend','settings']);
+  assert.equal(permissionReview(backend).reuseAcrossScopes, false);
+  for (const invalid of [
+    {...group, instanceId:'foreign'}, {...group, reuseAcrossScopes:'yes'},
+    {...group, components:[backend,backend]}, {...group, components:[{...backend, secretRead:['private.key']}]},
+    {...group, components:[{...backend, httpOrigins:['http://example.org']}]},
+    {...group, components:[backend,{componentId:'ui',runtime:Array.from({length:64},(_,i)=>'r'+i)}]},
+  ]) assert.throws(() => permissionReview(invalid), BridgeError);
 });

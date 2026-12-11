@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { type RootBridge, type View, type ViewState } from '@rintawa/bridge';
 import { Button, Dialog, Icon, userError } from '@rintawa/ui';
+import { t, useLocale } from '@rintawa/ui/i18n';
 
 export function selectedView(views: View[], scope: string | null, contract: string): View | null {
   const candidates=views.filter(view=>view.worldId===scope&&view.provides.some(p=>p.id===contract&&p.version===1&&p.selected));
@@ -9,6 +10,7 @@ export function selectedView(views: View[], scope: string | null, contract: stri
 
 /** An exact UI binding, independent of Home, Dockview or modal chrome. */
 export function Surface({bridge,view,label,state,unavailable,onClose}:{bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void}) {
+  useLocale();
   const element=useRef<HTMLDivElement>(null);
   const current=useRef({view,state,onClose});current.current={view,state,onClose};
   const [failure,setFailure]=useState('');
@@ -28,9 +30,9 @@ export function Surface({bridge,view,label,state,unavailable,onClose}:{bridge:Ro
   },[bridge,view?.id,view?.activation,state,attempt,!!onClose]);
   return <div className="view-surface"><div ref={element} className="frame-container"/>
     {(!view||failure)&&<div className="view-placeholder">
-      <h2>{!view?(unavailable?.title??'View unavailable'):'View disconnected'}</h2>
-      <p>{!view?(unavailable?.description??`No unique selected ${label} provider is active in this scope.`):failure}</p>
-      {!!view&&<Button onClick={()=>setAttempt(value=>value+1)}>Reopen view</Button>}
+      <h2>{!view?t(unavailable?.title??'View unavailable'):t('View disconnected')}</h2>
+      <p>{!view?t(unavailable?.description??'No unique selected {label} provider is active in this scope.',{label}):t(failure)}</p>
+      {!!view&&<Button onClick={()=>setAttempt(value=>value+1)}>{t('Reopen view')}</Button>}
     </div>}
   </div>;
 }
@@ -39,8 +41,9 @@ export function Surface({bridge,view,label,state,unavailable,onClose}:{bridge:Ro
 export function ViewDialog({bridge,view,title,state,headerActions,onOpenPanel,onClose}:{
   bridge:RootBridge;view:View|null;title:string;state?:ViewState;headerActions?:ReactNode;onOpenPanel?:()=>void;onClose:()=>void;
 }) {
+  useLocale();
   return <div className="view-dialog-overlay"><Dialog open title={title} onClose={onClose}
-    headerActions={<>{headerActions}{onOpenPanel&&<button type="button" className="icon-button view-panel-action" aria-label="Open as panel" title="Open as panel" onClick={onOpenPanel}><Icon name="split" size={18}/></button>}</>}>
+    headerActions={<>{headerActions}{onOpenPanel&&<button type="button" className="icon-button view-panel-action" aria-label={t('Open as panel')} title={t('Open as panel')} onClick={onOpenPanel}><Icon name="split" size={18}/></button>}</>}>
     <Surface bridge={bridge} view={view} label={title} state={state} onClose={onClose}/>
   </Dialog></div>;
 }

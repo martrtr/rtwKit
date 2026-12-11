@@ -48,6 +48,12 @@ export function advanceReplyProgress(state: ReplyProgress, row: ExecutionProgres
     }
     return next;
   }
+  if (row.kind === 'text-delta' && row.schema === 'rintawa.inference.result@1' && row.callId === state.inferenceCallId) {
+    const { offset, text } = row.value;
+    const preview = state.previews.find(item => item.callId === row.callId);
+    if (!preview || typeof text !== 'string' || offset !== new TextEncoder().encode(preview.text).length) return next;
+    return { ...next, previews: state.previews.map(item => item === preview ? { ...item, text: item.text + text } : item) };
+  }
   if (row.kind === 'text' && row.schema === 'rintawa.inference.result@1' && row.callId === state.inferenceCallId && typeof row.value.text === 'string') {
     const text = row.value.text;
     const preview = state.previews.find(item => item.callId === row.callId);

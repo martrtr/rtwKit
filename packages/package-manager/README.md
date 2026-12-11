@@ -7,10 +7,9 @@ Build with `bash packages/package-manager/build.sh`. Initial bootstrap uses the
 existing CLI: install the RTW, grant `background-task` to its `ui`, and grant its
 backend the runtime permissions declared in `manifest.toml`. The running Host applies
 the saved selection through its baseline lifecycle.
-The UI's Allow access action uses the existing Root consent for its own backend;
-the view reconciles the result automatically. The manager does not receive runtime-policy-write and
-cannot approve another extension's permissions. An extension requiring new access
-still needs the existing explicit Host/CLI permission setup before execution.
+Select **Allow access** to review the manager’s permissions together. You can
+approve them here or remember them for this build in Home and all Worlds.
+Each extension requires its own approval.
 
 Import stores a validated RTW using disk-backed bounded transfer and does not select
 or execute it. The archive list pages newest local CAS publication first by opaque keys,

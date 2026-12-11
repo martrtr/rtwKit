@@ -1,3 +1,4 @@
+import { t, useLocale } from '@rintawa/ui/i18n';
 import {useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {connectPanel,type Client,type Caller} from '@rintawa/bridge';
@@ -8,6 +9,7 @@ import './style.css';
 type Profile={id:string;revision:string;deadlineMillis:number};
 type Page={items:Profile[];next:string|null;maxDeadlineMillis:number};
 function App(){
+  useLocale();
  const bridge=useRef<Client|null>(null),domain=useRef<DomainClient|null>(null),alive=useRef(false);
  const [profiles,setProfiles]=useState<Profile[]>([]),[drafts,setDrafts]=useState<Record<string,string>>({});
  const [next,setNext]=useState<string|null>(null),[maximum,setMaximum]=useState(900),[busy,setBusy]=useState(true),[world,setWorld]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[uncertain,setUncertain]=useState(false);
@@ -39,13 +41,13 @@ function App(){
   }finally{if(operation)await domain.current.release(operation).catch(()=>{});if(alive.current)setBusy(false);}
  };
  const refresh=async()=>{setBusy(true);setError('');try{await load();setUncertain(false);}catch(e){setError(e instanceof Error?e.message:'Unavailable');}finally{setBusy(false);}};
- return <main className="execution-settings"><h2>Execution</h2><p>Set the total time allowed for a turn, including all model requests and saving replies. Each AI provider has a separate request limit.</p>
- {!world&&!busy&&<Status>Open a World to configure its time limits.</Status>}
- {world&&<><Button disabled={busy} onClick={()=>void refresh()}>Refresh profiles</Button>{profiles.map((profile,index)=>{
+ return <main className="execution-settings"><h2>{t('Execution')}</h2><p>{t('Set the total time allowed for a turn, including all model requests and saving replies. Each AI provider has a separate request limit.')}</p>
+ {!world&&!busy&&<Status>{t('Open a World to configure its time limits.')}</Status>}
+ {world&&<><Button disabled={busy} onClick={()=>void refresh()}>{t('Refresh profiles')}</Button>{profiles.map((profile,index)=>{
   const seconds=Number(drafts[profile.id]),valid=Number.isFinite(seconds)&&seconds>=1&&seconds<=maximum;
-  return <section key={profile.id} aria-label={`Execution profile ${index+1}`}><h3>{profiles.length===1?'Turn time limit':`Execution profile ${index+1}`}</h3><label htmlFor={`deadline-${profile.id}`}>Time limit (seconds)</label><Input id={`deadline-${profile.id}`} type="number" min={1} max={maximum} step={1} disabled={busy||uncertain} value={drafts[profile.id]??''} onChange={e=>setDrafts(old=>({...old,[profile.id]:e.target.value}))}/><p className="execution-help">{maximum/60} minutes maximum. Current limit: {profile.deadlineMillis/1000} seconds.</p><Button disabled={busy||uncertain||!valid||Math.round(seconds*1000)===profile.deadlineMillis} onClick={()=>void save(profile)}>Save time limit</Button>{profiles.length>1&&<small>{profile.id}</small>}</section>;
- })}{!profiles.length&&!busy&&<Status>No execution profiles in this World.</Status>}{next&&<Button disabled={busy} onClick={()=>void load(next).catch(e=>setError(e.message))}>Load more profiles</Button>}<p className="execution-help">Changing a profile stops its active turn. Saved replies remain in the chat. Use Stop to cancel a running turn at any time.</p></>}
- {error&&<Status error>{error}</Status>}{notice&&<Status>{notice}</Status>}
+  return <section key={profile.id} aria-label={`Execution profile ${index+1}`}><h3>{profiles.length===1?'Turn time limit':`Execution profile ${index+1}`}</h3><label htmlFor={`deadline-${profile.id}`}>{t('Time limit (seconds)')}</label><Input id={`deadline-${profile.id}`} type="number" min={1} max={maximum} step={1} disabled={busy||uncertain} value={drafts[profile.id]??''} onChange={e=>setDrafts(old=>({...old,[profile.id]:e.target.value}))}/><p className="execution-help">{maximum/60} {t('minutes maximum. Current limit:')} {profile.deadlineMillis/1000} {t('seconds.')}</p><Button disabled={busy||uncertain||!valid||Math.round(seconds*1000)===profile.deadlineMillis} onClick={()=>void save(profile)}>{t('Save time limit')}</Button>{profiles.length>1&&<small>{profile.id}</small>}</section>;
+ })}{!profiles.length&&!busy&&<Status>{t('No execution profiles in this World.')}</Status>}{next&&<Button disabled={busy} onClick={()=>void load(next).catch(e=>setError(e.message))}>{t('Load more profiles')}</Button>}<p className="execution-help">{t('Changing a profile stops its active turn. Saved replies remain in the chat. Use Stop to cancel a running turn at any time.')}</p></>}
+ {error&&<Status error>{t(error)}</Status>}{notice&&<Status>{t(notice)}</Status>}
  </main>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

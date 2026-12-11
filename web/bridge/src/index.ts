@@ -1,5 +1,7 @@
 import { applyTheme, isResolvedTheme, resolveTheme, type Theme, type Palette, type ResolvedTheme } from './theme.ts';
+import { clearPresentedLocale, getLocale, getLocalePreference, normalizeLocale, setPresentedLocale, subscribeLocale } from './locale.ts';
 export { applyTheme, resolveTheme, type Theme, type Palette, type DesignTokens, type ResolvedTheme } from './theme.ts';
+export { getLocale, getLocalePreference, normalizeLocale, setActiveLocaleScope, setLocalePreference, setSystemLocaleSource, subscribeLocale, supportedLocales, type Locale } from './locale.ts';
 /** General Rintawa browser transport. A port binds authority; payloads never select it. */
 export type Outcome = 'not-started' | 'unknown';
 export class BridgeError extends Error {
@@ -63,6 +65,38 @@ export function viewState(value: unknown): value is ViewState {
   return record(value) && Object.keys(value).length <= 8 && Object.entries(value).every(([key, value]) => asciiId(key) && typeof value === 'string' && new TextEncoder().encode(value).length <= 256) && new TextEncoder().encode(JSON.stringify(value)).length <= 1024;
 }
 export type PermissionRequest = { componentId: string; runtime: string[]; httpOrigins: string[]; secretRead: string[] };
+
+export type PermissionReview = { components: PermissionRequest[]; reuseAcrossScopes: boolean };
+
+export function permissionReview(args: Record<string, unknown>): PermissionReview {
+  const invalid = () => new BridgeError('invalid-request', 'not-started');
+  const { reuseAcrossScopes = false, ...body } = args;
+  if (typeof reuseAcrossScopes !== 'boolean') throw invalid();
+  const grouped = 'components' in body;
+  if (grouped && Object.keys(body).length !== 1) throw invalid();
+  const components = grouped ? body.components : [body];
+  if (!Array.isArray(components) || !components.length || components.length > 16) throw invalid();
+  const seen = new Set<string>();
+  let total = 0;
+  const requests = components.map((item: unknown): PermissionRequest => {
+    if (!record(item) || Object.keys(item).some(k => !['componentId', 'runtime', 'httpOrigins', 'secretRead'].includes(k))) throw invalid();
+    const {componentId, runtime = [], httpOrigins = [], secretRead = []} = item;
+    if (typeof componentId !== 'string' || !componentId || componentId.length > 128 || seen.has(componentId)) throw invalid();
+    seen.add(componentId);
+    const list = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 64
+      && v.every(s => typeof s === 'string' && s.length > 0 && s.length <= 2048) && new Set(v).size === v.length;
+    if (!list(runtime) || !list(httpOrigins) || !list(secretRead) || (reuseAcrossScopes && secretRead.length)) throw invalid();
+    for (const value of httpOrigins) {
+      let origin: URL;
+      try { origin = new URL(value); } catch { throw invalid(); }
+      if (origin.protocol !== 'http:' || origin.origin !== value || !(origin.hostname === 'localhost' || origin.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(origin.hostname))) throw invalid();
+    }
+    total += runtime.length + httpOrigins.length + secretRead.length;
+    return {componentId, runtime, httpOrigins, secretRead};
+  });
+  if (total > 64) throw new BridgeError('limit-exceeded', 'not-started');
+  return {components: requests, reuseAcrossScopes};
+}
 
 type Call = (method: string, args: Record<string, unknown>) => Promise<unknown>;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -154,7 +188,8 @@ export class Client {
   onPermissionsChanged(handler: () => void): () => void { this.#policyListeners.add(handler); return () => { this.#policyListeners.delete(handler); }; }
   permissionsChanged(): void { if (!this.#closed) for (const handler of this.#policyListeners) handler(); }
   readonly initialState: ViewState;
-  constructor(call: Call, initialState: ViewState = {}) { this.#call = call; this.initialState = initialState; }
+  readonly worldId: string | null;
+  constructor(call: Call, initialState: ViewState = {}, worldId: string | null = null) { this.#call = call; this.initialState = initialState; this.worldId = worldId; }
   async getState(): Promise<ViewState> { const state = await this.request('ui.state.get'); if (!viewState(state)) throw new BridgeError('invalid-stored-data'); return state; }
   async setState(state: ViewState): Promise<void> { if (!viewState(state)) throw new BridgeError('invalid-request', 'not-started'); await this.request('ui.state.set', { state }); }
   async openView(target: View | ViewReference, options: OpenViewOptions = {}): Promise<void> {
@@ -450,18 +485,25 @@ export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => 
       const data = event.data;
       if (event.source !== window.parent || event.origin !== origin || !record(data) || data.v !== 1 || data.type !== 'rtw:init' || data.nonce !== nonce || event.ports.length !== 1) return;
       clearTimeout(timer); window.removeEventListener('message', receive);
-      const port = event.ports[0]; const rpc = new Rpc(value => port.postMessage(value), 2000, () => port.close()); const client = new Client((method, args) => rpc.request(method, args), viewState(data.state) ? data.state : {});
+      const port = event.ports[0]; const rpc = new Rpc(value => port.postMessage(value), 2000, () => port.close()); const client = new Client((method, args) => rpc.request(method, args), viewState(data.state) ? data.state : {}, typeof data.worldId === 'string' ? data.worldId : null);
       client.visibilityChanged(data.visible !== false);
-      const dispose = () => { client.dispose(); rpc.close(); port.close(); };
+      const dispose = () => { client.dispose(); rpc.close(); port.close(); clearPresentedLocale(); };
       const present = (value: unknown, revision: unknown) => {
         if (!isResolvedTheme(value)) throw new BridgeError('protocol-error');
         onTheme(value, applyTheme(value));
         if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) port.postMessage({ v: 1, type: 'theme-ready', revision });
       };
+      const presentLocale = (locale: unknown, preference: unknown) => {
+        if (typeof locale !== 'string' || normalizeLocale(locale) !== locale || !(preference === null || typeof preference === 'string' && normalizeLocale(preference) === preference)) throw new BridgeError('protocol-error');
+        setPresentedLocale(locale, preference);
+        document.documentElement.lang = locale;
+      };
       port.onmessage = event => {
         const value = event.data;
         if (record(value) && value.v === 1 && value.type === 'theme') {
           try { present(value.theme, value.revision); } catch { dispose(); }
+        } else if (record(value) && value.v === 1 && value.type === 'locale') {
+          try { presentLocale(value.locale, value.preference); } catch { dispose(); }
         } else if (record(value) && value.v === 1 && value.type === 'visibility' && typeof value.visible === 'boolean') client.visibilityChanged(value.visible);
         else if (record(value) && value.v === 1 && value.type === 'permissions-changed') client.permissionsChanged();
         else if (record(value) && value.v === 1 && value.type === 'slot-message' && typeof value.slot === 'string' && viewState(value.state)) client.slotMessage(value.slot,value.state);
@@ -470,7 +512,7 @@ export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => 
         else rpc.accept(value);
       };
       port.onmessageerror = dispose; window.addEventListener('pagehide', dispose, { once: true }); port.start();
-      try { present(data.theme, data.themeRevision); resolve(client); } catch (error) { dispose(); reject(error); }
+      try { present(data.theme, data.themeRevision); presentLocale(data.locale, data.localePreference); resolve(client); } catch (error) { dispose(); reject(error); }
     };
     window.addEventListener('message', receive);
     const hello = () => window.parent.postMessage({ v: 1, type: 'rtw:hello', nonce, visibility: true, themeReady: true }, origin);
@@ -509,6 +551,10 @@ export class RootBridge {
   }
   #theme: ResolvedTheme = resolveTheme({ mode: 'dark' });
   #themeRevision = 0;
+  #localeStop = subscribeLocale(() => this.#updateLocales());
+  #updateLocales(): void {
+    for (const binding of this.#frames) binding.port?.postMessage({ v: 1, type: 'locale', locale: getLocale(binding.view.worldId), preference: getLocalePreference(binding.view.worldId) });
+  }
   #closed = false;
   #reconcileTimer?: ReturnType<typeof setTimeout>;
   #disconnectListeners = new Set<() => void>();
@@ -523,8 +569,8 @@ export class RootBridge {
     this.#imagePreview = handler;
     return () => { if (this.#imagePreview === handler) this.#imagePreview = null; };
   }
-  #permissionRequest: ((view: View, request: PermissionRequest) => boolean) | null = null;
-  onPermissionRequest(handler: (view: View, request: PermissionRequest) => boolean): () => void { this.#permissionRequest = handler; return () => { if (this.#permissionRequest === handler) this.#permissionRequest = null; }; }
+  #permissionRequest: ((view: View, request: PermissionReview) => boolean) | null = null;
+  onPermissionRequest(handler: (view: View, request: PermissionReview) => boolean): () => void { this.#permissionRequest = handler; return () => { if (this.#permissionRequest === handler) this.#permissionRequest = null; }; }
   notifyPermissionsChanged(viewId: string): void { for (const b of this.#frames) if (!b.closed && b.view.id === viewId) b.port?.postMessage({ v: 1, type: 'permissions-changed' }); }
   #intent: ((method: string, args: Record<string, unknown>, source: View) => Promise<unknown>) | null = null;
   onIntent(handler: (method: string, args: Record<string, unknown>, source: View) => Promise<unknown>): () => void { this.#intent = handler; return () => { if (this.#intent === handler) this.#intent = null; }; }
@@ -575,6 +621,7 @@ export class RootBridge {
     this.#receive = event => this.#hello(event); window.addEventListener('message', this.#receive);
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.#visibilityWatch);
     socket.addEventListener('close', () => {
+      this.#localeStop();
       window.removeEventListener('message', this.#receive); rpc.close(); this.client.dispose();
       for (const binding of this.#frames) this.#detach(binding); this.#frames.clear();
       this.#closed = true; clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch);
@@ -685,7 +732,7 @@ export class RootBridge {
       ).finally(() => binding.pending.delete(id));
     };
     ports.port1.onmessageerror = () => { void this.#release(binding).catch(() => this.disconnect()); }; ports.port1.start();
-    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), theme: this.#theme, themeRevision: this.#themeRevision }, '*', [ports.port2]);
+    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), theme: this.#theme, themeRevision: this.#themeRevision, worldId: binding.view.worldId, locale: getLocale(binding.view.worldId), localePreference: getLocalePreference(binding.view.worldId) }, '*', [ports.port2]);
     if (data.themeReady !== true) ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#theme });
   }
   // Downloads remain bound to the requesting frame's asset-read authority.
@@ -783,7 +830,7 @@ export class RootBridge {
       return null;
     }
     if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.world-cover.set'].includes(method)) {
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.locale.set', 'ui.world-cover.set'].includes(method)) {
       const catalog = await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');
@@ -869,15 +916,8 @@ export class RootBridge {
     }, 500);
   }
   async #requestPermissions(binding: FrameBinding, args: Record<string, unknown>): Promise<null> {
-    if (!this.#permissionRequest || Object.keys(args).some(key => !['componentId', 'runtime', 'httpOrigins', 'secretRead'].includes(key)) || typeof args.componentId !== 'string' || !args.componentId || args.componentId.length > 128) throw new BridgeError('invalid-request', 'not-started');
-    const runtime = args.runtime ?? [], httpOrigins = args.httpOrigins ?? [], secretRead = args.secretRead ?? [];
-    for (const list of [runtime, httpOrigins, secretRead]) if (!Array.isArray(list) || list.length > 64 || list.some(v => typeof v !== 'string' || !v || v.length > 2048) || new Set(list).size !== list.length) throw new BridgeError('invalid-request', 'not-started');
-    const request = { componentId: args.componentId, runtime, httpOrigins, secretRead } as PermissionRequest;
-    if (request.runtime.length + request.httpOrigins.length + request.secretRead.length > 64) throw new BridgeError('limit-exceeded', 'not-started');
-    for (const value of request.httpOrigins) {
-      let origin: URL; try { origin = new URL(value); } catch { throw new BridgeError('invalid-request', 'not-started'); }
-      if (origin.protocol !== 'http:' || origin.origin !== value || !(origin.hostname === 'localhost' || origin.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(origin.hostname))) throw new BridgeError('invalid-request', 'not-started');
-    }
+    if (!this.#permissionRequest) throw new BridgeError('invalid-request', 'not-started');
+    const request = permissionReview(args);
     const view = resolveView(binding.view.restoreKey, await this.list());
     if (binding.closed || !view || view.id !== binding.view.id) throw new BridgeError('unavailable', 'not-started');
     if (!this.#permissionRequest(view, request)) throw new BridgeError('limit-exceeded', 'not-started');
@@ -932,7 +972,7 @@ export class RootBridge {
   async setLayout(worldId: string, layout: unknown): Promise<unknown> { return this.client.request('ui.layout.set', { worldId, layout }); }
   async resetLayout(worldId: string): Promise<unknown> { return this.client.request('ui.layout.reset', { worldId }); }
   async logout(): Promise<void> { try { await this.client.request('session.close'); } finally { forgetSession(); this.disconnect(); } }
-  disconnect(): void { this.#closed = true; clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch); clearTimeout(this.#reconcileTimer); window.removeEventListener('message', this.#receive); for (const binding of this.#frames) this.#detach(binding); this.#socket.close(); this.#rpc.close(); this.client.dispose(); }
+  disconnect(): void { this.#closed = true; this.#localeStop(); clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch); clearTimeout(this.#reconcileTimer); window.removeEventListener('message', this.#receive); for (const binding of this.#frames) this.#detach(binding); this.#socket.close(); this.#rpc.close(); this.client.dispose(); }
 }
 
 /** Strict decoding of bounded application JSON, including opaque nested data. */

@@ -101,6 +101,7 @@ pub struct CallBinding {
     pub input_schema: String,
     pub output_schema: String,
 }
+pub const MAX_STEPS: u32 = 1024;
 pub const MAX_DEADLINE_MILLIS: u32 = 900_000;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -126,7 +127,7 @@ impl Default for Limits {
 impl Limits {
     pub fn valid(&self) -> bool {
         self.steps > 0
-            && self.steps <= 128
+            && self.steps <= MAX_STEPS
             && self.batch > 0
             && self.batch <= 8
             && self.retained_bytes > 0
@@ -251,7 +252,7 @@ pub fn profile_schema() -> serde_json::Value {
             "effect":{"enum":["read","effect"]},"inputSchema":text,"outputSchema":text
         },"required":["key","target","operations","effect","inputSchema","outputSchema"],"additionalProperties":false}},
         "limits":{"type":"object","properties":{
-            "steps":{"type":"integer","minimum":1,"maximum":128},"batch":{"type":"integer","minimum":1,"maximum":8},
+            "steps":{"type":"integer","minimum":1,"maximum":MAX_STEPS},"batch":{"type":"integer","minimum":1,"maximum":8},
             "retainedBytes":{"type":"integer","minimum":1,"maximum":1048576},"progressBytes":{"type":"integer","minimum":1,"maximum":262144},
             "deadlineMillis":{"type":"integer","minimum":1,"maximum":u32::MAX}
         },"required":["steps","batch","retainedBytes","progressBytes","deadlineMillis"],"additionalProperties":false}
@@ -310,15 +311,15 @@ mod limit_tests {
     #[test]
     fn steps_schema_matches_runtime_bound() {
         let mut limits = Limits {
-            steps: 128,
+            steps: MAX_STEPS,
             ..Limits::default()
         };
         assert!(limits.valid());
-        limits.steps = 129;
+        limits.steps = MAX_STEPS + 1;
         assert!(!limits.valid());
         assert_eq!(
             profile_schema()["properties"]["limits"]["properties"]["steps"]["maximum"],
-            128
+            MAX_STEPS
         );
     }
 }

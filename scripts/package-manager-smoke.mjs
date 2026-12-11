@@ -23,7 +23,7 @@ try{
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  const managerPermissions={backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'],ui:['background-task','asset-read'],settings:['background-task']};
- const manager=install('package-manager',managerPermissions);
+ const manager=install('package-manager',{backend:['background-task'],ui:['background-task'],settings:['background-task']});
  // Keep all fixture builds during catalog and version-selection checks.
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(manager)+'\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n');
  const world=/^world = (.+)$/m.exec(cli('world-create'))[1];
@@ -63,7 +63,16 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  chrome=spawn('/usr/bin/chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${join(root,'chromium')}`,'about:blank'],{stdio:['ignore','ignore','pipe']});chrome.stderr.on('data',b=>chromeOutput+=b);
  const port=await eventually(async()=>{try{return(await readFile(join(root,'chromium/DevToolsActivePort'),'utf8')).split('\n')[0];}catch{return null;}},'Chrome debugger');const targets=await(await fetch(`http://127.0.0.1:${port}/json/list`)).json();cdp=await CDP.connect(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
  await cdp.call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});for(const method of['Runtime.enable','Page.enable','Network.enable','Log.enable'])await cdp.call(method);await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});cdp.rootFrame=(await cdp.call('Page.navigate',{url:launch})).frameId;await cdp.waitShell();
- await cdp.click('Packages');const packages=await panel('.packages');await cdp.waitText('Local library',packages);
+ await cdp.click('Packages');const packages=await panel('.packages');
+ await cdp.click('Allow access',packages);
+ await cdp.waitText('Allow selected');
+ assert.ok((await cdp.body()).includes('asset-read'));
+ assert.ok((await cdp.body()).includes('composition-write'));
+ // Exercise current-scope consent for two different components in one dialog.
+ await cdp.evaluate("document.querySelector('dialog:modal .permission-choice input').click()");
+ await cdp.click('Allow selected');
+ await cdp.waitText('Local library',packages);
+ checks.push('one current-scope decision admits backend and UI access from the package manager');
  await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',packages),'manager ready');
  assert.equal(await cdp.evaluate('!!document.querySelector(".packages")'),false);
  checks.push('Packages opens as an isolated full-size Home app, outside the Settings dialog');assert.equal(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),false);

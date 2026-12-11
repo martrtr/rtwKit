@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { type AssetRef, type Client } from '@rintawa/bridge';
 import { AssetImage, Button, MAX_PREVIEW_BYTES, uploadAsset } from '@rintawa/ui';
@@ -49,7 +50,7 @@ function AttachmentDownload({ client, attachment }: { client: Client; attachment
     } catch(error) { setError(error instanceof Error?error.message:'Download failed.'); }
     finally { setDownloading(false); }
   };
-  return <><Button disabled={downloading} onClick={()=>void download()}>Download</Button>{error&&<span role="alert">{error}</span>}</>;
+  return <><Button disabled={downloading} onClick={()=>void download()}>{t('Download')}</Button>{error&&<span role="alert">{error}</span>}</>;
 }
 
 export function AttachmentImage({ client, attachment, alt, showLabel = true, downloadable = true }: { client: Client; attachment: Attachment; alt: string; showLabel?: boolean; downloadable?: boolean }) {
@@ -72,9 +73,9 @@ export function AttachmentList({ client, attachments, onRemove, onInsert, disabl
       if (isImage(a) && !editing) return inlineIds.has(a.id) ? null : <AttachmentImage key={a.id} client={client} attachment={a} alt={a.name} showLabel={false}/>;
       return <div className="attachment" key={a.id}>
       {isImage(a) && !inlineIds.has(a.id) && <AttachmentImage client={client} attachment={a} alt={a.name} downloadable={false}/>}
-      <div className="attachment-info"><span>{a.name}</span><small>{(Number(a.reference.size)/1024/1024).toFixed(2)} MiB</small>
-      {onInsert && isImage(a) && <Button disabled={disabled} onClick={() => onInsert(a)}>Insert image</Button>}
-      {onRemove ? <Button disabled={disabled} aria-label={`Remove ${a.name}`} onClick={() => onRemove(a.id)}>Remove</Button> : <AttachmentDownload client={client} attachment={a}/>}</div>
+      <div className="attachment-info"><span>{a.name}</span><small>{(Number(a.reference.size)/1024/1024).toFixed(2)} {t('MiB')}</small>
+      {onInsert && isImage(a) && <Button disabled={disabled} onClick={() => onInsert(a)}>{t('Insert image')}</Button>}
+      {onRemove ? <Button disabled={disabled} aria-label={`Remove ${a.name}`} onClick={() => onRemove(a.id)}>{t('Remove')}</Button> : <AttachmentDownload client={client} attachment={a}/>}</div>
     </div>;
     })}
   </div>;

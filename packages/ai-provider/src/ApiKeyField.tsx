@@ -1,8 +1,10 @@
+import { displayProviderError } from './provider-errors';
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useState } from 'react';
 import { BridgeError, type Client, type CredentialAction, type CredentialEntry, type CredentialPage } from '@rintawa/bridge';
 import { Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
 export type Credential = CredentialEntry;
-export type KeyChoice = { value: string; id?: string | null };
+export type KeyChoice = { value: string; id?: string | null; preview?: string; bound?: boolean };
 export const credentialSlot = (id: string, localOnly = false) => `shared.${localOnly ? 'local' : 'global'}.ai.connection_${id.replaceAll('-', '')}.api_key`;
 export async function listCredentials(client: Client, id: string, localOnly: boolean, signal?: AbortSignal) {
   const entries: Credential[] = []; let offset = 0; let selected: string | null = null;
@@ -17,8 +19,8 @@ export async function listCredentials(client: Client, id: string, localOnly: boo
     offset = page.nextOffset;
   }
 }
-export function ApiKeyField({client, id, localOnly, label, choice, onChange, disabled, onBusyChange, usingKey}: {
-  client: Client; id: string; localOnly: boolean; label: string; choice: KeyChoice; usingKey: boolean; onChange: (choice: KeyChoice) => void; disabled: boolean; onBusyChange: (busy: boolean) => void;
+export function ApiKeyField({client, id, localOnly, label, choice, onChange, disabled, onBusyChange, usingKey, unsaved}: {
+  client: Client; id: string; localOnly: boolean; label: string; choice: KeyChoice; usingKey: boolean; unsaved:boolean; onChange: (choice: KeyChoice) => void; disabled: boolean; onBusyChange: (busy: boolean) => void;
 }) {
   const [entries, setEntries] = useState<Credential[]>([]), [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -61,25 +63,41 @@ export function ApiKeyField({client, id, localOnly, label, choice, onChange, dis
       if (unknown || stale) setRefresh(n => n + 1);
     } finally { setBusy(false); onBusyChange(false); }
   };
+  const selectKey = (entryId:string) => {
+    if (!unsaved) {
+      if(entryId!==choice.id||!choice.preview)onChange({value:'',id:entryId,bound:entryId===selected});
+      return;
+    }
+    void mutate({action:'select',id:entryId},()=>onChange({value:'',id:entryId,bound:true}));
+  };
   const status = <>
-    {error && error !== 'stale' && <Status error>{error === 'permission-denied' ? 'Allow this settings panel to manage keys for its providers.' : error}</Status>}
-    {(error === 'permission-denied' || error === 'stale') && <Button disabled={disabled || busy} onClick={() => void (async()=>{await client.request('ui.request-permissions',{componentId:'settings',runtime:['secret-prompt','credential-manage'],httpOrigins:[],secretRead:[]});await client.request('ui.request-permissions',{componentId:'backend',runtime:['shared-credential-read','published-preference-write'],httpOrigins:[],secretRead:[]});})().catch(failure => setError(failure instanceof Error ? failure.message : 'Access unavailable'))}>Allow key access…</Button>}
+    {error && error !== 'stale' && <Status error>{error === 'permission-denied'
+      ? t('Allow this settings panel to manage keys for its providers.')
+      : error.endsWith('. Checking saved keys before another change.')
+        ? t('{error}. Checking saved keys before another change.', {error:displayProviderError(error.slice(0,-'. Checking saved keys before another change.'.length))})
+        : displayProviderError(error)}</Status>}
+    {(error === 'permission-denied' || error === 'stale') && <Button disabled={disabled || busy} onClick={() => void client.request('ui.request-permissions', {
+      reuseAcrossScopes: !localOnly, components: [
+        {componentId: 'settings', runtime: ['secret-prompt', 'credential-manage']},
+        {componentId: 'backend', runtime: ['shared-credential-read', 'published-preference-write']},
+      ],
+    }).catch(failure => setError(failure instanceof Error ? failure.message : 'Access unavailable'))}>{t('Allow key access…')}</Button>}
   </>;
-  return <section className="ai-key-field" aria-label="API key">
-    <label htmlFor="ai-api-key">API key</label>
-    <Input id="ai-api-key" type="password" autoComplete="new-password" spellCheck={false} value={choice.value} disabled={locked}
-      placeholder={current ? `${current.label} · ••••••${current.suffix ?? ''}` : 'Paste your API key'}
+  return <section className="ai-key-field" aria-label={t('API key')}>
+    <label htmlFor="ai-api-key">{t('API key')}</label>
+    <Input id="ai-api-key" type="password" autoComplete="new-password" spellCheck={false} value={choice.value} disabled={disabled || busy || uncertain}
+      placeholder={current ? `${current.label} · ••••••${current.suffix ?? ''}` : t('Paste your API key')}
       onChange={event => onChange({value: event.target.value, ...(event.target.value ? {} : {id: null})})}/>
-    {!loading && !error && usingKey && !choice.value && !current && <Status error>API key required. Select a saved key or enter a new one.</Status>}
-    <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => {setRefresh(n => n + 1); setExpanded(true);}}>Use an existing key</button>
+    {!loading && !error && usingKey && !choice.value && !current && <Status error>{t('API key required. Select a saved key or enter a new one.')}</Status>}
+    <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => {setRefresh(n => n + 1); setExpanded(true);}}>{t('Use an existing key')}</button>
     <div className="ai-key-popup">
-    <Dialog open={expanded} title="API key" onClose={closePicker}><div className="ai-key-list">
+    <Dialog open={expanded} title={t('API key')} onClose={closePicker}><div className="ai-key-list">
       {entries.map(entry => <div className="ai-key-row" key={entry.id}>
         <button type="button" className="ai-key-select" disabled={locked} aria-pressed={!choice.value && currentId === entry.id}
-          onClick={() => onChange({value: '', id: entry.id})}><strong>{entry.label}</strong><span>••••••{entry.suffix ?? ''}</span></button>
-        <span className="ai-key-check" aria-label={!choice.value && currentId === entry.id ? 'Selected' : undefined}>{!choice.value && currentId === entry.id && <Icon name="check" size={18}/>}</span>
-        <button type="button" className="icon-button" disabled={locked || entry.owned === false} aria-label={`Edit ${entry.label}`} title="Edit key" onClick={() => { setEditing(entry); setName(entry.label); setValue(''); setRemoving(null); }}><Icon name="edit" size={18}/></button>
-        <button type="button" className="icon-button" disabled={locked || entry.owned === false} aria-label={`Delete ${entry.label}`} title="Delete key" onClick={() => { setRemoving(entry); setEditing(null); setValue(''); }}><Icon name="close" size={18}/></button>
+          onClick={() => void selectKey(entry.id)}><strong>{entry.label}</strong><span>••••••{entry.suffix ?? ''}</span></button>
+        <span className="ai-key-check" aria-label={!choice.value && currentId === entry.id ? t('Selected') : undefined}>{!choice.value && currentId === entry.id && <Icon name="check" size={18}/>}</span>
+        <button type="button" className="icon-button" disabled={locked || entry.owned === false} aria-label={t('{action} {name}', {action:t('Edit'),name:entry.label})} title={t('Edit key')} onClick={() => { setEditing(entry); setName(entry.label); setValue(''); setRemoving(null); }}><Icon name="edit" size={18}/></button>
+        <button type="button" className="icon-button" disabled={locked || entry.owned === false} aria-label={t('{action} {name}', {action:t('Delete'),name:entry.label})} title={t('Delete key')} onClick={() => { setRemoving(entry); setEditing(null); setValue(''); }}><Icon name="close" size={18}/></button>
       </div>)}
       <Button disabled={locked} onClick={() => {
         setBusy(true); onBusyChange(true); setError('');
@@ -87,28 +105,28 @@ export function ApiKeyField({client, id, localOnly, label, choice, onChange, dis
           if (outcome === 'bound') {
             const result = await listCredentials(client, id, localOnly);
             setEntries(result.entries); setSelected(result.selected);
-            onChange({value: '', id: result.selected});
+            onChange({value: '', id: result.selected,bound:true});
           } else if (outcome === 'stale') setRefresh(n => n + 1);
-          else if (outcome !== 'cancelled') setError(`Shared key: ${outcome}`);
+          else if (outcome !== 'cancelled') setError('Shared key unavailable');
         }).catch(failure => setError(failure instanceof Error ? failure.message : 'Shared key unavailable'))
           .finally(() => {setBusy(false); onBusyChange(false);});
-      }}>Choose shared key…</Button>
-      {loading && <p className="ai-help">Loading saved keys…</p>}
-      {!loading && !entries.length && <p className="ai-help">No saved keys for this provider.</p>}
+      }}>{t('Choose shared key…')}</Button>
+      {loading && <p className="ai-help">{t('Loading saved keys…')}</p>}
+      {!loading && !entries.length && <p className="ai-help">{t('No saved keys for this provider.')}</p>}
       {editing && <div className="ai-key-editor">
-        <label htmlFor="ai-key-name">Key name</label><Input id="ai-key-name" value={name} maxLength={128} disabled={locked} onChange={e => setName(e.target.value)}/>
-        <label htmlFor="ai-key-value">{editing === 'new' ? 'API key' : 'Replacement key (leave empty to keep current value)'}</label>
+        <label htmlFor="ai-key-name">{t('Key name')}</label><Input id="ai-key-name" value={name} maxLength={128} disabled={locked} onChange={e => setName(e.target.value)}/>
+        <label htmlFor="ai-key-value">{editing === 'new' ? t('API key') : t('Replacement key (leave empty to keep current value)')}</label>
         <Input id="ai-key-value" type="password" autoComplete="new-password" spellCheck={false} value={value} disabled={locked} onChange={e => setValue(e.target.value)}/>
-        {editing !== 'new' && value && <p className="ai-help">Replacing this key changes it for every connected World.</p>}
-        <div><Button disabled={busy} onClick={() => {setEditing(null); setValue('');}}>Cancel</Button><Button disabled={locked || !name.trim() || (editing === 'new' && !value)} onClick={() => {
+        {editing !== 'new' && value && <p className="ai-help">{t('Replacing this key changes it for every connected World.')}</p>}
+        <div><Button disabled={busy} onClick={() => {setEditing(null); setValue('');}}>{t('Cancel')}</Button><Button disabled={locked || !name.trim() || (editing === 'new' && !value)} onClick={() => {
           const entered = value; setValue('');
-          void mutate(editing === 'new' ? {action: 'create', label: name.trim(), value: entered, display: {suffixChars: 4}} : {action: 'edit', id: editing.id, revision: editing.revision, label: name.trim(), value: entered || null}, editing === 'new' ? entry => onChange({value: '', id: entry.id}) : undefined);
-        }}>Save key</Button></div>
+          void mutate(editing === 'new' ? {action: 'create', label: name.trim(), value: entered, display: {suffixChars: 4}} : {action: 'edit', id: editing.id, revision: editing.revision, label: name.trim(), value: entered || null}, editing === 'new' || (choice.id===editing.id && choice.preview && entered) ? entry => onChange({value:'',id:entry.id,preview:entered}) : undefined);
+        }}>{t('Save key')}</Button></div>
       </div>}
-      {removing && <div role="alert"><p>Delete {removing.label}? Connected Worlds will lose access.</p><Button disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button><Button disabled={locked} onClick={() => void mutate({action: 'delete', id: removing.id, revision: removing.revision}, () => {if (choice.id === removing.id) onChange({value: ''});})}>Delete key</Button></div>}
+      {removing && <div role="alert"><p>{t('Delete {name}? Connected Worlds will lose access.', {name:removing.label})}</p><Button disabled={busy} onClick={() => setRemoving(null)}>{t('Cancel')}</Button><Button disabled={locked} onClick={() => void mutate({action: 'delete', id: removing.id, revision: removing.revision}, () => {if (choice.id === removing.id) onChange({value: ''});})}>{t('Delete key')}</Button></div>}
       {status}
-      {(choice.value || currentId || usingKey) && <Button disabled={locked} onClick={() => {onChange({value: '', id: null}); closePicker();}}>Use without API key</Button>}
-      <button className="ai-key-link" type="button" disabled={locked} onClick={() => { setEditing('new'); setName(label); setValue(''); setRemoving(null); }}>Add new key</button>
+      {(choice.value || currentId || usingKey) && <Button disabled={locked} onClick={() => {onChange({value: '', id: null}); closePicker();}}>{t('Use without API key')}</Button>}
+      <button className="ai-key-link" type="button" disabled={locked} onClick={() => { setEditing('new'); setName(label); setValue(''); setRemoving(null); }}>{t('Add new key')}</button>
     </div></Dialog>
     </div>
     {!expanded && status}

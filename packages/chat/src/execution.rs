@@ -2,7 +2,7 @@
 //! revalidation belongs to the policy's owner contributions.
 use crate::{
     attribution::{self, Attribution, GeneratedBy, Kind},
-    model::{self, Conversation, Message},
+    model::{Conversation, Message},
 };
 use rintawa_execution_contracts as x;
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,7 @@ pub struct Row {
 pub struct Recent {
     pub conversation: Conversation,
     pub items: Vec<Row>,
+    pub older: Option<Uuid>,
 }
 /// The caller supplies the already bounded, owner-generated page Value.
 /// It has never crossed an untrusted JSON boundary after assembly.
@@ -78,6 +79,9 @@ impl Recent {
     pub(crate) fn validate_boundary(&self) -> Result<(), &'static str> {
         if self.items.len() > 32
             || self.items.last().map(|row| row.entry_id) != self.conversation.last_entry_id
+            || self
+                .older
+                .is_some_and(|older| self.items.first().map(|r| r.entry_id) != Some(older))
             || self
                 .items
                 .windows(2)
@@ -197,41 +201,71 @@ pub fn capture(
     g.validate()?;
     Ok(g)
 }
-pub fn collection(
-    name: &str,
-    recent: &Recent,
-    conversation: Uuid,
-) -> Result<Vec<Value>, &'static str> {
+pub fn collection(name: &str, conversation: Uuid) -> Result<Vec<Value>, &'static str> {
     match name {
         "subjects" => Ok(vec![]),
         "contextRefs" => Ok(vec![json!(conversation)]),
-        "history" => {
-            let mut rows = Vec::new();
-            for r in &recent.items {
-                if !matches!(r.message.role.as_str(), "user" | "assistant")
-                    || r.message.validate().is_err()
-                    || model::revision(&r.message.revision).is_err()
-                {
-                    return Err("invalid-history");
-                }
-                if let Some(a) = &r.attribution {
-                    a.validate()?;
-                }
-                if r.message.text.trim().is_empty() {
-                    continue;
-                }
-                rows.push(json!({"role":r.message.role,"subject":r.attribution.as_ref().map(|a|a.actor_id),"label":r.attribution.as_ref().map(|a|&a.name),"text":r.message.text}));
-            }
-            while json!(rows).to_string().len() > 56 * 1024 {
-                if rows.len() < 2 {
-                    return Err("history-too-large");
-                }
-                rows.remove(0);
-            }
-            Ok(rows)
-        }
         _ => Err("invalid-source-collection"),
     }
+}
+/// A chronological page of the newest available rows, with an opaque
+/// exclusive cursor to the next older page. Never drop rows between pages.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn history_page(recent: &Recent) -> Result<Value, &'static str> {
+    let mut rows = Vec::new();
+    let mut bytes = 2usize;
+    let mut next = recent.older;
+    let mut oldest = None;
+    for r in recent.items.iter().rev() {
+        if !matches!(r.message.role.as_str(), "user" | "assistant")
+            || r.message.validate().is_err()
+            || crate::model::revision(&r.message.revision).is_err()
+        {
+            return Err("invalid-history");
+        }
+        if let Some(a) = &r.attribution {
+            a.validate()?;
+        }
+        if r.message.text.trim().is_empty() {
+            oldest = Some(r.entry_id);
+            continue;
+        }
+        let row = json!({"role":r.message.role,"subject":r.attribution.as_ref().map(|a|a.actor_id),"label":r.attribution.as_ref().map(|a|&a.name),"text":r.message.text});
+        let n = serde_json::to_vec(&row)
+            .map_err(|_| "invalid-history")?
+            .len()
+            + 1;
+        if bytes + n > 54 * 1024 {
+            next = oldest;
+            if next.is_none() {
+                return Err("history-too-large");
+            }
+            break;
+        }
+        bytes += n;
+        oldest = Some(r.entry_id);
+        rows.push(row);
+    }
+    rows.reverse();
+    Ok(json!({"items":rows,"next":next}))
+}
+/// Validate older pages against an exclusive cursor and stable conversation.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn older_page(value: Value, before: Uuid) -> Result<Recent, &'static str> {
+    let recent: Recent = serde_json::from_value(value).map_err(|_| "invalid-history")?;
+    if recent.items.len() > 32
+        || recent.items.iter().any(|r| r.entry_id >= before)
+        || recent
+            .items
+            .windows(2)
+            .any(|r| r[0].entry_id >= r[1].entry_id)
+        || recent
+            .older
+            .is_some_and(|older| recent.items.first().map(|r| r.entry_id) != Some(older))
+    {
+        return Err("stale-context");
+    }
+    Ok(recent)
 }
 pub fn page(items: &[Value], after: Option<&str>) -> Result<Value, &'static str> {
     let offset = after
@@ -319,17 +353,56 @@ mod tests {
         assert!(recent_page(page(None, Vec::<Value>::new())).is_ok());
     }
     #[test]
+    fn escaped_history_pages_advance_without_skipping_older_rows() {
+        let row = |n: u128| {
+            json!({
+                "entryId":Uuid::from_u128(n),"messageId":Uuid::from_u128(n+100),
+                "message":{"revision":"1","role":"assistant","text":format!("{n}:{}", "\"".repeat(20000)),"attachments":[]},"attribution":null
+            })
+        };
+        let page = |items: Vec<Value>, older| json!({"conversation":{"title":"S","revision":"3","lastEntryId":Uuid::from_u128(3)},"items":items,"older":older});
+        let newest = recent_page(page(vec![row(2), row(3)], Some(Uuid::from_u128(2)))).unwrap();
+        let projected = history_page(&newest).unwrap();
+        assert_eq!(projected["items"].as_array().unwrap().len(), 1);
+        assert!(
+            projected["items"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("3:")
+        );
+        assert_eq!(projected["next"], json!(Uuid::from_u128(3)));
+        let older = older_page(page(vec![row(1), row(2)], None), Uuid::from_u128(3)).unwrap();
+        let projected = history_page(&older).unwrap();
+        assert!(
+            projected["items"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("2:")
+        );
+        assert_eq!(projected["next"], json!(Uuid::from_u128(2)));
+        let older = older_page(page(vec![row(1)], None), Uuid::from_u128(2)).unwrap();
+        let projected = history_page(&older).unwrap();
+        assert!(
+            projected["items"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("1:")
+        );
+        assert!(projected["next"].is_null());
+        assert!(older_page(page(vec![row(2), row(1)], None), Uuid::from_u128(3)).is_err());
+        assert!(older_page(page(vec![row(3)], None), Uuid::from_u128(3)).is_err());
+        assert!(
+            older_page(
+                page(vec![row(1)], Some(Uuid::from_u128(2))),
+                Uuid::from_u128(3)
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn source_never_invents_roster_from_history() {
         let c = Uuid::from_u128(1);
-        let r = Recent {
-            conversation: Conversation {
-                title: "S".into(),
-                last_entry_id: None,
-                revision: "0".into(),
-            },
-            items: vec![],
-        };
-        assert_eq!(collection("subjects", &r, c), Ok(vec![]));
-        assert_eq!(collection("contextRefs", &r, c), Ok(vec![json!(c)]));
+        assert_eq!(collection("subjects", c), Ok(vec![]));
+        assert_eq!(collection("contextRefs", c), Ok(vec![json!(c)]));
     }
 }

@@ -112,7 +112,12 @@ pub struct Choice {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct GenerationInput {
-    pub(crate) messages: Vec<rintawa_inference_contracts::InferenceMessage>,
+    #[serde(default)]
+    pub(crate) messages: Option<Vec<rintawa_inference_contracts::InferenceMessage>>,
+    #[serde(default)]
+    pub(crate) messages_resource: Option<PromptResource>,
+    #[serde(default, deserialize_with = "present_optional_revision")]
+    pub(crate) preset_revision: Option<Option<String>>,
     #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
     pub(crate) model_choice: Option<Choice>,
     #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
@@ -121,11 +126,26 @@ pub(crate) struct GenerationInput {
     pub(crate) response_schema: Option<serde_json::Value>,
 }
 #[cfg(any(target_arch = "wasm32", test))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PromptResource {
+    pub(crate) id: String,
+    pub(crate) size: String,
+    pub(crate) media_type: String,
+    pub(crate) name: Option<String>,
+}
+#[cfg(any(target_arch = "wasm32", test))]
+fn present_optional_revision<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(d)?))
+}
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn effective_output_limit(
     configured: u32,
     requested: Option<u32>,
 ) -> Result<u32, &'static str> {
-    if requested.is_some_and(|tokens| !(1..=8192).contains(&tokens)) {
+    if requested.is_some_and(|tokens| !(1..=crate::preset::MAX_TOKENS).contains(&tokens)) {
         return Err("invalid-output-token-limit");
     }
     Ok(configured.min(requested.unwrap_or(configured)))
@@ -225,12 +245,14 @@ pub enum ResultValue {
 pub struct Terminal {
     pub result: ResultValue,
     pub expires: u64,
+    pub context: Option<serde_json::Value>,
 }
 impl Terminal {
     pub fn new(result: ResultValue, now: u64) -> Self {
         Self {
             result,
             expires: now.saturating_add(120000),
+            context: None,
         }
     }
 }
@@ -264,6 +286,118 @@ impl ResultValue {
             usage,
         })
     }
+}
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn execution_reply(
+    operation: Option<&str>,
+    result: Option<&ResultValue>,
+    text: &str,
+    after: Option<&str>,
+    context: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, &'static str> {
+    use rintawa_execution_contracts as x;
+    use rintawa_inference_contracts::execution::INFERENCE;
+    let start = cursor(after, text)?;
+    let value = serde_json::json!({"text":text});
+    let mut r = match result {
+        None => x::ProviderReply {
+            status: x::Status::Pending,
+            operation: operation.map(str::to_owned),
+            output_schema: INFERENCE.into(),
+            value: value.clone(),
+            error: None,
+            receipt: serde_json::Value::Null,
+            progress: vec![],
+            next: Some(text.len().to_string()),
+        },
+        Some(ResultValue::Completed { usage, .. }) => x::ProviderReply::completed(
+            INFERENCE,
+            value.clone(),
+            serde_json::json!({"submitted":true,"response":"completed","usage":usage}),
+        ),
+        Some(ResultValue::Failed { reason, usage, .. }) => x::ProviderReply {
+            status: if reason == "cancelled" {
+                x::Status::Cancelled
+            } else {
+                x::Status::Failed
+            },
+            operation: None,
+            output_schema: INFERENCE.into(),
+            value: value.clone(),
+            error: Some(x::Failure {
+                code: reason.clone(),
+                outcome: x::Outcome::Partial,
+            }),
+            receipt: serde_json::json!({"submitted":true,"response":"interrupted","usage":usage}),
+            progress: vec![],
+            next: None,
+        },
+        Some(
+            ResultValue::Models { .. } | ResultValue::Saved { .. } | ResultValue::Unknown { .. },
+        ) => return Err("invalid-operation"),
+    };
+    if result.is_some()
+        && let Some(context) = context
+    {
+        r.receipt["context"] = context.clone();
+    }
+    // Cumulative snapshots are cursor-bound. Empty text is still a valid Stop
+    // observation; no fabricated final text or inference retry.
+    if after != Some(text.len().to_string().as_str()) && !text.is_empty() {
+        r.progress.push(x::ProviderProgress {
+            kind: "text".into(),
+            schema: INFERENCE.into(),
+            value,
+        });
+        // Generic provider replies are bounded; value.text remains available to
+        // all existing consumers, even when duplicating the same cumulative
+        // snapshot in progress would overflow the transport.
+        if serde_json::to_vec(&r).map_or(true, |bytes| bytes.len() > 60 * 1024) {
+            r.progress.clear();
+            if start > 0 && start < text.len() {
+                r.progress.push(x::ProviderProgress {
+                    kind: "text-delta".into(),
+                    schema: INFERENCE.into(),
+                    value: serde_json::json!({"offset":start,"text":&text[start..]}),
+                });
+                if serde_json::to_vec(&r).map_or(true, |bytes| bytes.len() > 60 * 1024) {
+                    r.progress.clear();
+                }
+            }
+        }
+    }
+    r.next = Some(text.len().to_string());
+    serde_json::to_value(r).map_err(|_| "unavailable")
+}
+/// Safe inline completion budget, including JSON escaping. A bounded
+/// provider result must also fit the execution-policy and chat owner envelopes.
+pub const MAX_ANSWER_BYTES: usize = 44 * 1024;
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn append_answer(
+    buffer: &mut String,
+    encoded: &mut usize,
+    chunk: &str,
+) -> Result<(), &'static str> {
+    // serde_json escapes these characters with 2 or 6 bytes. Count exactly
+    // once for each scalar, keeping a valid UTF-8 prefix on a limit failure.
+    fn encoded_char(c: char) -> usize {
+        match c {
+            '\\' | '"' | '\n' | '\r' | '\t' | '\u{0008}' | '\u{000c}' => 2,
+            c if c <= '\u{001f}' => 6,
+            c => c.len_utf8(),
+        }
+    }
+    for c in chunk.chars() {
+        if buffer.len() + c.len_utf8() > MAX_ANSWER_BYTES
+            || *encoded + encoded_char(c) > MAX_ANSWER_BYTES
+        {
+            return Err("answer-too-large");
+        }
+        buffer.push(c);
+        *encoded += encoded_char(c);
+    }
+    Ok(())
 }
 pub fn cursor(after: Option<&str>, text: &str) -> Result<usize, &'static str> {
     let n = match after {
@@ -325,7 +459,26 @@ mod tests {
         use serde_json::json;
         let input = json!({"messages":[{"role":"user","content":"Test"}],"modelChoice":null,"maxOutputTokens":null,"responseSchema":null});
         let decoded: GenerationInput = serde_json::from_value(input.clone()).unwrap();
-        assert_eq!(decoded.messages.len(), 1);
+        assert_eq!(decoded.messages.unwrap().len(), 1);
+        assert!(decoded.messages_resource.is_none() && decoded.preset_revision.is_none());
+        let mut resource = input.clone();
+        resource.as_object_mut().unwrap().remove("messages");
+        resource["messagesResource"] =
+            json!({"id":"resource","size":"100","mediaType":"application/json","name":null});
+        resource["presetRevision"] = serde_json::Value::Null;
+        let decoded: GenerationInput = serde_json::from_value(resource).unwrap();
+        assert!(decoded.messages.is_none());
+        assert_eq!(decoded.preset_revision, Some(None));
+        let resource = decoded.messages_resource.unwrap();
+        assert_eq!(
+            (
+                resource.id.as_str(),
+                resource.size.as_str(),
+                resource.media_type.as_str(),
+                resource.name
+            ),
+            ("resource", "100", "application/json", None)
+        );
         assert!(
             decoded.model_choice.is_none()
                 && decoded.response_schema.is_none()
@@ -361,7 +514,7 @@ mod tests {
             Err("invalid-output-token-limit")
         );
         assert_eq!(
-            effective_output_limit(1024, Some(8193)),
+            effective_output_limit(1024, Some(crate::preset::MAX_TOKENS + 1)),
             Err("invalid-output-token-limit")
         );
     }
@@ -391,6 +544,7 @@ mod tests {
         let catalog = Catalog {
             connections: vec![a.clone(), b.clone()],
             default_connection_id: Some(a.id),
+            ..Default::default()
         };
         let instance = Choice {
             connection_id: Some(a.id),
@@ -443,6 +597,57 @@ mod tests {
             .unwrap_err(),
             "unknown-connection"
         );
+    }
+    #[test]
+    fn long_provider_replies_keep_cumulative_value_and_bounded_delta_progress() {
+        use rintawa_execution_contracts::{MAX_MESSAGE, ProviderReply};
+        let mut text = "x".repeat(38 * 1024);
+        text.push_str("界tail");
+        let after = (38 * 1024).to_string();
+        let response = execution_reply(Some("operation"), None, &text, Some(&after), None).unwrap();
+        let reply: ProviderReply = serde_json::from_value(response).unwrap();
+        reply.validate().unwrap();
+        assert_eq!(reply.value["text"], text);
+        assert_eq!(reply.progress[0].kind, "text-delta");
+        assert_eq!(
+            reply.progress[0].value,
+            serde_json::json!({"offset":38*1024,"text":"界tail"})
+        );
+        assert!(serde_json::to_vec(&reply).unwrap().len() < MAX_MESSAGE);
+        let terminal = ResultValue::Completed {
+            text: text.clone(),
+            usage: None,
+        };
+        let response = execution_reply(None, Some(&terminal), &text, None, None).unwrap();
+        let reply: ProviderReply = serde_json::from_value(response).unwrap();
+        reply.validate().unwrap();
+        assert_eq!(reply.value["text"], text);
+        assert!(reply.progress.is_empty());
+        let small = execution_reply(Some("operation"), None, "hello", Some("0"), None).unwrap();
+        assert_eq!(small["progress"][0]["kind"], "text");
+        assert_eq!(small["progress"][0]["value"]["text"], "hello");
+    }
+    #[test]
+    fn output_budget_preserves_long_utf8_and_escaped_prefix() {
+        let mut text = String::new();
+        let mut encoded = 2;
+        append_answer(&mut text, &mut encoded, &"x".repeat(32 * 1024)).unwrap();
+        append_answer(&mut text, &mut encoded, &"界".repeat(1024)).unwrap();
+        assert!(text.len() > 16 * 1024);
+        assert_eq!(
+            append_answer(&mut text, &mut encoded, &"y".repeat(MAX_ANSWER_BYTES)),
+            Err("answer-too-large")
+        );
+        assert_eq!(serde_json::to_vec(&text).unwrap().len(), MAX_ANSWER_BYTES);
+        let mut escaped = String::new();
+        let mut encoded = 2;
+        append_answer(&mut escaped, &mut encoded, &"\n".repeat(16 * 1024)).unwrap();
+        assert_eq!(
+            append_answer(&mut escaped, &mut encoded, &"\u{0000}".repeat(16 * 1024)),
+            Err("answer-too-large")
+        );
+        assert!(serde_json::to_vec(&escaped).unwrap().len() <= MAX_ANSWER_BYTES);
+        assert!(escaped.starts_with(&"\n".repeat(16 * 1024)));
     }
     #[test]
     fn stop_projects_observed_utf8_prefix_even_after_completion() {

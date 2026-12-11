@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import {useEffect, useState} from 'react';
 import type {Client} from '@rintawa/bridge';
 import {discover, search, type Catalog, type Item} from '@rintawa/ui/catalogs';
@@ -30,10 +31,10 @@ export function TargetPicker({client, select, excluded}: {
     return ()=>{clearTimeout(timer);stop.abort();};
   },[client,catalog,query,after]);
   return <div className="target-picker">
-    <label>Catalog<select value={catalog?.key??''} onChange={e=>{setKey(e.target.value);setAfter(null);}}>{catalogs.map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
-    <label>Find a character or object<input value={query} onChange={e=>{setQuery(e.target.value);setAfter(null);}}/></label>
+    <label>{t('Catalog')}<select value={catalog?.key??''} onChange={e=>{setKey(e.target.value);setAfter(null);}}>{catalogs.map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
+    <label>{t('Find a character or object')}<input value={query} onChange={e=>{setQuery(e.target.value);setAfter(null);}}/></label>
     <div className="target-results">{page.items.filter(row=>!excluded.includes(row.itemId)).map(row=><button type="button" key={row.itemId} onClick={()=>{select(row.itemId);setChosen(row.label);}}>{row.label} <small>{row.detail}</small></button>)}</div>
-    {page.next&&<button type="button" onClick={()=>setAfter(page.next)}>More results</button>}
-    {chosen&&<strong>Selected · {chosen}</strong>}{error&&<small role="status">{error}</small>}
+    {page.next&&<button type="button" onClick={()=>setAfter(page.next)}>{t('More results')}</button>}
+    {chosen&&<strong>{t('Selected · {name}', {name:chosen})}</strong>}{error&&<small role="status">{error}</small>}
   </div>;
 }

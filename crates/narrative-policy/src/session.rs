@@ -14,6 +14,8 @@ struct Session {
     sequence: u64,
     expires: u64,
     state: State,
+    #[cfg(target_arch = "wasm32")]
+    prompt_resource: Option<crate::wasm::PromptResource>,
 }
 #[derive(Default)]
 pub struct Policy {
@@ -60,7 +62,10 @@ impl Policy {
                 },
             });
         }
-        if sequence >= 128 || request.budget.steps_left == 0 || request.budget.millis_left == 0 {
+        if sequence >= u64::from(x::MAX_STEPS)
+            || request.budget.steps_left == 0
+            || request.budget.millis_left == 0
+        {
             self.sessions.remove(&request.run_id);
             return Ok(x::PolicyReply {
                 continuation: Value::Null,
@@ -89,6 +94,8 @@ impl Policy {
                     ))
                     .ok_or("invalid-deadline")?,
                 state: State::new(parse(&request.input)?)?,
+                #[cfg(target_arch = "wasm32")]
+                prompt_resource: None,
             }
         } else {
             if !request.input.is_null() {
@@ -105,9 +112,17 @@ impl Policy {
             }
             self.sessions.remove(&request.run_id).unwrap()
         };
+        #[cfg(target_arch = "wasm32")]
+        {
+            session.prompt_resource = None;
+        }
         if !(1..=8).contains(&request.budget.batch_limit) {
             return Err("invalid-policy-budget");
         }
+        session.state.steps_left = request.budget.steps_left;
+        let used: usize = self.sessions.values().map(|s| s.state.history_bytes).sum();
+        session.state.history_available = crate::preset::MAX_ALL_HISTORY_BYTES.saturating_sub(used);
+
         session.state.batch_limit = request.budget.batch_limit as usize;
         session.state.retained_bytes_left = request.budget.retained_bytes_left as usize;
         let next = if sequence == 0 {
@@ -123,7 +138,8 @@ impl Policy {
                 .state
                 .advance(&request.results, request.stop_requested)?
         };
-        if session.state.omitted.len() > 64
+        if session.state.history_bytes > session.state.history_available
+            || session.state.omitted.len() > 64
             || serde_json::to_vec(&session.state)
                 .map_err(|_| "invalid-policy-state")?
                 .len()
@@ -133,7 +149,8 @@ impl Policy {
         }
         session.sequence = sequence + 1;
         let pending = matches!(&next, x::Next::Calls { .. });
-        let reply = x::PolicyReply {
+        #[allow(unused_mut)]
+        let mut reply = x::PolicyReply {
             continuation: if pending {
                 json!(Cursor {
                     sequence: session.sequence.to_string()
@@ -143,6 +160,10 @@ impl Policy {
             },
             next,
         };
+        #[cfg(target_arch = "wasm32")]
+        {
+            session.prompt_resource = crate::wasm::PromptResource::externalize(&mut reply)?;
+        }
         x::encode(&json!({"ok":true,"value":&reply}))?;
         if pending {
             self.sessions.insert(request.run_id, session);

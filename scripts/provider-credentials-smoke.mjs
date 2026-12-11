@@ -138,7 +138,10 @@ try {
   assert.equal(await cdp.evaluate('document.querySelector("#ai-api-key").type', frame), 'password');
   assert.equal(await cdp.evaluate('document.querySelector("#ai-auth")', frame), null);
   await eventually(() => cdp.evaluate('!document.querySelector("#ai-api-key").disabled', frame), 'optional key input ready');
-  await cdp.setInput('#ai-api-key', first, frame); await cdp.waitText('Models loaded', frame);
+  const beforeTyped=inventoryRequests.length;
+  await cdp.setInput('#ai-api-key', first, frame);
+  await pause(450);assert.equal(inventoryRequests.length,beforeTyped,'automatic discovery waits for input debounce');
+  await cdp.waitText('Models loaded', frame);
   if (!await cdp.evaluate('document.querySelector("#ai-model").getAttribute("aria-expanded")==="true"', frame)) await cdp.click('Show models', frame);
   assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".ai-model-option")].map(option => option.dataset.modelId)', frame), ['synthetic-model']);
   assert.ok((await cdp.body(frame)).includes('Fixture Lab'));
@@ -154,7 +157,9 @@ try {
   assert.equal(inventoryRequests.length, beforeInvalidKey, 'invalid key is rejected before HTTP');
   await cdp.setInput('#ai-api-key', 'synthetic-wrong', frame); await cdp.waitText('Authentication failed', frame);
   assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-model-option").length', frame), 0, 'old model choices are cleared when credentials change');
-  await cdp.setInput('#ai-api-key', first, frame); await cdp.waitText('Models loaded', frame);
+  await cdp.setInput('#ai-api-key', first, frame);
+  assert.equal(await cdp.evaluate('document.querySelector(\'[aria-label="Refresh models"]\').disabled',frame),false);
+  await cdp.click('Refresh models',frame);await cdp.waitText('Models loaded',frame);
   const beforeModelChoice = inventoryRequests.length;
   await cdp.setInput('#ai-model', 'fixture lab', frame);
   await eventually(() => cdp.evaluate('document.querySelector(".ai-model-option")?.dataset.modelId==="synthetic-model"', frame), 'metadata model search');
@@ -162,7 +167,7 @@ try {
   await eventually(() => cdp.evaluate('!!document.querySelector(".ai-model-option[aria-selected=true]")', frame), 'keyboard highlight');
   await cdp.evaluate('document.querySelector("#ai-model").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));', frame);
   assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value', frame), 'synthetic-model');
-  await pause(600); assert.equal(inventoryRequests.length, beforeModelChoice, 'choosing a model does not restart discovery');
+  await pause(850); assert.equal(inventoryRequests.length, beforeModelChoice, 'choosing a model does not restart discovery');
   largeInventory = true;
   await cdp.click('Refresh models', frame); await cdp.waitText('700 models available', frame);
   if (!await cdp.evaluate('document.querySelector("#ai-model").getAttribute("aria-expanded")==="true"', frame)) await cdp.click('Show models', frame);
@@ -224,6 +229,30 @@ try {
   checks.push('Rename and confirmed deletion operate inside provider settings.');
   await cdp.click('Add provider', frame); await cdp.click('OpenAI-compatible', frame); await cdp.setInput('#ai-label', 'Other provider', frame); await cdp.setInput('#ai-url', `${origin}/v1`, frame); await cdp.click('Use an existing key', frame); await cdp.waitText('No saved keys for this provider.', frame);
   assert.ok(!(await cdp.body(frame)).includes('••••••f29d')); await closeKeys(frame); await cdp.click('Cancel', frame);
+  await cdp.click('Add provider', frame); await cdp.click('OpenAI-compatible', frame);
+  await cdp.setInput('#ai-label','Draft saved key',frame); await cdp.setInput('#ai-url',origin+'/draft',frame);
+  await cdp.click('Use an existing key',frame); await cdp.click('Add new key',frame);
+  await cdp.setInput('#ai-key-name','Draft credential',frame);await cdp.setInput('#ai-key-value',replacement,frame);
+  await cdp.click('Save key',frame);await cdp.waitText('Draft credential',frame);await closeKeys(frame);
+  await cdp.waitText('Models loaded',frame);
+  assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value',frame),'');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-connections article").length',frame),1);
+  // Select the named key explicitly, so the second probe uses the native
+  // bound credential and not the transient copy from the key editor.
+  await cdp.click('Use an existing key',frame);
+  const beforeBound=authorized;await selectNamed('Draft credential');
+  await eventually(()=>authorized>beforeBound,'bound draft key discovers models before Save');
+  await cdp.waitText('Models loaded',frame);
+  const beforeDraftRefresh=authorized;await cdp.click('Refresh models',frame);
+  await eventually(()=>authorized>beforeDraftRefresh,'manual authenticated discovery before save');
+  await cdp.waitText('Models loaded',frame);
+  await cdp.click('Show models',frame);
+  await cdp.evaluate('document.querySelector(".ai-model-option").click()',frame,true);
+  assert.equal(await cdp.evaluate('document.querySelector("#ai-model").value',frame),'synthetic-model');
+  await cdp.click('Save provider',frame);await cdp.waitText('Saved.',frame);
+  await eventually(()=>cdp.evaluate(`(()=>{const card=[...document.querySelectorAll('.ai-connection')].find(c=>c.querySelector('h3').textContent==='Draft saved key');const button=card?.querySelector('.ai-connection-actions button:last-child');if(!button||button.disabled)return false;button.click();return true})()`,frame,true),'saved draft provider can be deleted');
+  await cdp.click('Delete provider',frame);await eventually(()=>cdp.evaluate('document.querySelectorAll(".ai-connections article").length===1 && !document.querySelector("dialog:modal")',frame),'draft test provider removed');
+  checks.push('A newly named credential loads models automatically and via manual refresh before the provider is saved.');
   await cdp.click('Add provider', frame); await cdp.click('Ollama', frame);
   await cdp.setInput('#ai-label', 'Optional key', frame); await cdp.setInput('#ai-url', `${origin}/public`, frame); await cdp.setInput('#ai-model', 'synthetic-model', frame);
   await cdp.click('Save provider', frame); await cdp.waitText('Saved.', frame); await eventually(() => plain > 0, 'empty key sends no Authorization');
@@ -236,7 +265,7 @@ try {
   await editOptional(); assert.ok(!(await cdp.body(frame)).includes('Clear key')); await cdp.click('Use an existing key', frame); await cdp.click('Use without API key', frame); const beforePlain = plain;
   await cdp.click('Save provider', frame); await cdp.waitText('Saved.', frame); await eventually(() => plain > beforePlain, 'clearing key disables authentication');
   await editOptional(); await cdp.click('Use an existing key', frame); await cdp.waitText('Optional key', frame);
-  assert.equal(await cdp.evaluate('document.querySelectorAll(".ai-key-row").length', frame), 1);
+  await eventually(()=>cdp.evaluate('document.querySelectorAll(".ai-key-row").length===1',frame),'optional credential metadata loaded');
   assert.equal(await cdp.evaluate('document.querySelector(".ai-key-select").getAttribute("aria-pressed")', frame), 'false');
   await closeKeys(frame); await cdp.click('Cancel', frame);
   checks.push('Ollama always shows an optional key field with no authentication selector; empty, entered and cleared keys select authentication automatically.');

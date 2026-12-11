@@ -820,7 +820,7 @@ try{
     assert.deepEqual(await scopeState(),[{label:'General',active:'false'},{label:'Recovery library',active:'true'}]);
     await cdp.click('Ai Provider',renderer);
     let scoped=await panel('.ai-settings');
-    await eventually(()=>cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),'World-specific AI choice');
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".ai-connections[data-scope=world]")',scoped),'World-specific AI choice');
     await waitText('Deterministic local fixture',scoped);
     await shot('world-settings-scope');
     await cdp.click('Settings scope');
@@ -838,10 +838,10 @@ try{
     await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"'),'global theme from World settings');
     await cdp.click('Ai Provider',renderer);scoped=await panel('.ai-settings');
     await waitText('Deterministic local fixture',scoped);
-    assert.equal(await cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),false);
+    assert.equal(await cdp.evaluate('!!document.querySelector(".ai-connections[data-scope=world]")',scoped),false);
     await shot('general-settings-scope');
     renderer=await cdp.openSettingsSection('Ai Provider','world');
-    scoped=await panel('.ai-settings');await eventually(()=>cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),'World AI restored');
+    scoped=await panel('.ai-settings');await eventually(()=>cdp.evaluate('!!document.querySelector(".ai-connections[data-scope=world]")',scoped),'World AI restored');
     assert.equal(await cdp.evaluate('document.querySelector(".composer textarea").value',chat),'Unsent settings scope draft');
     assert.equal(cdp.worldCommands.filter(row=>row.method==='world-sessions.set-active').length,before);
     await cdp.click('Open as panel');
@@ -869,7 +869,7 @@ try{
     assert.equal((await cdp.body(renderer)).includes('Execution'),false);
     await cdp.click('Ai Provider',renderer);scoped=await panel('.ai-settings');
     await waitText('Deterministic local fixture',scoped);
-    assert.equal(await cdp.evaluate('!!document.querySelector("#ai-world-connection")',scoped),false);
+    assert.equal(await cdp.evaluate('!!document.querySelector(".ai-connections[data-scope=world]")',scoped),false);
     assert.equal(await cdp.evaluate('document.documentElement.style.colorScheme',scoped),'light');
     await shot('stopped-world-general-settings');
     await cdp.click('Close dialog');

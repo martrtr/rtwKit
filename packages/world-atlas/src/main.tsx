@@ -1,3 +1,4 @@
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
@@ -17,6 +18,7 @@ const empty = (): RecordData => ({ revision: '1', name: '', description: '', arc
 const message = (e: unknown) => e instanceof Error ? e.message : 'Request unavailable';
 
 function App() {
+  useLocale();
   const client = useRef<Client | null>(null);
   const domain = useRef<DomainClient | null>(null);
   const alive = useRef(true); const active = useRef<Operation | null>(null);
@@ -119,40 +121,40 @@ function App() {
   const visible=locations.filter(i=>archived||!i.archived||editor?.item?.id===i.id);
   // Exact reread of a known record can fall outside the current page window.
   if(editor?.item&&!visible.some(i=>i.id===editor.item!.id))visible.push(editor.item);
-  const form=editor&&<section className="editor" aria-label="Location editor">
-    {!editor.item&&<h2>New location</h2>}
-    <label>Name<input value={editor.record.name} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,name:e.target.value}})}/></label>
-    <label>Description<textarea value={editor.record.description} disabled={blocked} placeholder="Describe this location…" onChange={e=>setEditor({...editor,record:{...editor.record,description:e.target.value}})}/></label>
-    <label className="atlas-check"><input type="checkbox" checked={editor.record.archived} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,archived:e.target.checked}})}/> Archived</label>
-    <div className="actions"><Button className="primary" disabled={blocked||!editor.record.name.trim()} onClick={()=>void submit()}>Save</Button><Button disabled={blocked} onClick={()=>setEditor(null)}>Close</Button></div>
+  const form=editor&&<section className="editor" aria-label={t('Location editor')}>
+    {!editor.item&&<h2>{t('New location')}</h2>}
+    <label>{t('Name')}<input value={editor.record.name} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,name:e.target.value}})}/></label>
+    <label>{t('Description')}<textarea value={editor.record.description} disabled={blocked} placeholder={t('Describe this location…')} onChange={e=>setEditor({...editor,record:{...editor.record,description:e.target.value}})}/></label>
+    <label className="atlas-check"><input type="checkbox" checked={editor.record.archived} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,archived:e.target.checked}})}/> {t('Archived')}</label>
+    <div className="actions"><Button className="primary" disabled={blocked||!editor.record.name.trim()} onClick={()=>void submit()}>{t('Save')}</Button><Button disabled={blocked} onClick={()=>setEditor(null)}>{t('Close')}</Button></div>
   </section>;
   return <main className="world-atlas">
-    <header className="atlas-header"><h1>World Atlas</h1>
-      <nav className="atlas-tabs" role="tablist" aria-label="Atlas section">
-        <button id="atlas-locations-tab" type="button" role="tab" aria-controls="atlas-locations" aria-selected={view==='places'} disabled={busy||loreBusy} onClick={()=>setView('places')}><Icon name="pin" size={16}/>Locations</button>
-        <button id="atlas-lore-tab" type="button" role="tab" aria-controls="atlas-lore" aria-selected={view==='lore'} disabled={busy||loreBusy||!ready} onClick={()=>setView('lore')}><Icon name="book" size={16}/>Lorebook</button>
+    <header className="atlas-header"><h1>{t('World Atlas')}</h1>
+      <nav className="atlas-tabs" role="tablist" aria-label={t('Atlas section')}>
+        <button id="atlas-locations-tab" type="button" role="tab" aria-controls="atlas-locations" aria-selected={view==='places'} disabled={busy||loreBusy} onClick={()=>setView('places')}><Icon name="pin" size={16}/>{t('Locations')}</button>
+        <button id="atlas-lore-tab" type="button" role="tab" aria-controls="atlas-lore" aria-selected={view==='lore'} disabled={busy||loreBusy||!ready} onClick={()=>setView('lore')}><Icon name="book" size={16}/>{t('Lorebook')}</button>
       </nav>
     </header>
     <div className="atlas-content">
       {ready&&client.current&&<div id="atlas-lore" role="tabpanel" aria-labelledby="atlas-lore-tab" hidden={view!=='lore'}><LoreWorkspace client={client.current} pending={lorePending} onBusy={setLoreBusy}/></div>}
       <div id="atlas-locations" role="tabpanel" aria-labelledby="atlas-locations-tab" hidden={view!=='places'}>
-        <div className="atlas-toolbar"><div><h2>Locations <span className="atlas-count">{visible.length}{more?'+':''}</span></h2><p>Places and descriptions in this world.</p></div><div className="actions">
-          <label className="atlas-check"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> Show archived</label>
-          <button className="icon-button" title="Refresh" aria-label="Refresh" disabled={busy||!domain.current} onClick={()=>void read(async()=>{await refresh();if(alive.current)setReady(true);})}><Icon name="refresh" size={18}/></button>
-          <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>New location</Button>
+        <div className="atlas-toolbar"><div><h2>{t('Locations')} <span className="atlas-count">{visible.length}{more?'+':''}</span></h2><p>{t('Places and descriptions in this world.')}</p></div><div className="actions">
+          <label className="atlas-check"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> {t('Show archived')}</label>
+          <button className="icon-button" title={t('Refresh')} aria-label={t('Refresh')} disabled={busy||!domain.current} onClick={()=>void read(async()=>{await refresh();if(alive.current)setReady(true);})}><Icon name="refresh" size={18}/></button>
+          <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>{t('New location')}</Button>
         </div></div>
-        {!ready&&!error&&<Status>Connecting…</Status>}{busy&&<Status>Working…</Status>}{error&&<Status error>{error}</Status>}{notice&&<Status>{notice}</Status>}
-        {unknown&&<section className="atlas-warning" aria-label="Unknown outcome"><p>Known item: {unknown}</p><div className="actions"><Button disabled={busy} onClick={()=>void read(async()=>{
+        {!ready&&!error&&<Status>{t('Connecting…')}</Status>}{busy&&<Status>{t('Working…')}</Status>}{error&&<Status error>{t(error)}</Status>}{notice&&<Status>{t(notice)}</Status>}
+        {unknown&&<section className="atlas-warning" aria-label={t('Unknown outcome')}><p>{t('Known item: {id}', {id:unknown})}</p><div className="actions"><Button disabled={busy} onClick={()=>void read(async()=>{
           const result=await domain.current!.request<Item>('get-location',{itemId:unknown});
           if(alive.current){show(result);if(active.current)void domain.current!.release(active.current).catch(()=>{});active.current=null;setUnknown(null);setNotice('Canonical record reread. Verify its fields before editing.');}
           await refresh();
-        })}>Reread item</Button><Button disabled={busy} onClick={()=>{if(active.current)void domain.current?.release(active.current).catch(()=>{});active.current=null;setUnknown(null);setEditor(null);setNotice('Absence does not prove rollback. Start another edit only by explicit decision.');}}>Allow another edit</Button></div></section>}
+        })}>{t('Reread item')}</Button><Button disabled={busy} onClick={()=>{if(active.current)void domain.current?.release(active.current).catch(()=>{});active.current=null;setUnknown(null);setEditor(null);setNotice('Absence does not prove rollback. Start another edit only by explicit decision.');}}>{t('Allow another edit')}</Button></div></section>}
         {editor&&!editor.item&&<div className="atlas-new-card">{form}</div>}
-        {!visible.length&&!editor&&ready&&<div className="atlas-empty"><Icon name="pin" size={32}/><h3>{locations.length?'No active locations':'No locations yet'}</h3><p>{locations.length?'Show archived locations to see them here.':'Create a location to start building the geography of your world.'}</p></div>}
-        <div className="atlas-grid" aria-label="Locations">
-          {visible.map(item=><AtlasCard key={item.id} title={item.name} subtitle={item.archived?'Archived location':'Location'} kind="pin" expanded={editor?.item?.id===item.id} disabled={blocked} onToggle={()=>editor?.item?.id===item.id?setEditor(null):void open(item.id)}>{form}</AtlasCard>)}
+        {!visible.length&&!editor&&ready&&<div className="atlas-empty"><Icon name="pin" size={32}/><h3>{locations.length? t('No active locations') : t('No locations yet')}</h3><p>{locations.length? t('Show archived locations to see them here.') : t('Create a location to start building the geography of your world.')}</p></div>}
+        <div className="atlas-grid" aria-label={t('Locations')}>
+          {visible.map(item=><AtlasCard key={item.id} title={item.name} subtitle={item.archived? t('Archived location') : t('Location')} kind="pin" expanded={editor?.item?.id===item.id} disabled={blocked} onToggle={()=>editor?.item?.id===item.id?setEditor(null):void open(item.id)}>{form}</AtlasCard>)}
         </div>
-        {more&&<Button disabled={busy||!!unknown} onClick={()=>void read(async()=>{windowSize.current+=8;await refresh();})}>More locations</Button>}
+        {more&&<Button disabled={busy||!!unknown} onClick={()=>void read(async()=>{windowSize.current+=8;await refresh();})}>{t('More locations')}</Button>}
       </div>
     </div>
   </main>;

@@ -1,14 +1,17 @@
 import { createRoot } from 'react-dom/client';
-import { RootBridge, BridgeError, applyTheme } from '@rintawa/bridge';
+import { RootBridge, BridgeError, applyTheme, getLocale, setActiveLocaleScope, subscribeLocale } from '@rintawa/bridge';
 import { Button, Status } from '@rintawa/ui';
+import { t, useLocale } from '@rintawa/ui/i18n';
 import '@rintawa/ui/style.css';
 import 'dockview-react/dist/styles/dockview.css';
 import './style.css';
 import { App } from './App';
 
 applyTheme({ mode: 'dark' });
+document.documentElement.lang = getLocale(null);
 const root = createRoot(document.getElementById('root')!);
 let bridge: RootBridge | null = null;
+subscribeLocale(() => { if (!bridge) document.documentElement.lang = getLocale(null); });
 let connecting = false;
 let connected = false;
 let connectionMessage = "Connection unavailable. Check that Rintawa is running and reconnect.";
@@ -18,8 +21,13 @@ function render() {
   if (bridge) {
     root.render(<App bridge={bridge} disconnected={!connected} reconnecting={connecting} onReconnect={reconnect} />);
   } else {
-    root.render(<main className="connection-error"><h1>Rintawa</h1><Status error={!connecting}>{connecting?'Connecting…':connectionMessage}</Status><Button disabled={connecting} onClick={reconnect}>Reconnect</Button></main>);
+    setActiveLocaleScope(null);
+    root.render(<ConnectionScreen connecting={connecting} message={connectionMessage} reconnect={reconnect}/>);
   }
+}
+function ConnectionScreen({connecting,message,reconnect}: {connecting:boolean;message:string;reconnect:()=>void}) {
+  useLocale();
+  return <main className="connection-error"><h1>Rintawa</h1><Status error={!connecting}>{connecting?t('Connecting…'):t(message)}</Status><Button disabled={connecting} onClick={reconnect}>{t('Reconnect')}</Button></main>;
 }
 
 function hasSession() {

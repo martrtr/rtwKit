@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient, type Operation } from '@rintawa/domain';
@@ -72,49 +73,49 @@ export function LoreWorkspace({client,pending,onBusy}:{client:Client;pending:Ref
   const close=()=>{setSelected(null);setDraft(null);};
   const create=()=>{setSelected(null);setDraft(fresh());setBody('');setKeys('');setSecondary('');setPreview(null);setError('');setNotice('');};
   const visible=selected&&draft&&!items.some(i=>i.id===selected.id)?[...items,selected]:items;
-  const form=draft&&<section className="editor" aria-label="Lore editor">
-    {!selected&&<h2>New note</h2>}
-    <label>Name<input value={draft.name} maxLength={256} disabled={blocked} onChange={e=>patch({name:e.target.value})}/></label>
-    <label>Content<textarea className="lore-content-input" value={body} disabled={blocked} placeholder="Write the world's lore…" onChange={e=>{setBody(e.target.value);setPreview(null);}}/></label>
-    <small className="atlas-byte-count">{bytes(body).length} / 65536 UTF-8 bytes</small>
-    <fieldset className="atlas-fieldset"><legend>When to include</legend>
+  const form=draft&&<section className="editor" aria-label={t('Lore editor')}>
+    {!selected&&<h2>{t('New note')}</h2>}
+    <label>{t('Name')}<input value={draft.name} maxLength={256} disabled={blocked} onChange={e=>patch({name:e.target.value})}/></label>
+    <label>{t('Content')}<textarea className="lore-content-input" value={body} disabled={blocked} placeholder={t('Write the world\'s lore…')} onChange={e=>{setBody(e.target.value);setPreview(null);}}/></label>
+    <small className="atlas-byte-count">{bytes(body).length} {t('/ 65536 UTF-8 bytes')}</small>
+    <fieldset className="atlas-fieldset"><legend>{t('When to include')}</legend>
       <div className="atlas-check-grid">
-        <label className="atlas-check"><input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={e=>patch({enabled:e.target.checked})}/> Enable for narration</label>
-        <label className="atlas-check"><input type="checkbox" checked={draft.constant} disabled={blocked} onChange={e=>patch({constant:e.target.checked})}/> Always relevant</label>
-        <label className="atlas-check"><input type="checkbox" checked={draft.selective} disabled={blocked} onChange={e=>patch({selective:e.target.checked})}/> Require both primary and secondary keys</label>
-        <label className="atlas-check"><input type="checkbox" checked={draft.caseSensitive} disabled={blocked} onChange={e=>patch({caseSensitive:e.target.checked})}/> Case sensitive</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={e=>patch({enabled:e.target.checked})}/> {t('Enable for narration')}</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.constant} disabled={blocked} onChange={e=>patch({constant:e.target.checked})}/> {t('Always relevant')}</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.selective} disabled={blocked} onChange={e=>patch({selective:e.target.checked})}/> {t('Require both primary and secondary keys')}</label>
+        <label className="atlas-check"><input type="checkbox" checked={draft.caseSensitive} disabled={blocked} onChange={e=>patch({caseSensitive:e.target.checked})}/> {t('Case sensitive')}</label>
       </div>
       <div className="atlas-fields">
-        <label>Primary keys (one per line)<textarea className="atlas-key-input" value={keys} disabled={blocked} onChange={e=>setKeys(e.target.value)}/></label>
-        <label>Secondary keys (one per line)<textarea className="atlas-key-input" value={secondary} disabled={blocked} onChange={e=>setSecondary(e.target.value)}/></label>
+        <label>{t('Primary keys (one per line)')}<textarea className="atlas-key-input" value={keys} disabled={blocked} onChange={e=>setKeys(e.target.value)}/></label>
+        <label>{t('Secondary keys (one per line)')}<textarea className="atlas-key-input" value={secondary} disabled={blocked} onChange={e=>setSecondary(e.target.value)}/></label>
       </div>
     </fieldset>
-    <details className="atlas-advanced"><summary>Advanced settings</summary><div className="atlas-fields">
-      <label>Position<select value={draft.position} disabled={blocked} onChange={e=>patch({position:e.target.value as Lore['position']})}><option value="before-character">Before character</option><option value="after-character">After character</option></select></label>
-      <label>Priority<input type="number" value={draft.priority} disabled={blocked} onChange={e=>patch({priority:Number(e.target.value)})}/></label>
-      <label>Order<input type="number" value={draft.order} disabled={blocked} onChange={e=>patch({order:Number(e.target.value)})}/></label>
-      <label>Scan depth (messages)<input type="number" value={draft.scanDepth} disabled={blocked} onChange={e=>patch({scanDepth:Number(e.target.value)})}/></label>
-      <label>Token budget (conservative UTF-8 byte bound)<input type="number" value={draft.tokenBudget} disabled={blocked} onChange={e=>patch({tokenBudget:Number(e.target.value)})}/></label>
+    <details className="atlas-advanced"><summary>{t('Advanced settings')}</summary><div className="atlas-fields">
+      <label>{t('Position')}<select value={draft.position} disabled={blocked} onChange={e=>patch({position:e.target.value as Lore['position']})}><option value="before-character">{t('Before character')}</option><option value="after-character">{t('After character')}</option></select></label>
+      <label>{t('Priority')}<input type="number" value={draft.priority} disabled={blocked} onChange={e=>patch({priority:Number(e.target.value)})}/></label>
+      <label>{t('Order')}<input type="number" value={draft.order} disabled={blocked} onChange={e=>patch({order:Number(e.target.value)})}/></label>
+      <label>{t('Scan depth (messages)')}<input type="number" value={draft.scanDepth} disabled={blocked} onChange={e=>patch({scanDepth:Number(e.target.value)})}/></label>
+      <label>{t('Token budget (conservative UTF-8 byte bound)')}<input type="number" value={draft.tokenBudget} disabled={blocked} onChange={e=>patch({tokenBudget:Number(e.target.value)})}/></label>
     </div></details>
-    <div className="actions"><Button className="primary" disabled={blocked||!valid} onClick={()=>run(save)}>Save note</Button><Button disabled={blocked} onClick={close}>Close</Button></div>
+    <div className="actions"><Button className="primary" disabled={blocked||!valid} onClick={()=>run(save)}>{t('Save note')}</Button><Button disabled={blocked} onClick={close}>{t('Close')}</Button></div>
   </section>;
   return <div className="atlas-lore">
-    <div className="atlas-toolbar"><div><h2>Lorebook <span className="atlas-count">{items.length}{more?'+':''}</span></h2><p>World lore is shown to Narrator when its conditions match.</p></div><div className="actions">
-      <button className="icon-button" aria-label="Reload" title="Reload" disabled={busy} onClick={()=>run(()=>list())}><Icon name="refresh" size={18}/></button>
-      <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>New note</Button>
+    <div className="atlas-toolbar"><div><h2>{t('Lorebook')} <span className="atlas-count">{items.length}{more?'+':''}</span></h2><p>{t('World lore is shown to Narrator when its conditions match.')}</p></div><div className="actions">
+      <button className="icon-button" aria-label={t('Reload')} title={t('Reload')} disabled={busy} onClick={()=>run(()=>list())}><Icon name="refresh" size={18}/></button>
+      <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>{t('New note')}</Button>
     </div></div>
-    {error&&<Status error>{error}</Status>}{notice&&<Status>{notice}</Status>}{busy&&<Status>Working…</Status>}
-    {uncertain&&<section className="atlas-warning"><p>Save result for {uncertain} is unknown.</p><Button disabled={busy} onClick={()=>run(async()=>{const saved=await domain.current.request<Item>('get-lore',{itemId:uncertain});await show(saved);setUncertain(null);setNotice('Saved record reread.');await list();})}>Reread record</Button></section>}
+    {error&&<Status error>{t(error)}</Status>}{notice&&<Status>{t(notice)}</Status>}{busy&&<Status>{t('Working…')}</Status>}
+    {uncertain&&<section className="atlas-warning"><p>{t('Save result for {id} is unknown.', {id:uncertain})}</p><Button disabled={busy} onClick={()=>run(async()=>{const saved=await domain.current.request<Item>('get-lore',{itemId:uncertain});await show(saved);setUncertain(null);setNotice('Saved record reread.');await list();})}>{t('Reread record')}</Button></section>}
     {draft&&!selected&&<div className="atlas-new-card">{form}</div>}
-    {!visible.length&&!draft&&!busy&&<div className="atlas-empty"><Icon name="book" size={32}/><h3>No lore notes yet</h3><p>Add lore that the narrator can recall when relevant.</p></div>}
-    <div className="atlas-grid" aria-label="Lore entries">
-      {visible.map(item=><AtlasCard key={item.id} title={item.name||'Untitled'} subtitle={item.constant?'Always relevant':item.keys.length?item.keys.slice(0,3).join(' · ')+(item.keys.length>3?' …':''):'Keyword match'} kind="book"
-        badge={{text:item.enabled?'Enabled':'Disabled',active:item.enabled}} expanded={!!draft&&selected?.id===item.id} disabled={blocked}
+    {!visible.length&&!draft&&!busy&&<div className="atlas-empty"><Icon name="book" size={32}/><h3>{t('No lore notes yet')}</h3><p>{t('Add lore that the narrator can recall when relevant.')}</p></div>}
+    <div className="atlas-grid" aria-label={t('Lore entries')}>
+      {visible.map(item=><AtlasCard key={item.id} title={item.name||t('Untitled')} subtitle={item.constant?t('Always relevant'):item.keys.length?item.keys.slice(0,3).join(' · ')+(item.keys.length>3?' …':''):t('Keyword match')} kind="book"
+        badge={{text:item.enabled? t('Enabled') : t('Disabled'),active:item.enabled}} expanded={!!draft&&selected?.id===item.id} disabled={blocked}
         onToggle={()=>draft&&selected?.id===item.id?close():run(async()=>show(await domain.current.request<Item>('get-lore',{itemId:item.id})))}>{form}</AtlasCard>)}
     </div>
-    {more&&<Button disabled={blocked} onClick={()=>run(()=>list(more))}>More notes</Button>}
-    <details className="lore-preview"><summary>Preview relevant saved notes</summary><div className="editor"><p>Preview reads saved lore and does not call AI.</p><label>Example context<textarea value={previewText} disabled={busy} onChange={e=>{setPreviewText(e.target.value);setPreview(null);}}/></label><Button disabled={blocked||bytes(previewText).length>16384} onClick={()=>run(async()=>{const selection=await domain.current.request<Selection>('select-lore',{text:previewText});const bodies=await Promise.all(selection.entries.map(e=>readText(client,e.content)));if(alive.current)setPreview({...selection,bodies});})}>Preview selection</Button>
-      {preview&&<section>{preview.entries.length===0&&<p>No matching notes.</p>}{preview.entries.map((e,i)=><article key={e.id}><h3>{e.name||'Untitled'}</h3><p className="lore-body">{preview.bodies[i]}</p><small>{e.position}</small></article>)}{preview.truncated&&<small>{preview.omitted} entries omitted by the declared budget.</small>}</section>}
+    {more&&<Button disabled={blocked} onClick={()=>run(()=>list(more))}>{t('More notes')}</Button>}
+    <details className="lore-preview"><summary>{t('Preview relevant saved notes')}</summary><div className="editor"><p>{t('Preview reads saved lore and does not call AI.')}</p><label>{t('Example context')}<textarea value={previewText} disabled={busy} onChange={e=>{setPreviewText(e.target.value);setPreview(null);}}/></label><Button disabled={blocked||bytes(previewText).length>16384} onClick={()=>run(async()=>{const selection=await domain.current.request<Selection>('select-lore',{text:previewText});const bodies=await Promise.all(selection.entries.map(e=>readText(client,e.content)));if(alive.current)setPreview({...selection,bodies});})}>{t('Preview selection')}</Button>
+      {preview&&<section>{preview.entries.length===0&&<p>{t('No matching notes.')}</p>}{preview.entries.map((e,i)=><article key={e.id}><h3>{e.name||'Untitled'}</h3><p className="lore-body">{preview.bodies[i]}</p><small>{e.position}</small></article>)}{preview.truncated&&<small>{t('{count} entries omitted by the declared budget.', {count:preview.omitted})}</small>}</section>}
     </div></details>
   </div>;
 }

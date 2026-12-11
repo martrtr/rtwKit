@@ -1,3 +1,4 @@
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
@@ -6,6 +7,7 @@ import { Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 type Settings = {autoCleanup:boolean;cleanupAvailable:boolean};
 function App(){
+  useLocale();
  const api=useRef<DomainClient|null>(null), watch=useRef<Observation|null>(null);
  const [settings,setSettings]=useState<Settings|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{
@@ -21,6 +23,6 @@ function App(){
   try{await api.current!.request('set-auto-cleanup',{enabled});}catch(e){setError(String(e));}
   finally{await watch.current?.refresh().catch(()=>{});setBusy(false);}
  };
- return <main style={{padding:20}}><h3>Package Manager</h3><label style={{display:'flex',gap:8,alignItems:'center'}}><input type="checkbox" checked={settings?.autoCleanup??true} disabled={!settings||busy} onChange={e=>void change(e.target.checked)}/>Automatically remove unused outdated builds</label>{settings&&!settings.cleanupAvailable&&<Status>Automatic archive cleanup is managed in General.</Status>}{error&&<Status error>{error}</Status>}</main>;
+ return <main style={{padding:20}}><h3>{t('Package Manager')}</h3><label style={{display:'flex',gap:8,alignItems:'center'}}><input type="checkbox" checked={settings?.autoCleanup??true} disabled={!settings||busy} onChange={e=>void change(e.target.checked)}/>{t('Automatically remove unused outdated builds')}</label>{settings&&!settings.cleanupAvailable&&<Status>{t('Automatic archive cleanup is managed in General.')}</Status>}{error&&<Status error>{t(error)}</Status>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

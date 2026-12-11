@@ -23,6 +23,7 @@ fn config() -> Config {
         context: vec![],
         direction: "direction".into(),
         inference: "inference".into(),
+        preset: None,
         output: "output".into(),
         model_choice: Value::Null,
         max_outputs: 1,
@@ -2100,4 +2101,223 @@ fn trailing_descriptive_history_keeps_its_order_and_no_false_latest_event() {
     assert_eq!(history[0][4], "Player action");
     assert_eq!(history[1][4], "Later descriptive context");
     assert!(!messages.to_string().contains("latestPublicEvent"));
+}
+
+#[test]
+fn preset_reads_effective_budget_then_pins_same_revision_on_generate() {
+    let mut cfg = config();
+    cfg.preset = Some("preset".into());
+    let mut request = initial(cfg);
+    let reply = step(request.clone()).unwrap();
+    assert_eq!(operation(&reply), "active-preset");
+    let r = result(
+        &reply,
+        "rintawa.inference.preset@1",
+        json!({
+            "preset":{"contextTokens":1000000,"responseTokens":8192,"prompts":[{"identifier":"custom","role":"developer","content":"{{char}} greets {{user}} and {{unsupported}}"}],"order":[{"characterId":100001,"entries":[{"identifier":"custom","enabled":true}]}]},
+            "revision":"captured-preset","contextTokens":1000000,"responseTokens":8192
+        }),
+    );
+    let reply = advance(&mut request, reply, vec![r]);
+    assert_eq!(operation(&reply), "capture");
+    let mut source = captured();
+    source["history"]["items"][0]["label"] = json!("Ира");
+    let r = result(&reply, SOURCE, source);
+    let reply = advance(&mut request, reply, vec![r]);
+    let r = result(
+        &reply,
+        DIRECTION,
+        json!({"finish":false,"continueAfterReply":false,"subject":Uuid::from_u128(2),"attribution":{"label":"Ada"},"instruction":""}),
+    );
+    let reply = advance(&mut request, reply, vec![r]);
+    let x::Next::Calls { calls } = reply.next else {
+        panic!("expected generate");
+    };
+    assert_eq!(calls[0].operation, "generate");
+    assert_eq!(calls[0].input["presetRevision"], "captured-preset");
+    assert!(
+        calls[0].input["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "developer"
+                && m["content"] == "Ada greets Ира and {{unsupported}}")
+    );
+}
+
+#[test]
+fn full_history_pages_are_chronological_and_fit_large_context_beyond_wire_limit() {
+    let mut state = review_state(vec![]);
+    state.config.preset = Some("preset".into());
+    state.context_tokens = 1_000_000;
+    state.response_tokens = 8192;
+    state.preset = json!({"prompts":[],"order":[]});
+    // Simulate 3 MB of owner history, most recent captured page kept separately.
+    for page in (0..200).rev() {
+        state.older_history.push(std::rc::Rc::new(
+            (0..4)
+                .map(|i| {
+                    prompt::HistoryRow::new(
+                        "user".into(),
+                        None,
+                        Some("Player".into()),
+                        format!("H{:04} {body}", page * 4 + i, body = "test ".repeat(700)).into(),
+                    )
+                })
+                .collect(),
+        ));
+    }
+    let messages = prompt::messages(&mut state).unwrap();
+    let serialized = serde_json::to_string(&messages).unwrap();
+    assert!(serialized.len() > 2 * 1024 * 1024);
+    assert!(serialized.find("H0000").unwrap() < serialized.find("H0799").unwrap());
+    assert!(serialized.find("H0799").unwrap() < serialized.find("hello").unwrap());
+    assert!(preset::fits(&messages, 1_000_000, 8192));
+    assert!(!preset::fits(&messages, 8192, 8192));
+}
+
+#[test]
+fn measured_overflow_trimming_keeps_recent_rows_in_twenty_thousand_message_history() {
+    let mut state = review_state(vec![]);
+    state.config.preset = Some("preset".into());
+    state.context_tokens = 400_000;
+    state.response_tokens = 8192;
+    state.preset = json!({"prompts":[],"order":[]});
+    for page in (0..625).rev() {
+        state.older_history.push(std::rc::Rc::new(
+            (0..32)
+                .map(|i| {
+                    prompt::HistoryRow::new(
+                        "user".into(),
+                        None,
+                        Some("Player".into()),
+                        format!(
+                            "ROW{:05} {}",
+                            page * 32 + i,
+                            "the quick brown fox ".repeat(8)
+                        )
+                        .into(),
+                    )
+                })
+                .collect(),
+        ));
+    }
+    let messages = prompt::messages(&mut state).unwrap();
+    assert!(preset::fits(&messages, 400_000, 8192));
+    let encoded = serde_json::to_string(&messages).unwrap();
+    assert!(!encoded.contains("ROW00000"));
+    assert!(encoded.contains("ROW19999"));
+    assert!(encoded.contains("hello"));
+    assert!(messages.as_array().unwrap().len() > 1000);
+    assert!(
+        state
+            .omitted
+            .contains(&"history:prompt-budget-exhausted".into())
+    );
+}
+
+#[test]
+fn history_cursor_cycle_fails_before_inference() {
+    let mut cfg = config();
+    cfg.preset = Some("preset".into());
+    let mut req = initial(cfg);
+    let reply = step(req.clone()).unwrap();
+    let r = result(
+        &reply,
+        "rintawa.inference.preset@1",
+        json!({"preset":null,"revision":null,"contextTokens":1_000_000,"responseTokens":8192}),
+    );
+    let reply = advance(&mut req, reply, vec![r]);
+    let mut source = captured();
+    source["history"]["next"] = json!("a");
+    let r = result(&reply, SOURCE, source);
+    let reply = advance(&mut req, reply, vec![r]);
+    assert_eq!(operation(&reply), "page");
+    let r = result(&reply, SOURCE, json!({"items":[],"next":"b"}));
+    let reply = advance(&mut req, reply, vec![r]);
+    assert_eq!(operation(&reply), "page");
+    let r = result(&reply, SOURCE, json!({"items":[],"next":"a"}));
+    req.sequence = (req.sequence.parse::<u64>().unwrap() + 1).to_string();
+    req.continuation = reply.continuation;
+    req.results = vec![r];
+    assert_eq!(step(req).unwrap_err(), "invalid-source-page");
+}
+
+#[test]
+fn group_million_context_compact_history_keeps_every_row_with_exact_budget() {
+    let mut state = review_state(vec![]);
+    state.eligible = Some(vec![Uuid::from_u128(2), Uuid::from_u128(3)]);
+    state.config.preset = Some("preset".into());
+    state.context_tokens = 1_000_000;
+    state.response_tokens = 8192;
+    state.preset = json!({"prompts":[],"order":[]});
+    for page in (0..248).rev() {
+        state
+            .older_history
+            .push(std::rc::Rc::new(vec![prompt::HistoryRow::new(
+                "user".into(),
+                None,
+                Some("Player".into()),
+                format!("ROW{page:03} {} \u{1} \\ \" 🦀", "a ".repeat(7400)).into(),
+            )]));
+    }
+    let messages = prompt::messages(&mut state).unwrap();
+    assert!(preset::fits(&messages, 1_000_000, 8192));
+    let transcript = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|m| {
+            let content = m["content"].as_str()?;
+            if !content.starts_with("{\"publicTranscriptColumns\"") {
+                return None;
+            }
+            serde_json::from_str::<Value>(content).ok()
+        })
+        .expect("compact history");
+    let rows = transcript["publicTranscript"].as_array().unwrap();
+    assert_eq!(rows.len(), 248);
+    assert!(rows[0][4].as_str().unwrap().starts_with("ROW000"));
+    assert!(rows[247][4].as_str().unwrap().starts_with("ROW247"));
+    assert!(messages.to_string().contains("hello"));
+    assert!(
+        !state
+            .omitted
+            .contains(&"history:prompt-budget-exhausted".into())
+    );
+}
+
+#[test]
+fn trimmed_history_depth_and_macro_use_retained_boundary_and_original_player_label() {
+    let mut state = review_state(vec![]);
+    state.config.preset = Some("preset".into());
+    state.context_tokens = 2600;
+    state.response_tokens = 512;
+    state.preset = json!({"prompts":[{"identifier":"depth","role":"system","content":"{{char}} sees {{user}}","injection_position":1,"injection_depth":2}],"order":[]});
+    // Label only on the oldest history row; trimming must not lose identity.
+    for page in (0..70).rev() {
+        state
+            .older_history
+            .push(std::rc::Rc::new(vec![prompt::HistoryRow::new(
+                "user".into(),
+                None,
+                if page == 0 { Some("Ira".into()) } else { None },
+                format!("ROW{page:02} {}", "words ".repeat(80)).into(),
+            )]));
+    }
+    let messages = prompt::messages(&mut state).unwrap();
+    assert!(preset::fits(&messages, 2600, 512));
+    let rows = messages.as_array().unwrap();
+    let i = rows
+        .iter()
+        .position(|m| m["content"] == "Ada sees Ira")
+        .unwrap();
+    assert!(rows[i + 1]["content"].as_str().unwrap().contains("ROW69"));
+    assert!(rows[i + 2]["content"].as_str().unwrap().contains("hello"));
+    assert!(!messages.to_string().contains("ROW00"));
+    assert!(
+        state
+            .omitted
+            .contains(&"history:prompt-budget-exhausted".into())
+    );
 }

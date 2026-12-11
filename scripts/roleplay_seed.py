@@ -55,6 +55,9 @@ def execution_properties(slots):
     bind('inference', 'ai-provider', 'rintawa.inference.text', ['generate'], 'effect',
          'rintawa.inference.request@3', 'rintawa.inference.result@1', version=2)
 
+    bind('preset', 'ai-provider', 'rintawa.inference.text', ['active-preset'], 'read',
+         'rintawa.inference.request@3', 'rintawa.inference.preset@1', version=2)
+
     def contributor(key, slot, contract, phase, required, budget, *, history=False,
                     related=False, version=1, min_subjects=None):
         operations = ['collect', 'revalidate'] + (['page'] if phase in ('candidates', 'references') else [])
@@ -77,12 +80,12 @@ def execution_properties(slots):
                     history=True)
 
     policy = {'source': 'source', 'context': context, 'direction': 'direction',
-              'inference': 'inference', 'output': 'output', 'modelChoice': None,
+              'preset': 'preset', 'inference': 'inference', 'output': 'output', 'modelChoice': None,
               'maxOutputs': 3, 'allowUnattributed': False}
     profile = {'revision': '1', 'policy': {**subject('narrative-policy'),
                'point': 'rintawa/execution-policy/v1',
                'contract': {'id': 'rintawa.execution-policy', 'version': 1}},
-               'bindings': bindings, 'limits': {'steps': 128, 'batch': 8,
+               'bindings': bindings, 'limits': {'steps': 1024, 'batch': 8,
                'retainedBytes': 1048576, 'progressBytes': 262144, 'deadlineMillis': 900000}}
     narrator_ui = ['begin-store-document', 'begin-import', 'begin-save-draft',
                    'begin-finalize', 'begin-configure']

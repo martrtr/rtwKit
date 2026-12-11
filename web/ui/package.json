@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.tsx",
     "./style.css": "./src/style.css",
+    "./i18n": "./src/i18n.ts",
     "./packages": "./src/packages.ts",
     "./actions": "./src/actions.ts",
     "./contributions": "./src/contributions.ts",

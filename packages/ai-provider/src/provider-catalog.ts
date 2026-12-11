@@ -1,3 +1,5 @@
+import { t } from '@rintawa/ui/i18n';
+import { getLocale } from '@rintawa/bridge';
 export type Kind = 'ollama' | 'openai-compatible';
 export const capabilities = ['Text', 'Vision', 'Embeddings', 'Text-to-image', 'Image-to-video', 'Text-to-video', 'Speech', 'Transcription', 'Reranking'] as const;
 export type Capability = typeof capabilities[number];
@@ -104,11 +106,15 @@ const searchIndex = providerTemplates.map(provider => {
   return { provider, searchable, normalized: normalize(searchable) };
 });
 
-export function searchProviders(query: string): ProviderTemplate[] {
+export function searchProviders(query: string, locale: string = getLocale()): ProviderTemplate[] {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean).map(word => ({ word, normalized: normalize(word) }));
-  return searchIndex.filter(entry => words.every(({ word, normalized }) =>
-    entry.searchable.includes(word) || (!!normalized && entry.normalized.includes(normalized))
-  )).map(entry => entry.provider);
+  return searchIndex.filter(entry => {
+    const provider = entry.provider;
+    const localized = [t(provider.description, {}, locale), ...provider.capabilities.map(tag => t(tag, {}, locale)), provider.local ? t('Local', {}, locale) : ''].join(' ').toLowerCase();
+    const localizedNormalized = normalize(localized);
+    return words.every(({ word, normalized }) => entry.searchable.includes(word) || localized.includes(word)
+      || (!!normalized && (entry.normalized.includes(normalized) || localizedNormalized.includes(normalized))));
+  }).map(entry => entry.provider);
 }
 
 export function matchesFilter(provider: ProviderTemplate, filter: ProviderFilter): boolean {

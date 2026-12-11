@@ -689,6 +689,7 @@ name = "rintawa-inference-provider"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "flate2",
  "rintawa-ai-provider",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
@@ -696,6 +697,7 @@ dependencies = [
  "rintawa-inference-contracts",
  "serde",
  "serde_json",
+ "sha2",
  "url",
  "uuid",
 ]

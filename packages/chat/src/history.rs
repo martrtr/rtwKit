@@ -82,7 +82,7 @@ pub fn command_schemas() -> Vec<(&'static str, Value)> {
                 "action":{"type":"string","enum":["fork","edit","delete","truncate","regenerate"]},
                 "replacement":{"type":["object","null"],"properties":{
                     "messageId":{"type":"string","format":"uuid"},
-                    "text":{"type":"string","maxLength":16384},"attachments":model::attachments_schema()
+                    "text":{"type":"string","maxLength":model::MAX_MESSAGE_TEXT_BYTES},"attachments":model::attachments_schema()
                 },"required":["messageId","text","attachments"],"additionalProperties":false},
                 "entryIds":{"type":"array","items":{"type":"string","format":"uuid"},"maxItems":max_entries()}
             },

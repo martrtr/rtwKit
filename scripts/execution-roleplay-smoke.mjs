@@ -29,6 +29,9 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  const body=JSON.parse(bytes);
  if(body.response_format?.type==='json_schema'){
   const schema=body.response_format.json_schema.schema;
+  if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'){
+   response.writeHead(503,{'content-type':'application/json'});response.end('{"error":{"message":"Background analysis is outside this fixture"}}');return;
+  }
   analysisRequests.push({body});response.writeHead(200,{'content-type':'text/event-stream'});
   if(process.env.RTWKIT_ENROLLMENT_ONLY==='1'&&schema.properties.affect.type!=='null'){
    assert.ok(schema.properties.recollections.maxItems>0);
@@ -39,7 +42,20 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  }
  const system=body.messages[0].content,text=body.messages.map(m=>m.content).join('\n'),mode=[...text.matchAll(/CASE:([a-z-]+)/g)].at(-1)?.[1]??'single';
  const directing=system.startsWith('Choose the next public response'),index=counts.get(mode)??{direction:0,output:0};counts.set(mode,index);
- requests.push({mode,directing,body});assert.equal(body.max_completion_tokens,256,'inference respects the saved connection limit');console.log('AI_REQUEST',mode,directing?'direction':'output');
+ requests.push({mode,directing,body});assert.equal(body.max_tokens ?? body.max_completion_tokens,mode==='preset-window'?8192:256,'effective response limit');console.log('AI_REQUEST',mode,directing?'direction':'output');
+ if(mode==='preset-window'){
+  assert.equal(body.top_p,.95);assert.equal(body.temperature,1);
+  const content='Window checked. '+ 'response '.repeat(4000);
+  const usage={prompt_tokens:277777,completion_tokens:7000};
+  if(body.stream===false){
+   assert.equal(request.headers.accept,'application/json');assert.ok(!('stream_options' in body));
+   response.writeHead(200,{'content-type':'application/json'});
+   response.end(JSON.stringify({model:body.model,choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}],usage}));return;
+  }
+  response.writeHead(200,{'content-type':'text/event-stream'});
+  response.write('data: '+JSON.stringify({usage,choices:[]})+'\n\n');
+  emit(response,content);return;
+ }
  if((mode==='routing-rate-limit'&&directing&&index.direction===1)||(mode==='output-rate-limit'&&!directing&&index.output===1)){if(directing)index.direction++;else index.output++;response.writeHead(mode==='routing-rate-limit'?429:503,{'content-type':'application/json'});response.end('{"error":{"message":"fixture provider refusal"}}');return;}
  response.writeHead(200,{'content-type':'text/event-stream'});
  if(directing){const data=JSON.parse(body.messages.findLast(row=>row.role==='user').content),eligible=data.publicContext.candidates.map(row=>row.candidate),n=index.direction++;
@@ -135,7 +151,9 @@ try{
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
- world=await freshWorld();const initialWorld=world,tavernWorld=(process.env.RTWKIT_ATTACHMENTS_ONLY==='1'||process.env.RTWKIT_GREETINGS_ONLY==='1')?null:await freshWorld(),wizardWorld=(process.env.RTWKIT_ATTACHMENTS_ONLY==='1'||process.env.RTWKIT_GREETINGS_ONLY==='1')?null:await freshWorld();
+ world=await freshWorld();
+ const singleWorld=['RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
+ const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
  cli('grant-http-origin',ai,'backend',origin,'--scope','world:'+world);
@@ -234,7 +252,43 @@ try{
  assert.equal(recent.items[0].attribution.actorId,roles.narratorId);
  assert.equal(recent.conversation.participants,undefined);
  checks.push('Custom setup creates exactly Narrator and player Character, one editable Scene and attributed opening');
- if(process.env.RTWKIT_GREETINGS_ONLY==='1'){
+ if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'){
+  const point='rintawa/ai-provider/v1';
+  const preset=await call(settings,point,'add-preset',{preset:{name:'Window test',contextTokens:1000000,responseTokens:8192,stream:process.env.RTWKIT_PRESET_JSON!=='1',samplers:{temperature:1,top_p:.95},stops:[],prompts:[{identifier:'tone',role:'system',content:'Speak with patience.'}],order:[{characterId:100001,entries:[{identifier:'tone',enabled:true}]}]}});
+  await call(settings,point,'set-active-preset',{expected:preset,expectedActivePresetId:null});
+  let conversation=recent.conversation;
+  const historyCount=process.env.RTWKIT_PRESET_NEAR_MILLION==='1'?248:72;
+  for(let i=0;i<historyCount;i++){
+   const [messageId,entryId]=await cc('allocate',{count:2});
+   const text='history-'+i+' '+ 'story '.repeat(2500)+(i===historyCount-1?' CASE:preset-window':'');
+   await mutate(chat,cp,'begin-attributed-append',{conversationId,messageId,entryId,expectedConversationRevision:conversation.revision,expectedLastEntryId:conversation.lastEntryId,text,attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+   conversation={revision:String(BigInt(conversation.revision)+1n),lastEntryId:entryId};
+  }
+  const configuration=await cc('get-execution');
+  const operation=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:{...configuration.config,maxOutputs:1},request:{conversationId,trigger:{kind:'continue',expectedRevision:conversation.revision,expectedHead:conversation.lastEntryId}}}});
+  let after=null,terminal;
+  try{
+   terminal=await eventually(async()=>{
+    const value=await call(chat,ep,'status',{operation:operation.operation,after});
+    timeline.push(...value.progress);after=value.next??after;
+    return value.status!=='pending'&&!value.progress.length?value:false;
+   },'large context generation',150000);
+  }finally{await call(chat,ep,'release',{operation:operation.operation}).catch(()=>{});}
+  assert.equal(terminal.status,'completed',JSON.stringify(terminal));
+  const output=requests.find(r=>r.mode==='preset-window'&&!r.directing)?.body;
+  assert.ok(output?.messages.some(m=>m.content==='Speak with patience.'));
+  assert.ok(output.messages.some(m=>m.content.includes('history-0 ')));
+  assert.ok(output.messages.some(m=>m.content.includes('history-'+(historyCount-1)+' ')));
+  assert.ok(Buffer.byteLength(JSON.stringify(output))>historyCount*14999);
+  const estimation=timeline.find(row=>row.value?.receipt?.context)?.value.receipt.context;
+  assert.ok(estimation?.inputEstimate>historyCount*3740);
+  console.log('SUBMITTED_CONTEXT',estimation.inputEstimate,'tokens estimated;',Buffer.byteLength(JSON.stringify(output)),'HTTP bytes');
+  assert.ok((await cc('recent',{conversationId})).items.at(-1)?.message.text.length>32000);
+  assert.ok(timeline.some(row=>row.value?.receipt?.usage?.input_tokens===277777));
+  const meter=await call(chat,'rintawa/inference/context/v1','context-meter');
+  assert.deepEqual([meter.contextTokens,meter.responseTokens],[1000000,8192]);
+  checks.push('1M preset sent more than 1 MiB of paged history, ordered prompt and 8192 output reserve; Chat received the provider receipt and published the long reply');
+ }else if(process.env.RTWKIT_GREETINGS_ONLY==='1'){
   await admin('world-sessions.set-metadata',{worldId:world,title:'Greeting selection',description:null,cover:null});
   await cdp.openWorld('Greeting selection');await cdp.openPanel('Chat');
   let frame;

@@ -28,6 +28,15 @@ shown media object URLs so switching conversations does not reread their bytes. 
 uses the host’s 32 MiB response bound (16 MiB if an exact size is unavailable). Ordinary files can be downloaded through the root UI. Automatic image previews are limited to
 64 MiB and 64 megapixels; larger originals remain downloadable. Inference receives only message text.
 
+The circular Send button shows estimated window use including the response reserve.
+Select the adjacent token count to inspect the loaded conversation, draft, and
+World provider limits. After a reply, the inspector also shows the submitted
+input estimate and provider-reported input, output, and cache usage when available.
+When the previous reply still appears in the conversation and its model and
+limits match, the ring projects from that request's measured or estimated input
+and the text added since. Otherwise it estimates from the loaded chat. Older
+unloaded history, scene data and speaker instructions can change the final count.
+
 Narrator selects the native initial greeting through Chat’s guarded `begin-select-opening`
 operation. Chat owns the optional `rintawa.chat.opening@1` marker; the selector is
 valid only while the marked initial entry is the sole transcript entry. Switching

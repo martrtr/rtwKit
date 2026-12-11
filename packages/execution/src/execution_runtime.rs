@@ -109,10 +109,17 @@ impl Port for Native {
         else {
             return Ok(None);
         };
-        if rows.len() != 1 {
-            return Err("ambiguous-provider");
-        }
-        let row = &rows[0];
+        let row = match rows.as_slice() {
+            [row] => row,
+            [] => {
+                host::log(
+                    host::LogLevel::Warn,
+                    &format!("No reply from {}", target.binding.contract.id),
+                );
+                return Err("unavailable");
+            }
+            _ => return Err("ambiguous-provider"),
+        };
         if row.provider.instance_id != target.binding.instance_id
             || row.provider.component_id != target.binding.component_id
             || row.provider.activation != target.activation

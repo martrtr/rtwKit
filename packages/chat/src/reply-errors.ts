@@ -4,6 +4,9 @@ export const generationError = (code: string) => {
   if (code === 'provider-cooldown') return 'The AI provider is still cooling down after a rate limit. No new request was sent. Wait before using Continue. Your messages are saved.';
   if (code === 'http-status-429') return 'AI provider rate limit reached (HTTP 429). Wait before continuing. Saved replies remain in the chat.';
   if (code === 'http-status-401' || code === 'http-status-403') return 'The AI provider rejected access. Check the API key and account permissions in AI Provider settings.';
+  if (code === 'prompt-too-large' || code === 'direction-context-too-large') return 'The required prompt exceeds the available input budget. Increase the context window, reduce the output reserve, or shorten the instructions in the active preset.';
+  if (code === 'answer-too-large') return 'The response exceeded the maximum size of a saved chat message. Reduce the response limit before continuing.';
+  if (code === 'configuration-changed') return 'AI settings changed while this reply was being prepared. Continue to use the current settings.';
   if (code === 'output-token-limit') return 'The model reached its output token limit. Increase Max output tokens in AI Provider settings before continuing.';
   if (code === 'http-failed' || code === 'http-unavailable') return 'The connection to the AI provider was interrupted. Saved text remains in the chat. Check the connection and use Continue when ready.';
   if (code === 'invalid-provider-stream') return 'The AI provider returned an unreadable response. Saved replies remain in the chat. Check the selected model and API settings before continuing.';

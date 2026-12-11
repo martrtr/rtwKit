@@ -1,7 +1,8 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useState } from 'react';
 import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { AssetImage, Button, Dialog, Status } from '@rintawa/ui';
+import { FileInput, AssetImage, Button, Dialog, Status } from '@rintawa/ui';
 
 export type Profile = { revision: string; name: string; description: AssetRef | null; personality: AssetRef | null; portrait: AssetRef | null };
 export type Character = { id: string; profile: Profile };
@@ -84,21 +85,21 @@ export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, 
     }catch(e){setConfirmDelete(false);setError(e instanceof Error?e.message:String(e));}
     finally{setBusy(false);}
   };
-  return <section className="profile-editor" aria-label="Character editor">
-    {!selected&&<h2>New Character</h2>}
-    {error && <Status error>{error}</Status>}
-    {loading && !error && <Status>Loading Character…</Status>}
-    <label>Name<input value={draft.name} maxLength={512} disabled={busy || loading} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
-    <label>Description<textarea value={draft.description} disabled={busy || loading} onChange={e => setDraft({ ...draft, description: e.target.value })} /></label>
-    <label>Personality<textarea value={draft.personality} disabled={busy || loading} onChange={e => setDraft({ ...draft, personality: e.target.value })} /></label>
-    <label>Portrait (PNG)<input type="file" accept="image/png" disabled={busy || loading} onChange={e => {
+  return <section className="profile-editor" aria-label={t('Character editor')}>
+    {!selected&&<h2>{t('New Character')}</h2>}
+    {error && <Status error>{t(error)}</Status>}
+    {loading && !error && <Status>{t('Loading Character…')}</Status>}
+    <label>{t('Name')}<input value={draft.name} maxLength={512} disabled={busy || loading} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
+    <label>{t('Description')}<textarea value={draft.description} disabled={busy || loading} onChange={e => setDraft({ ...draft, description: e.target.value })} /></label>
+    <label>{t('Personality')}<textarea value={draft.personality} disabled={busy || loading} onChange={e => setDraft({ ...draft, personality: e.target.value })} /></label>
+    <label>{t('Portrait (PNG)')}<FileInput accept="image/png" disabled={busy || loading} onChange={e => {
       const file = e.target.files?.[0]; e.target.value = '';
       if (!file) return; setBusy(true); setError('');
       void importAsset(client, domain, file, file.name).then(portrait => setDraft(d => ({ ...d, portrait }))).catch(e => setError(String(e))).finally(() => setBusy(false));
     }} /></label>
-    {draft.portrait && <AssetImage client={client} reference={draft.portrait} alt="Character portrait" className="portrait-preview" />}
-    {draft.portrait && <Button disabled={busy || loading} onClick={() => setDraft({ ...draft, portrait: null })}>Remove portrait</Button>}
-    <div className="profile-actions"><Button className="primary" disabled={busy || loading || !draft.name.trim()} onClick={() => void save()}>Save Character</Button><Button disabled={busy} onClick={onCancel}>Cancel</Button>{selected&&<Button className="danger character-delete" disabled={busy} onClick={()=>setConfirmDelete(true)}>Delete Character</Button>}</div>
-    <Dialog open={confirmDelete} title="Delete Character" onClose={()=>{if(!busy)setConfirmDelete(false);}}><p>Remove {selected?.profile.name} from the Character catalog? Their saved messages and other extensions' records will remain.</p><footer><Button disabled={busy} onClick={()=>setConfirmDelete(false)}>Cancel</Button><Button className="danger" disabled={busy} onClick={()=>void remove()}>Delete</Button></footer></Dialog>
+    {draft.portrait && <AssetImage client={client} reference={draft.portrait} alt={t('Character portrait')} className="portrait-preview" />}
+    {draft.portrait && <Button disabled={busy || loading} onClick={() => setDraft({ ...draft, portrait: null })}>{t('Remove portrait')}</Button>}
+    <div className="profile-actions"><Button className="primary" disabled={busy || loading || !draft.name.trim()} onClick={() => void save()}>{t('Save Character')}</Button><Button disabled={busy} onClick={onCancel}>{t('Cancel')}</Button>{selected&&<Button className="danger character-delete" disabled={busy} onClick={()=>setConfirmDelete(true)}>{t('Delete Character')}</Button>}</div>
+    <Dialog open={confirmDelete} title={t('Delete Character')} onClose={()=>{if(!busy)setConfirmDelete(false);}}><p>{t('Remove {name} from the Character catalog? Their saved messages and other extensions’ records will remain.', {name:selected?.profile.name ?? ''})}</p><footer><Button disabled={busy} onClick={()=>setConfirmDelete(false)}>{t('Cancel')}</Button><Button className="danger" disabled={busy} onClick={()=>void remove()}>{t('Delete')}</Button></footer></Dialog>
   </section>;
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
+import { t, useLocale } from '@rintawa/ui/i18n';
 import { Button, Status } from '@rintawa/ui';
 import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 import '@rintawa/ui/style.css';
@@ -14,9 +15,10 @@ function Section({ client, item }: { client: Client; item: ViewContribution | nu
     client.mountView(item.view, element.current, {}, () => { if (!disposed) setError('Section unavailable.'); }).then(value => { if (disposed) void value.close().catch(() => {}); else mount = value; }).catch(error => { if (!disposed) setError(error instanceof Error ? error.message : 'Section unavailable.'); });
     return () => { disposed = true; void mount?.close().catch(() => {}); };
   }, [client, item?.id, item?.view.activation, attempt]);
-  return <section className="settings-content"><div className="settings-section-slot" ref={element} />{error && <div><Status error>{error}</Status>{item && <Button onClick={()=>setAttempt(v=>v+1)}>Reconnect section</Button>}</div>}{!item && <Status>No active settings sections.</Status>}</section>;
+  return <section className="settings-content"><div className="settings-section-slot" ref={element} />{error && <div><Status error>{error}</Status>{item && <Button onClick={()=>setAttempt(v=>v+1)}>{t('Reconnect section')}</Button>}</div>}{!item && <Status>{t('No active settings sections.')}</Status>}</section>;
 }
 function App() {
+  useLocale();
   const [client, setClient] = useState<Client | null>(null), [items, setItems] = useState<ViewContribution[]>([]), [selected, setSelected] = useState(''), [error, setError] = useState('');
   const watch=useRef<Observation|null>(null);
   useEffect(() => {
@@ -30,6 +32,6 @@ function App() {
     return ()=>{disposed=true;watch.current?.close();active?.dispose();};
   }, []);
   const item = items.find(item => item.id === selected) ?? items[0] ?? null;
-  return <main className="settings-layout"><aside className="settings-navigation" aria-label="Settings sections">{items.map(section => <button key={section.id} title={section.view.restoreKey.instanceId} aria-current={item?.id === section.id ? 'page' : undefined} onClick={() => setSelected(section.id)}>{section.label}{items.some(other=>other.id!==section.id&&other.label===section.label)&&` · ${section.view.restoreKey.instanceId.slice(-8)}`}</button>)}<>{error && <div><Status error>{error}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>Retry reads</Button></div>}</></aside>{client && <Section client={client} item={item} />}</main>;
+  return <main className="settings-layout"><aside className="settings-navigation" aria-label={t('Settings sections')}>{items.map(section => <button key={section.id} title={section.view.restoreKey.instanceId} aria-current={item?.id === section.id ? 'page' : undefined} onClick={() => setSelected(section.id)}>{t(section.label)}{items.some(other=>other.id!==section.id&&other.label===section.label)&&` · ${section.view.restoreKey.instanceId.slice(-8)}`}</button>)}<>{error && <div><Status error>{error}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>{t('Retry reads')}</Button></div>}</></aside>{client && <Section client={client} item={item} />}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

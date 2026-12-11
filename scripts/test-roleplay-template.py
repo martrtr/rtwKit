@@ -80,9 +80,14 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertEqual(inference["outputSchema"], "rintawa.inference.result@1")
         candidates = next(row for row in profile["bindings"] if row["key"] == "character-candidates")
         self.assertEqual(candidates["target"]["contract"], {"id": "rintawa.character", "version": 2})
+        config = values["chat", ROOT, "rintawa.chat.execution@1"]["config"]
+        preset = next(row for row in profile["bindings"] if row["key"] == config["preset"])
+        self.assertEqual(preset["target"], inference["target"])
+        self.assertEqual(preset["operations"], ["active-preset"])
+        self.assertEqual(preset["effect"], "read")
+        self.assertEqual(preset["outputSchema"], "rintawa.inference.preset@1")
         direction = next(row for row in profile["bindings"] if row["key"] == "character-direction")
         self.assertEqual(direction["target"], candidates["target"])
-        config = values["chat", ROOT, "rintawa.chat.execution@1"]["config"]
         direction_context = next(row for row in config["context"] if row["binding"] == "character-direction")
         self.assertEqual(direction_context["minEligibleSubjects"], 2)
         self.assertNotIn("minEligibleSubjects", next(row for row in config["context"] if row["binding"] == "character-output"))

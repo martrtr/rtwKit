@@ -1,3 +1,4 @@
+import { t } from '@rintawa/ui/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
@@ -46,9 +47,9 @@ export function OpeningControls({client, conversationId, revision, entryId, mess
   if(!selection)return null;
   const index=selection.options.findIndex(o=>o.id===selection.marker.id);
   const select=(delta:number)=>onSelect(selection.options[(index+delta+selection.options.length)%selection.options.length].id);
-  return <div className="opening-controls" aria-label="Choose first greeting">
-    <Button aria-label="Previous greeting" title="Previous greeting" disabled={disabled} onClick={()=>select(-1)}>‹</Button>
-    <span>Greeting {index+1} / {selection.options.length}</span>
-    <Button aria-label="Next greeting" title="Next greeting" disabled={disabled} onClick={()=>select(1)}>›</Button>
+  return <div className="opening-controls" aria-label={t('Choose first greeting')}>
+    <Button aria-label={t('Previous greeting')} title={t('Previous greeting')} disabled={disabled} onClick={()=>select(-1)}>‹</Button>
+    <span>{t('Greeting {index} / {count}', {index:index+1, count:selection.options.length})}</span>
+    <Button aria-label={t('Next greeting')} title={t('Next greeting')} disabled={disabled} onClick={()=>select(1)}>›</Button>
   </div>;
 }

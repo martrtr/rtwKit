@@ -70,3 +70,9 @@ test('split own headers wait for content, then preserve ordinary prose', () => {
   assert.equal(replyText('[Кая]дракон взлетает.', label), 'дракон взлетает.');
   assert.equal(replyText('  Кая: «Да»', label), '«Да»');
 });
+
+test('large response suffix uses exact UTF-8 cursor and ignores gaps', () => {
+  const prefix = reduce(initialReplyProgress(), call(1,'model',bindings.inference), text(2,'model','Привет'));
+  const delta = (sequence,offset,suffix) => row(sequence,'model','text-delta','rintawa.inference.result@1',{offset,text:suffix});
+  assert.equal(reduce(prefix,delta(3,6,'?'),delta(4,12,'!')).previews[0].text,'Привет!');
+});
