@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { DomainClient, DomainError } from '@rintawa/domain';
 import { BridgeError } from '@rintawa/bridge';
@@ -8,7 +8,7 @@ type Inventory = { status: 'completed'; models: ModelChoice[]; omitted: number }
 type Result = Inventory | { status: 'failed'; reason: string } | { status: 'pending' };
 export type ProbeQueue = MutableRefObject<Promise<void>>;
 export { needsAccess, probeDetail, type Probe } from './model-probe';
-import { inactive, waiting, probeFailure, probeDetail, type Probe } from './model-probe';
+import { probeLabel, inactive, waiting, probeFailure, probeDetail, type Probe } from './model-probe';
 // One mounted Settings page serializes automatic discovery; no background monitor.
 export function useModels(domain: DomainClient | null, config: Config | undefined, expected: Connection | undefined, enabled: boolean, revision: number, queue: ProbeQueue, connectionId?: string, apiKey?: string, credentialChoice?: string | null, localOnly?: boolean, credentialEpoch = 0, showInventory = true, manualRefresh = 0): Probe {
   const key = JSON.stringify([config && {...config, model: ''}, expected, enabled, revision, manualRefresh, !!domain]);
@@ -70,7 +70,7 @@ export function useModels(domain: DomainClient | null, config: Config | undefine
           const result = await domain.request<Result>('status', { operation });
           if (result.status === 'completed') {
             if (!disposed) setLast({context, inventory: result});
-            apply({ state: 'Models loaded', detail: '{count} models available. This checks discovery only; inference access and quota are not verified.', detailCount: result.models.length, models: result.models, omitted: result.omitted });
+            apply({ state: 'models-loaded', detail: '{count} models available. This checks discovery only; inference access and quota are not verified.', detailCount: result.models.length, models: result.models, omitted: result.omitted });
             return;
           }
           if (result.status === 'failed') { if (!disposed && (result.reason === 'credentials-rejected' || result.reason === 'configuration-changed')) setLast(null); apply(probeFailure(result.reason)); return; }
@@ -91,12 +91,12 @@ export function useModels(domain: DomainClient | null, config: Config | undefine
   if (!config?.baseUrl.trim()) return { ...inactive, detail: 'Enter an API base URL to load models.' };
   const probe = value?.identity === identity ? value.probe : waiting;
   const cached = last?.context === context ? last.inventory : undefined;
-  return cached && probe.state !== 'Models loaded' ? {
+  return cached && probe.state !== 'models-loaded' ? {
     ...probe, models: cached.models, omitted: cached.omitted,
     showingCached: true,
   } : probe;
 }
 export function ConnectionState({ probe }: { probe: Probe }) {
   const detail = probeDetail(probe);
-  return <span className={`ai-connectivity ${probe.state.toLowerCase().replaceAll(' ', '-')}`} title={detail} role="status"><i />{t(probe.state)}</span>;
+  return <span className={`ai-connectivity ${probe.state}`} title={detail} role="status"><i />{probeLabel(probe)}</span>;
 }

@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, getLocalePreference, subscribeLocale, supportedLocales, type Client, type Theme } from '@rintawa/bridge';
-import { Status } from '@rintawa/ui';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { NotificationProvider, Notice, } from '@rintawa/ui';
+import { t, useLocale } from './i18n.ts';
 import '@rintawa/ui/style.css';
 import './style.css';
 
@@ -45,7 +45,7 @@ function App() {
       <select id="settings-theme" value={theme.mode} onChange={event => void client.request('ui.theme.set', { theme: { mode: event.target.value } }).catch(error => setError(error.message))}>
         <option value="dark">{t('AMOLED black')}</option><option value="light">{t('Light')}</option>
       </select></>}
-    {error && <Status error>{error}</Status>}
+    {error && <Notice level="error" message={error} />}
   </main>;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App /></NotificationProvider>);

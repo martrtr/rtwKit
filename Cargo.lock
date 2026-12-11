@@ -777,6 +777,7 @@ dependencies = [
  "rintawa-package-manager",
  "serde",
  "serde_json",
+ "toml",
  "wit-bindgen",
 ]
 

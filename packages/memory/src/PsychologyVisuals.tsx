@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import type {Client} from '@rintawa/bridge';
 import {TargetPicker} from './TargetPicker';

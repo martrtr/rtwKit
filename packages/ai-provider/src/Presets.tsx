@@ -1,7 +1,7 @@
 import { displayProviderError } from './provider-errors';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import {useRef, useState} from 'react';
-import {Button, Dialog, Input, Status, uploadAsset} from '@rintawa/ui';
+import { Notice,Button, Dialog, Input, Status, uploadAsset} from '@rintawa/ui';
 import {PresetPicker} from './PresetPicker';
 import {DomainClient, DomainError} from '@rintawa/domain';
 import {BridgeError, type Client} from '@rintawa/bridge';
@@ -162,7 +162,7 @@ export function Presets({client,domain,presets,activePresetId,locked,refresh,mod
       <Button disabled={disabled||libraryFull} onClick={()=>input.current?.click()}>{t('Import JSON')}</Button>
       <input ref={input} type="file" hidden accept=".json,application/json" onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void importFile(file);}}/>
     </div>
-    {!editor&&!removing&&error&&<Status error>{displayError(error)}</Status>}{!editor&&!removing&&error==='shared-settings-write-permission-required'&&<Button disabled={disabled} onClick={allowShared}>{t('Allow shared settings…')}</Button>}
+    {!editor&&!removing&&error&&<Notice level="error" message={displayError(error)} />}{!editor&&!removing&&error==='shared-settings-write-permission-required'&&<Button disabled={disabled} onClick={allowShared}>{t('Allow shared settings…')}</Button>}
     {uncertain&&<Button disabled={busy} onClick={async()=>{setBusy(true);try{await refresh();setUncertain(false);setError('');setEditor(null);setRemoving(null);}catch(failure){setError(errorText(failure));}finally{setBusy(false);}}}>{t('Refresh saved presets')}</Button>}
     <div className="ai-preset-editor"><Dialog open={!!editor} title={editor?.expected? t('Edit generation preset') : t('New generation preset')} onClose={()=>{if(!busy)setEditor(null);}}>
       {editor&&preset&&<div className="ai-preset-form" role="form" aria-label={t('Generation preset')}>
@@ -181,18 +181,18 @@ export function Presets({client,domain,presets,activePresetId,locked,refresh,mod
           <h4>{t('Stop sequences')}</h4>{preset.stops.map((stop,i)=><div className="ai-preset-stop" key={i}><Input aria-label={t('Stop sequence {index}', {index:i+1})} disabled={disabled} value={stop} maxLength={1024} onChange={e=>patch({stops:preset.stops.map((s,j)=>i===j?e.target.value:s)})}/><Button disabled={disabled} onClick={()=>patch({stops:preset.stops.filter((_,j)=>i!==j)})}>{t('Remove')}</Button></div>)}<Button disabled={disabled||preset.stops.length>=64} onClick={()=>patch({stops:[...preset.stops,'']})}>{t('Add stop sequence')}</Button>
         </section>
         <PromptEditor preset={preset} update={patch} disabled={disabled}/>
-        {error&&<Status error>{displayError(error)}</Status>}{error==='shared-settings-write-permission-required'&&<Button disabled={disabled} onClick={allowShared}>{t('Allow shared settings…')}</Button>}
+        {error&&<Notice level="error" message={displayError(error)} />}{error==='shared-settings-write-permission-required'&&<Button disabled={disabled} onClick={allowShared}>{t('Allow shared settings…')}</Button>}
         <footer><Button disabled={busy} onClick={()=>setEditor(null)}>{t('Cancel')}</Button><Button className="primary" disabled={disabled||invalidBudget||!preset.name.trim()} onClick={event=>{const form=event.currentTarget.closest('.ai-preset-form');if(!form||Array.from(form.querySelectorAll('input')).some(field=>!field.reportValidity()))return;void mutate(editor.expected?'edit-preset':'add-preset',{preset:{...preset,name:preset.name.trim()},...(editor.expected?{expected:editor.expected}:{})});}}>{t('Save preset')}</Button></footer>
       </div>}
     </Dialog></div>
     <div className="ai-preset-editor"><Dialog open={!!exporting} title={t('Export generation preset')} onClose={()=>{if(!downloading)setExporting(null);}}>
       {exporting&&<><p className="ai-help">{t('This sanitized Chat Completion JSON can be saved as {name}.json. Connection and account metadata are not included.', {name:exporting.name})}</p>
         <label className="ai-preset-field">{t('JSON')}<textarea ref={exportText} readOnly rows={15} value={exporting.json}/></label>
-        {downloadError&&<><Status error>{displayError(downloadError)}</Status><Button disabled={downloading} onClick={()=>void client?.request('ui.request-permissions',{componentId:'settings',reuseAcrossScopes:true,runtime:['asset-import','asset-read'],httpOrigins:[],secretRead:[]}).catch(failure=>setDownloadError(errorText(failure)))}>{t('Allow file export…')}</Button></>}
+        {downloadError&&<><Notice level="error" message={displayError(downloadError)} /><Button disabled={downloading} onClick={()=>void client?.request('ui.request-permissions',{componentId:'settings',reuseAcrossScopes:true,runtime:['asset-import','asset-read'],httpOrigins:[],secretRead:[]}).catch(failure=>setDownloadError(errorText(failure)))}>{t('Allow file export…')}</Button></>}
         <footer><Button disabled={downloading} onClick={()=>setExporting(null)}>{t('Close')}</Button><Button disabled={downloading} onClick={()=>{exportText.current?.focus();exportText.current?.select();}}>{t('Select JSON to copy')}</Button><Button className="primary" disabled={downloading||!client} onClick={()=>void saveFile()}>{downloading? t('Preparing download…') : t('Download JSON')}</Button></footer></>}
     </Dialog></div>
     <Dialog open={!!removing} title={t('Delete generation preset')} onClose={()=>{if(!busy)setRemoving(null);}}>
-      <p>{t('Delete {name}?', {name:removing?.name ?? ''})} {removing?.id===activePresetId?t('Home and Worlds will return to provider defaults.'):''}</p>{error&&<Status error>{displayError(error)}</Status>}{error==='shared-settings-write-permission-required'&&<Button disabled={disabled} onClick={allowShared}>{t('Allow shared settings…')}</Button>}
+      <p>{t('Delete {name}?', {name:removing?.name ?? ''})} {removing?.id===activePresetId?t('Home and Worlds will return to provider defaults.'):''}</p>{error&&<Notice level="error" message={displayError(error)} />}{error==='shared-settings-write-permission-required'&&<Button disabled={disabled} onClick={allowShared}>{t('Allow shared settings…')}</Button>}
       <footer><Button disabled={busy} onClick={()=>setRemoving(null)}>{t('Cancel')}</Button><Button disabled={disabled} onClick={()=>removing&&void mutate('delete-preset',{expected:removing})}>{t('Delete preset')}</Button></footer>
     </Dialog>
   </section>;

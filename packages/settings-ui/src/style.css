@@ -8,3 +8,5 @@ html,body,#root{height:100%;margin:0;overflow:hidden}*{box-sizing:border-box}
 @media(max-width:700px){.settings-layout{grid-template-columns:145px minmax(0,1fr)}.settings-navigation{padding:16px 8px}.settings-general{padding:20px}}
 .settings-general{min-width:0;height:100%;overflow:auto;align-content:start}.settings-general select{min-width:0;max-width:100%}.settings-navigation button{overflow-wrap:anywhere}
 @media(max-width:440px){.settings-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.settings-navigation{flex-direction:row;overflow-x:auto;padding:4px}.settings-navigation button{flex-shrink:0}.settings-general{padding:14px}}
+
+.settings-section-recovery { max-height: 100%; overflow: auto; padding: 16px; }

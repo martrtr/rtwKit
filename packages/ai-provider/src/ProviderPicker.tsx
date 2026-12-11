@@ -1,4 +1,4 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import type { Client } from '@rintawa/bridge';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dialog, Icon } from '@rintawa/ui';

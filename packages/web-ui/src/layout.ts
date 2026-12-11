@@ -1,5 +1,6 @@
 import type { SerializedDockview } from 'dockview-react';
 import type { RestoreKey } from '@rintawa/bridge';
+export const MAX_WORKSPACE_PANELS = 32;
 export type SavedPanel = { panelId: string; restoreKey: RestoreKey };
 export type SavedLayout = { version: 1; panels: SavedPanel[]; dockview: SerializedDockview };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -16,13 +17,12 @@ function restoreKey(value: unknown): value is RestoreKey {
 export function readLayout(value: unknown, worldId: string): SavedLayout | null {
   try {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(worldId)) return null;
-    if (!depth(value)) return null;
     const encoded = JSON.stringify(value);
     if (new TextEncoder().encode(encoded).length > 65536) return null;
     // Dockview's live toJSON object includes undefined optional properties;
     // validate the same inert JSON representation that preferences persist.
     value = JSON.parse(encoded);
-    if (!record(value) || !keys(value, ['version', 'panels', 'dockview']) || value.version !== 1 || !Array.isArray(value.panels) || value.panels.length > 32 || !depth(value) || new TextEncoder().encode(JSON.stringify(value)).length > 65536) return null;
+    if (!record(value) || !depth(value) || !keys(value, ['version', 'panels', 'dockview']) || value.version !== 1 || !Array.isArray(value.panels) || value.panels.length > MAX_WORKSPACE_PANELS ) return null;
     const panelIds = new Set<string>();
     for (const panel of value.panels) {
       if (!record(panel) || !keys(panel, ['panelId', 'restoreKey']) || !id(panel.panelId) || panelIds.has(panel.panelId) || !restoreKey(panel.restoreKey) || panel.restoreKey.worldId !== worldId) return null;
@@ -38,14 +38,14 @@ export function readLayout(value: unknown, worldId: string): SavedLayout | null 
       if (panel.tabComponent !== undefined && panel.tabComponent !== 'props.defaultTabComponent') return null;
       if (panel.params !== undefined && (!record(panel.params) || Object.keys(panel.params).length)) return null;
       if (panel.title !== undefined && (typeof panel.title !== 'string' || panel.title.length > 1024)) return null;
-      if (panel.renderer !== undefined && !['always', 'onlyWhenVisible'].includes(String(panel.renderer))) return null;
+      if (panel.renderer !== undefined && !(typeof panel.renderer === 'string' && ['always', 'onlyWhenVisible'].includes(panel.renderer))) return null;
       if (panel.pinned !== undefined && typeof panel.pinned !== 'boolean') return null;
       for (const name of ['minimumWidth', 'minimumHeight', 'maximumWidth', 'maximumHeight']) if (panel[name] !== undefined && !finite(panel[name])) return null;
     }
     const seen = new Set<string>(); const groups = new Set<string>();
     const visit = (node: unknown): boolean => {
       if (!record(node) || !keys(node, ['type', 'data', 'size', 'visible']) || (node.size !== undefined && !finite(node.size)) || (node.visible !== undefined && typeof node.visible !== 'boolean')) return false;
-      if (node.type === 'branch') return Array.isArray(node.data) && node.data.length <= 32 && node.data.every(visit);
+      if (node.type === 'branch') return Array.isArray(node.data) && node.data.length <= MAX_WORKSPACE_PANELS && node.data.every(visit);
       if (node.type !== 'leaf' || !record(node.data)) return false;
       const group = node.data;
       if (!keys(group, ['id', 'views', 'activeView', 'locked', 'hideHeader', 'headerPosition', 'skipSetActive', 'constraints', 'initialWidth', 'initialHeight', 'tabGroups']) || !id(group.id) || groups.has(group.id) || !Array.isArray(group.views)) return false;
@@ -54,13 +54,13 @@ export function readLayout(value: unknown, worldId: string): SavedLayout | null 
       if (group.activeView !== undefined && !group.views.includes(group.activeView)) return false;
       if (group.locked !== undefined && typeof group.locked !== 'boolean' && group.locked !== 'no-drop-target') return false;
       for (const field of ['hideHeader', 'skipSetActive']) if (group[field] !== undefined && typeof group[field] !== 'boolean') return false;
-      if (group.headerPosition !== undefined && !['top', 'bottom', 'left', 'right'].includes(String(group.headerPosition))) return false;
+      if (group.headerPosition !== undefined && !(typeof group.headerPosition === 'string' && ['top', 'bottom', 'left', 'right'].includes(group.headerPosition))) return false;
       for (const field of ['initialWidth', 'initialHeight']) if (group[field] !== undefined && !finite(group[field])) return false;
       if (group.constraints !== undefined && (!record(group.constraints) || !keys(group.constraints, ['minimumWidth', 'minimumHeight', 'maximumWidth', 'maximumHeight']) || !Object.values(group.constraints).every(finite))) return false;
       if (group.tabGroups !== undefined && (!Array.isArray(group.tabGroups) || group.tabGroups.length)) return false;
       return true;
     };
-    if (!keys(dock.grid, ['root', 'height', 'width', 'orientation']) || !finite(dock.grid.height) || !finite(dock.grid.width) || !['HORIZONTAL', 'VERTICAL'].includes(String(dock.grid.orientation)) || !visit(dock.grid.root) || seen.size !== panelIds.size) return null;
+    if (!keys(dock.grid, ['root', 'height', 'width', 'orientation']) || !finite(dock.grid.height) || !finite(dock.grid.width) || !(typeof dock.grid.orientation === 'string' && ['HORIZONTAL', 'VERTICAL'].includes(dock.grid.orientation)) || !visit(dock.grid.root) || seen.size !== panelIds.size) return null;
     if (dock.activeGroup !== undefined && (typeof dock.activeGroup !== 'string' || !groups.has(dock.activeGroup))) return null;
     return value as SavedLayout;
   } catch { return null; }

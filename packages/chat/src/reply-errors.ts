@@ -1,3 +1,5 @@
+import { t } from './i18n.ts';
+
 export const generationError = (code: string) => {
   if (code === 'stale-context') return 'The scene or conversation changed while the reply was being generated. The unfinished reply was not saved. Your previous messages are safe. Use Continue to reply in the updated scene.';
   if (code === 'deadline-exhausted') return 'The conversation turn reached its time limit. Slower models may need a longer execution budget. Saved replies remain in the chat.';
@@ -14,5 +16,5 @@ export const generationError = (code: string) => {
   if (code === 'http-timeout') return 'The AI provider timed out. Saved replies remain in the chat. Increase the request timeout in AI Provider settings if the model is slow.';
   if (['unavailable','queue-full','limit-exceeded'].includes(code)) return 'Rintawa could not finish preparing the reply. Your conversation is saved. Use Continue when ready.';
   if (code === 'invalid-direction-output' || code === 'subject-not-eligible') return 'The model could not choose the next speaker. Saved replies remain in the chat. Try Continue or address a character directly.';
-  return `The reply could not be completed. Saved replies remain in the chat. Try Continue. (Details: ${code})`;
+  return t('The reply could not be completed. Saved replies remain in the chat. Try Continue. (Details: {code})', {code});
 };

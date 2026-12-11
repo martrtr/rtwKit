@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {viewContributions} from '../src/contributions.ts';
+import {contributionLabel, viewContributions} from '../src/contributions.ts';
 const provider={instanceId:'a',componentId:'view',activation:'7'};
 const view={id:'actual',worldId:'world-a',activation:'7',title:'Section',launchable:false,provides:[],restoreKey:{worldId:'world-a',instanceId:'a',componentId:'view'}};
 const reply=(data,source=provider)=>({provider:source,payload:new TextEncoder().encode(JSON.stringify(data))});
@@ -26,4 +26,15 @@ test('presentation scope is filtered by the exact attested view, not a claimed i
  assert.equal(world.items.length,1);
  const invalid=await viewContributions({querySourced:async()=>[reply({...data,scope:['global']})],views:async()=>[globalView]},'sections','title');
  assert.equal(invalid.rejected,1);assert.equal(invalid.items.length,0);
+});
+
+test('host labels use the provider’s exact or base translation, with an authored fallback', async () => {
+  const descriptor = { id: 'tool', label: 'Tool', order: 0, translations: { 'pt-br': 'Ferramenta', fr: 'Outil' } };
+  const discover = data => viewContributions({ querySourced: async () => [reply(data)], views: async () => [view] }, 'actions', 'label');
+  const { items: [item] } = await discover(descriptor);
+  assert.equal(contributionLabel(item, 'pt-BR'), 'Ferramenta');
+  assert.equal(contributionLabel(item, 'fr-CA'), 'Outil');
+  assert.equal(contributionLabel(item, 'ru'), 'Tool');
+  assert.equal((await discover({ ...descriptor, translations: { fr: 'x'.repeat(129) } })).rejected, 1);
+  assert.equal((await discover({ ...descriptor, translations: { fr: 'Outil', FR: 'Second' } })).rejected, 1);
 });

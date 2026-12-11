@@ -3,4 +3,4 @@ title = "Package Manager"
 launchable = false
 [[contributions]]
 point = "rintawa/ui/settings/sections/v1"
-payload = '{"id":"package-manager","title":"Package Manager","order":30,"scope":"global"}'
+payload = '{"id":"package-manager","title":"Package Manager","order":30,"scope":"global","translations":{"ru":"Менеджер пакетов","de":"Paketverwaltung","fr":"Gestionnaire de paquets","es":"Gestor de paquetes","pt-BR":"Gerenciador de pacotes","zh-Hans":"包管理器","ja":"パッケージ管理"}}'

@@ -1,28 +1,15 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useState } from 'react';
-import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
+import { type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { FileInput, AssetImage, Button, Dialog, Status } from '@rintawa/ui';
+import { readTextAsset, Notice, FileInput, AssetImage, Button, Dialog, Status } from '@rintawa/ui';
 
 export type Profile = { revision: string; name: string; description: AssetRef | null; personality: AssetRef | null; portrait: AssetRef | null };
 export type Character = { id: string; profile: Profile };
 type Draft = { name: string; description: string; personality: string; portrait: AssetRef | null };
 const blank = (): Draft => ({ name: '', description: '', personality: '', portrait: null });
-async function readText(client: Client, ref: AssetRef | null): Promise<string> {
-  if (!ref) return '';
-  if (ref.mediaType !== 'text/plain') throw new Error('Invalid Character text');
-  const handle = await client.request('asset-store.open-asset', { reference: ref }) as string;
-  const parts: Uint8Array[] = [];
-  try {
-    for (;;) {
-      const bytes = decodeBytes(await client.request('asset-store.read-asset', { handle, maximumBytes: 32768 }));
-      if (!bytes.length) break;
-      parts.push(bytes);
-    }
-  } finally { await client.request('asset-store.close-asset', { handle }); }
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let offset = 0; for (const part of parts) { all.set(part, offset); offset += part.length; }
-  return new TextDecoder('utf-8', { fatal: true }).decode(all);
+function readText(client: Client, reference: AssetRef | null, signal: AbortSignal): Promise<string> {
+  return reference ? readTextAsset(client, reference, { mediaTypes: ['text/plain'], maximumBytes: 4 * 1024 * 1024, signal }) : Promise.resolve('');
 }
 async function importAsset(client: Client, domain: DomainClient, blob: Blob, name: string): Promise<AssetRef> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -39,30 +26,38 @@ async function importAsset(client: Client, domain: DomainClient, blob: Blob, nam
 }
 export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, onBusyChange }: { client: Client; selected: Character | null; onSaved: (item: Character) => void; onCancel: () => void; onDeleted:(id:string)=>void; onBusyChange:(busy:boolean)=>void }) {
   const [draft, setDraft] = useState<Draft>(blank);
-  const [loading, setLoading] = useState(!!selected);
+  const [original, setOriginal] = useState<{ selected: Character; draft: Draft } | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, retryLoad] = useState(0);
+  const source = selected && original?.selected.id === selected.id && original.selected.profile.revision === selected.profile.revision ? original.draft : null;
+  const loading = !!selected && !source;
   const [busy, setBusy] = useState(false);
   const [confirmDelete,setConfirmDelete]=useState(false);
   useEffect(()=>{onBusyChange(busy);return()=>onBusyChange(false);},[busy,onBusyChange]);
   const [error, setError] = useState('');
   useEffect(() => {
-    let active = true;
-    setError(''); setDraft(blank());
-    setLoading(!!selected);
+    const stop = new AbortController();
+    setError(''); setLoadError(''); setDraft(blank()); setOriginal(null);
     if (selected) {
-      Promise.all([readText(client, selected.profile.description), readText(client, selected.profile.personality)])
-        .then(([description, personality]) => { if (active) { setDraft({ name: selected.profile.name, description, personality, portrait: selected.profile.portrait }); setLoading(false); } })
-        .catch(e => { if (active) setError(String(e)); });
+      Promise.all([readText(client, selected.profile.description, stop.signal), readText(client, selected.profile.personality, stop.signal)])
+        .then(([description, personality]) => {
+          if (stop.signal.aborted) return;
+          const loaded = { name: selected.profile.name, description, personality, portrait: selected.profile.portrait };
+          setDraft(loaded); setOriginal({ selected, draft: loaded });
+        })
+        .catch(error => { if (!stop.signal.aborted) setLoadError(error instanceof Error ? error.message : String(error)); });
     }
-    return () => { active = false; };
-  }, [client, selected?.id, selected?.profile.revision]);
+    return () => stop.abort();
+  }, [client, selected?.id, selected?.profile.revision, loadAttempt]);
   const domain = new DomainClient(client, 'rintawa/character/v2');
   const save = async () => {
+    if (loading || busy) return;
     setBusy(true); setError('');
     try {
       if (!draft.name.trim()) throw new Error('Enter a name.');
       const textAsset = async (text: string, label: string) => text ? importAsset(client, domain, new Blob([text], { type: 'text/plain' }), label) : null;
-      const description = selected && draft.description === await readText(client, selected.profile.description) ? selected.profile.description : await textAsset(draft.description, 'description.txt');
-      const personality = selected && draft.personality === await readText(client, selected.profile.personality) ? selected.profile.personality : await textAsset(draft.personality, 'personality.txt');
+      const description = selected && draft.description === source?.description ? selected.profile.description : await textAsset(draft.description, 'description.txt');
+      const personality = selected && draft.personality === source?.personality ? selected.profile.personality : await textAsset(draft.personality, 'personality.txt');
       const itemId = selected?.id ?? (await domain.allocate(1))[0];
       const profile: Profile = { revision: selected ? String(BigInt(selected.profile.revision) + 1n) : '0', name: draft.name.trim(), description, personality, portrait: draft.portrait };
       const operation = await domain.begin(selected ? 'begin-update-profile' : 'begin-ensure-profile', { itemId, profile, ...(selected ? { expectedRevision: selected.profile.revision } : {}) });
@@ -87,8 +82,9 @@ export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, 
   };
   return <section className="profile-editor" aria-label={t('Character editor')}>
     {!selected&&<h2>{t('New Character')}</h2>}
-    {error && <Status error>{t(error)}</Status>}
-    {loading && !error && <Status>{t('Loading Character…')}</Status>}
+    {error && <Notice level="error" message={t(error)} />}
+    {loading && !loadError && <Status>{t('Loading Character…')}</Status>}
+    {loadError && <><Notice level="error" message={loadError} /><Button onClick={() => retryLoad(n => n + 1)}>{t('Retry')}</Button></>}
     <label>{t('Name')}<input value={draft.name} maxLength={512} disabled={busy || loading} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <label>{t('Description')}<textarea value={draft.description} disabled={busy || loading} onChange={e => setDraft({ ...draft, description: e.target.value })} /></label>
     <label>{t('Personality')}<textarea value={draft.personality} disabled={busy || loading} onChange={e => setDraft({ ...draft, personality: e.target.value })} /></label>

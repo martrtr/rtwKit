@@ -1,9 +1,9 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError, type Operation } from '@rintawa/domain';
-import { Button, Status, Icon } from '@rintawa/ui';
+import { NotificationProvider, Notice, Button, Status, Icon } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { LoreWorkspace } from './LoreWorkspace';
@@ -94,8 +94,9 @@ function App() {
       const operation=await d.begin(method,args);
       if(!alive.current){await d.release(operation).catch(()=>{});return;}
       active.current=operation;
-      const outcome=await d.wait(operation,abort.signal);
+      const outcome=await d.observe(operation,abort.signal);
       active.current=null;
+      void d.release(operation).catch(()=>{});
       if(!alive.current)return;
       if(outcome.status==='unknown'){setUnknown(id!);setNotice('Outcome unknown. Reread the known ID before another edit.');return;}
       terminal=true;
@@ -143,7 +144,7 @@ function App() {
           <button className="icon-button" title={t('Refresh')} aria-label={t('Refresh')} disabled={busy||!domain.current} onClick={()=>void read(async()=>{await refresh();if(alive.current)setReady(true);})}><Icon name="refresh" size={18}/></button>
           <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>{t('New location')}</Button>
         </div></div>
-        {!ready&&!error&&<Status>{t('Connecting…')}</Status>}{busy&&<Status>{t('Working…')}</Status>}{error&&<Status error>{t(error)}</Status>}{notice&&<Status>{t(notice)}</Status>}
+        {!ready&&!error&&<Status>{t('Connecting…')}</Status>}{busy&&<Status>{t('Working…')}</Status>}{error&&<Notice level="error" message={t(error)} />}{notice && (unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />)}
         {unknown&&<section className="atlas-warning" aria-label={t('Unknown outcome')}><p>{t('Known item: {id}', {id:unknown})}</p><div className="actions"><Button disabled={busy} onClick={()=>void read(async()=>{
           const result=await domain.current!.request<Item>('get-location',{itemId:unknown});
           if(alive.current){show(result);if(active.current)void domain.current!.release(active.current).catch(()=>{});active.current=null;setUnknown(null);setNotice('Canonical record reread. Verify its fields before editing.');}
@@ -159,4 +160,4 @@ function App() {
     </div>
   </main>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

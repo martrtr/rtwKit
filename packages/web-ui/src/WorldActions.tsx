@@ -1,7 +1,8 @@
+import { usePopupMenu } from './usePopupMenu';
 import { useEffect, useRef, useState } from 'react';
 import { BridgeError, handle, setLocalePreference, type RootBridge } from '@rintawa/bridge';
-import { Button, Dialog, Icon, Status } from '@rintawa/ui';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { Button, Dialog, Icon, Notice, Status } from '@rintawa/ui';
+import { t, useLocale } from './i18n.ts';
 import { checkCancelled, closePackage, packageRead, pause, savePackage, waitPackage, type SavePicker } from '@rintawa/ui/packages';
 type World = { worldId: string; title: string; active: boolean; pendingActive: boolean | null; lastError: string | null };
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
@@ -13,14 +14,13 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
   hostTools: {id:string;title:string;open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
   useLocale();
-  const menu = useRef<HTMLDivElement>(null); const trigger = useRef<HTMLButtonElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false); const [remove, setRemove] = useState<World | null>(null);
+  const { close: hideMenu, triggerProps, menuProps } = usePopupMenu({ id: 'workspace-menu', align: 'end' });
+  const [remove, setRemove] = useState<World | null>(null);
   const [job, setJob] = useState<Export | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [progress, setProgress] = useState(''); const controller = useRef<AbortController | null>(null); const download = useRef<string | null>(null);
-  const hideMenu = () => menu.current?.hidePopover();
   const release = () => { if (download.current) { const id = download.current; download.current = null; void closePackage(bridge.client, id).catch(() => {}); } };
   const dismiss = () => { controller.current?.abort(); release(); setJob(null); setError(''); setProgress(''); };
-  useEffect(() => { hideMenu(); }, [world?.worldId]);
+  useEffect(() => { hideMenu(); }, [hideMenu, world?.worldId]);
   useEffect(() => () => { controller.current?.abort(); release(); }, [bridge]);
   useEffect(() => {
     if (!job?.handle || !['ready', 'saving'].includes(job.phase)) return;
@@ -97,13 +97,9 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
   };
   const menuAction = (work: () => void | Promise<void>) => { hideMenu(); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
   return <>
-    <button ref={trigger} className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')} aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded={menuOpen} popoverTarget="workspace-menu"><Icon name="menu" /></button>
-    <div ref={menu} id="workspace-menu" className="shell-popup-menu workspace-menu" popover="auto" role="menu" onToggle={event => { const opened = (event.nativeEvent as ToggleEvent).newState === 'open'; setMenuOpen(opened); if (opened) menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }} onKeyDown={event => {
-      const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-      const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus(); }
-      if (event.key === 'Escape') { hideMenu(); trigger.current?.focus(); }
-    }}>
+    <Notice level="error" message={error} />
+    <button {...triggerProps} type="button" className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')}><Icon name="menu" /></button>
+    <div {...menuProps} className="shell-popup-menu workspace-menu" aria-label={t('Workspace controls')}>
       <button role="menuitem" onClick={() => menuAction(settings)}><Icon name="settings" size={15} />{t('Settings')}</button>
       {hostTools.map(tool=><button key={tool.id} role="menuitem" onClick={()=>menuAction(tool.open)}>{t(tool.title)}</button>)}
       {world && <>
@@ -117,14 +113,14 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
     <Dialog open={!!remove} title={t('Delete World')} onClose={() => { if (!busy) { setRemove(null); setError(''); } }}>
       <p>{t('Delete {name} and all of its saved data? This cannot be undone.',{name:remove?.title??''})}</p>
       {(remove?.active || remove?.pendingActive !== null) && <p>{t('The World will be stopped first.')}</p>}
-      {progress && <Status>{t(progress)}</Status>}{error && <Status error>{t(error)}</Status>}
+      {progress && <Status>{t(progress)}</Status>}
       <footer><Button disabled={busy} onClick={() => { setRemove(null); setError(''); }}>{t('Cancel')}</Button><Button className="danger" disabled={busy} onClick={() => void deleteWorld()}>{t('Delete World')}</Button></footer>
     </Dialog>
     <Dialog open={!!job} title={t('Export World')} onClose={dismiss}>
       <p><strong>{job?.world.title}</strong></p>
       {job?.phase === 'review' && <p>{t('The export includes saved chats, Characters and their assets. Local credentials are excluded. The World will be stopped; unfinished work may be discarded.')}</p>}
       {job?.phase === 'ready' && <Status>{t('Export ready · {size} KiB',{size:Math.ceil((job.size ?? 0) / 1024)})}</Status>}
-      {progress && <Status>{t(progress)}</Status>}{error && <Status error>{t(error)}</Status>}
+      {progress && <Status>{t(progress)}</Status>}
       <footer><Button onClick={dismiss}>{t('Cancel')}</Button>{job?.phase === 'review' && <Button className="primary" disabled={busy} onClick={() => void prepareExport()}>{t('Create export')}</Button>}{job?.phase === 'ready' && <Button className="primary" disabled={busy} onClick={() => void downloadExport()}>{t('Download .rtw')}</Button>}</footer>
     </Dialog>
   </>;

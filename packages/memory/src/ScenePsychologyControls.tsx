@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useState } from 'react';
 import { Button } from '@rintawa/ui';
 import type { ScenePsychologyProgress } from './scene-psychology';

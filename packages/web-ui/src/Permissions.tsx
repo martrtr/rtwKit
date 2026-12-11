@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BridgeError, resolveView, type RootBridge, type View, type PermissionRequest, type PermissionReview } from '@rintawa/bridge';
-import { Button, Dialog, Status } from '@rintawa/ui';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { Button, Dialog, Status, formatError } from '@rintawa/ui';
+import { t, useLocale } from './i18n.ts';
 
 type Rights = { granted: string[]; httpOrigins: string[]; secretRead: string[] };
 type Snapshot = Rights & {
@@ -127,7 +127,7 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
       </details>
     </div>)}
     {!!inspections.length && !hasChoices && <Status>{t('Already allowed here.')}</Status>}
-    {error && <Status error>{t(error)}{unknown && ' ' + t('Check current access before making another decision.')}</Status>}
+    {error && <Status error>{formatError(error, undefined, t)}{unknown && ' ' + t('Check current access before making another decision.')}</Status>}
     <footer><Button disabled={busy} onClick={close}>{t('Cancel')}</Button>{unknown || (!inspections.length && error)
       ? <Button onClick={() => setAttempt(v => v + 1)}>{t('Check current access')}</Button>
       : <Button className="primary" disabled={busy || invalidOrigin || (hasChoices && !groups.some(g => g.choices.some(checked)))} onClick={() => void apply()}>{t('Allow selected')}</Button>}</footer>

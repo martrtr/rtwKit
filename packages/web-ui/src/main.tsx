@@ -1,13 +1,14 @@
+import { readThemePreference } from './theme-preference';
 import { createRoot } from 'react-dom/client';
 import { RootBridge, BridgeError, applyTheme, getLocale, setActiveLocaleScope, subscribeLocale } from '@rintawa/bridge';
-import { Button, Status } from '@rintawa/ui';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { Button, NotificationProvider, Status } from '@rintawa/ui';
+import { t, useLocale } from './i18n.ts';
 import '@rintawa/ui/style.css';
 import 'dockview-react/dist/styles/dockview.css';
 import './style.css';
 import { App } from './App';
 
-applyTheme({ mode: 'dark' });
+applyTheme(readThemePreference());
 document.documentElement.lang = getLocale(null);
 const root = createRoot(document.getElementById('root')!);
 let bridge: RootBridge | null = null;
@@ -19,7 +20,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 function render() {
   if (bridge) {
-    root.render(<App bridge={bridge} disconnected={!connected} reconnecting={connecting} onReconnect={reconnect} />);
+    root.render(<NotificationProvider translate={t}><App bridge={bridge} disconnected={!connected} reconnecting={connecting} onReconnect={reconnect} /></NotificationProvider>);
   } else {
     setActiveLocaleScope(null);
     root.render(<ConnectionScreen connecting={connecting} message={connectionMessage} reconnect={reconnect}/>);

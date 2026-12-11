@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import {useState,useEffect} from 'react';
 import {Button} from '@rintawa/ui';
 export type MoodAxes={valence:number;activation:number;dominance:number;stress:number};

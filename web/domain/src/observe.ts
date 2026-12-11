@@ -1,6 +1,8 @@
 /** Bounded invalidation hints + authoritative reads. No mutation replay or cache. */
 import type { Client } from '@rintawa/bridge';
 export type Observation = { refresh: () => Promise<void>; close: () => void };
+type Refresh = ReturnType<typeof Promise.withResolvers<void>>;
+const closedError = () => new DOMException('Observation closed', 'AbortError');
 export function observeResource<T>({ client, points = [], resource, read, apply, failed, interval = 5000 }: {
   client?: Client; points?: string[]; resource?: string;
   read: (signal: AbortSignal) => Promise<T>; apply: (value: T) => void;
@@ -8,30 +10,39 @@ export function observeResource<T>({ client, points = [], resource, read, apply,
 }): Observation {
   let closed = false, running = false, polling = false, dirty = true, started = false, failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined, receive: ReturnType<typeof setTimeout> | undefined;
-  let blockedUntil = 0, wanted = 0, waitingFor = 0;
-  let waiter: { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void } | null = null;
+  let blockedUntil = 0, scheduledAt = Infinity;
+  let next: Refresh | undefined, current: Refresh | undefined;
   const stop = new AbortController(), subscriptions = new Map<string, string>();
   const visible = () => (typeof document === 'undefined' || document.visibilityState !== 'hidden') && (client?.visible ?? true);
+  const clearReadTimer = () => { clearTimeout(timer); timer = undefined; scheduledAt = Infinity; };
   const schedule = (delay: number) => {
-    clearTimeout(timer);
-    if (!closed && started && visible()) timer = setTimeout(() => void run(), Math.max(delay, blockedUntil - performance.now()));
+    if (closed || !started || !visible()) return;
+    const now = performance.now(), due = Math.max(now + delay, blockedUntil);
+    if (due >= scheduledAt) return;
+    clearReadTimer();
+    scheduledAt = due;
+    timer = setTimeout(() => void run(), due - now);
   };
-  const invalidate = () => { dirty = true; wanted++; if (!running) schedule(50); };
+  const invalidate = () => { dirty = true; if (!running) schedule(50); };
   const run = async () => {
-    timer = undefined;
+    clearReadTimer();
     if (closed || running || !visible()) return;
-    running = true; dirty = false; const version = wanted;
+    running = true; dirty = false;
+    if (current && next) void current.promise.then(next.resolve, next.reject);
+    current ??= next;
+    next = undefined;
     try {
       const value = await read(stop.signal);
       if (closed) return;
       if (!visible()) { dirty = true; return; }
       apply(value); failures = 0; blockedUntil = 0;
-      if (waiter && version >= waitingFor) { waiter.resolve(); waiter = null; }
+      current?.resolve(); current = undefined;
     } catch (error) {
       if (closed) return;
       failures = Math.min(failures + 1, 5);
       blockedUntil = performance.now() + Math.min(30000, 250 * 2 ** failures) * (1 + Math.random() * .2);
-      failed(error); waiter?.reject(error); waiter = null;
+      current?.reject(error); current = undefined;
+      failed(error);
     } finally {
       running = false;
       if (!closed) schedule(dirty ? 50 : failures ? Math.max(0, blockedUntil - performance.now()) : interval);
@@ -63,7 +74,7 @@ export function observeResource<T>({ client, points = [], resource, read, apply,
     }
   };
   const visibility = () => {
-    clearTimeout(timer); clearTimeout(receive);
+    clearReadTimer(); clearTimeout(receive);
     if (closed || !visible()) { dirty = true; return; }
     invalidate(); void poll();
   };
@@ -71,13 +82,10 @@ export function observeResource<T>({ client, points = [], resource, read, apply,
   if (typeof window !== 'undefined') window.addEventListener('focus', visibility);
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibility);
   const refresh = () => {
-    invalidate(); waitingFor = wanted;
-    if (!waiter) {
-      let resolve!: () => void, reject!: (error: unknown) => void;
-      const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-      waiter = { promise, resolve, reject };
-    }
-    return waiter.promise;
+    if (closed) return Promise.reject(closedError());
+    next ??= Promise.withResolvers<void>();
+    invalidate();
+    return next.promise;
   };
   // Subscribe first. A quota/failure only disables hints, never the source read.
   void (async () => {
@@ -93,10 +101,11 @@ export function observeResource<T>({ client, points = [], resource, read, apply,
   })();
   return { refresh, close: () => {
     if (closed) return;
-    closed = true; stop.abort(); clearTimeout(timer); clearTimeout(receive); detach?.();
+    closed = true; stop.abort(); clearReadTimer(); clearTimeout(receive); detach?.();
     if (typeof window !== 'undefined') window.removeEventListener('focus', visibility);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
-    waiter?.reject(new DOMException('Observation closed', 'AbortError')); waiter = null;
+    current?.reject(closedError()); next?.reject(closedError());
+    current = next = undefined;
     for (const handle of subscriptions.values()) void client?.unsubscribe(handle).catch(() => {});
     subscriptions.clear();
   } };

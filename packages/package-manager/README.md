@@ -62,3 +62,5 @@ the user submits that chooser. Packages keeps its own isolated view and privileg
 Reference: https://prismlauncher.org/wiki/help-pages/loader-mods/
 
 In General Settings, Package Manager stores the automatic cleanup preference (enabled by default). The Host manager periodically removes older unreferenced extension builds using Core’s exact-digest deletion operation. It retains the newest locally published build of each package and any build still in use.
+
+The Host inventory marks packages that provide recovery-critical UI roles using the active role and the installed web bundle declarations. Native providers can advertise their offline advisory role with an optional root-level `recovery-roles.toml` containing a `roles` list. Supported native roles are `rintawa.packages` and `rintawa.runtime.web-bundle@2`.

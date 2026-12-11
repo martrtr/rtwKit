@@ -69,3 +69,18 @@ test('invalid or rewritten snapshots fail closed; abort cannot deliver a late pr
   const late=new DomainClient({query:async()=>{controller.abort();return reply({status:'pending',text:'late'});}},'owner/v1');
   await assert.rejects(late.wait(operation,controller.signal,v=>text.push(v)),e=>e.name==='AbortError');assert.deepEqual(text,[]);
 });
+
+test('owned waits release after abort, while borrowed observation leaves the handle with its caller', async () => {
+  const calls = [];
+  const controller = new AbortController();
+  const client = new DomainClient({ query: async (_point, payload) => {
+    const { method } = JSON.parse(new TextDecoder().decode(payload));
+    calls.push(method);
+    if (method === 'status') controller.abort();
+    return reply({ status: 'pending' });
+  } }, 'owner/v1');
+  await assert.rejects(client.observe(operation, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, ['status']);
+  await assert.rejects(client.wait(operation, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, ['status', 'release']);
+});

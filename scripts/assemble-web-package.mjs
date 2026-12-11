@@ -17,7 +17,7 @@ for (const name of ['rtw.toml', 'manifest.toml', 'web-bundle.toml']) await cp(re
 const extraFiles = {
   'web-ui': ['home-bundle.toml'],
   'settings-ui': ['appearance-bundle.toml', 'world-portability.json'],
-  'package-manager': ['settings-bundle.toml'],
+  'package-manager': ['settings-bundle.toml', 'recovery-roles.toml'],
 };
 for (const name of extraFiles[slug] ?? []) await cp(resolve(root, 'packages', slug, name), resolve(target, name));
 await cp(resolve(root, 'LICENSE'), resolve(target, 'LICENSE'));

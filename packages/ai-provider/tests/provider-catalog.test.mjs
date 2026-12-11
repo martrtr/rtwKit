@@ -84,7 +84,7 @@ test('localized capability names remain searchable alongside English aliases', (
 });
 
 test('all built-in provider descriptions and capability tags have every supported translation', async () => {
-  const { messages } = await import('../../../web/ui/src/locales/index.ts');
+  const { messages } = await import('../src/i18n.ts');
   for (const [locale, catalog] of Object.entries(messages)) {
     if (locale === 'en') continue;
     for (const provider of providerTemplates) {

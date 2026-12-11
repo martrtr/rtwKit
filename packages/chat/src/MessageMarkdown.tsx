@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { Markdown, markdownWebUrl, defaultUrlTransform, type Components } from '@rintawa/ui/markdown';
 import { previewImageProps } from '@rintawa/ui';
@@ -35,7 +35,7 @@ function RemoteMedia({ client, url, originalUrl, alt, streaming }: { client: Cli
   return <span ref={slot} className="attachment-image">
     {(!ready||failure) && <MediaStatus text={status} label={alt||undefined}/>}
     {loaded&&!failure&&(video
-      ? <video controls preload="metadata" src={loaded.url} aria-label={alt||'Video'} style={{display:ready?undefined:'none'}} onLoadedMetadata={()=>setReady(true)} onError={()=>setFailure('media-unavailable')}/>
+      ? <video controls preload="metadata" src={loaded.url} aria-label={alt||t('Video')} style={{display:ready?undefined:'none'}} onLoadedMetadata={()=>setReady(true)} onError={()=>setFailure('media-unavailable')}/>
       : <img {...previewImageProps(client,{blob:loaded.blob,reference:loaded.reference,url:originalUrl,name:alt||undefined})} src={loaded.url} alt={alt} style={{display:ready?undefined:'none'}} onLoad={e=>{if(e.currentTarget.naturalWidth*e.currentTarget.naturalHeight>64*1024*1024)setFailure('media-too-large');else setReady(true);}} onError={()=>setFailure('media-unavailable')}/>)}
   </span>;
 }

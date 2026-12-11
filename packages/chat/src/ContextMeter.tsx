@@ -1,4 +1,4 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { Caller, Client } from '@rintawa/bridge';
 import { DomainClient, observeResource } from '@rintawa/domain';

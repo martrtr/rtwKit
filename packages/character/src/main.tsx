@@ -1,12 +1,12 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
 import { DomainClient, observeResource, type Observation } from '@rintawa/domain';
-import { AssetImage, Button, SplitPane, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, AssetImage, Button, SplitPane, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
-import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { contributionLabel, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 import { ProfileEditor, type Character } from './ProfileEditor';
 
 type Page = { items: Character[]; next: string | null };
@@ -29,7 +29,7 @@ function DetailView({ client, item, characterId, select }: { client: Client; ite
     }).catch(e => { if (!disposed) setError(String(e)); });
     return () => { disposed = true; void binding?.close().catch(() => {}); };
   }, [client, item.view.id, item.view.activation, characterId]);
-  return <div className="character-detail-view">{error && <Status error>{t(error)}</Status>}<div ref={slot} className="character-detail-slot" /></div>;
+  return <div className="character-detail-view">{error && <Notice level="error" message={t(error)} />}<div ref={slot} className="character-detail-slot" /></div>;
 }
 function App() {
   useLocale();
@@ -129,7 +129,7 @@ function App() {
     </aside>}>
     <div className="character-body">
       <button className="character-list-switch" aria-expanded={open} aria-controls="character-catalog" aria-label={open? t('Hide character list') : t('Show character list')} onClick={()=>setOpen(v=>!v)}>{open?'‹':'☰'}</button>
-      {error && <Status error>{t(error)}</Status>}
+      {error && <Notice level="error" message={t(error)} />}
       {!client && !error && <Status>{t('Connecting…')}</Status>}
       {client && creating && <ProfileEditor client={client} selected={null} onBusyChange={setEditorBusy} onCancel={() => setCreating(false)} onSaved={saved} onDeleted={deleted} />}
       {client && !creating && !selected && <div className="character-empty"><h2>{t('No characters yet')}</h2><p>{t('Create a Character to use in a scene.')}</p><Button onClick={startCreate}>{t('Create Character')}</Button></div>}
@@ -137,7 +137,7 @@ function App() {
         <header className="character-identity"><span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><small>{t('CHARACTER')}</small><h2>{selected.profile.name}</h2></div></header>
         <nav className="character-tabs" aria-label={t('Character details')}>
           <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>{t('Profile')}</button>
-          {views.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>{item.label}</button>)}
+          {views.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>{contributionLabel(item)}</button>)}
         </nav>
         {viewError && <Status error>{t(viewError)}</Status>}
         {activeView ? <DetailView select={selectFromDetail} key={JSON.stringify([selected.id,activeView.id,activeView.view.activation])} client={client} item={activeView} characterId={selected.id}/> :
@@ -146,4 +146,4 @@ function App() {
     </div>
   </SplitPane>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

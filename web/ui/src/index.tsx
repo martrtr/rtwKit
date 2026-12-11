@@ -1,5 +1,6 @@
+import { usePresentationTranslator } from './Notifications';
 import { t, useLocale } from './i18n.ts';
-import { userError } from './errors';
+import { formatError } from './errors';
 import { useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 export function Button({ className = '', type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} type={type} className={`rtw-button ${className}`} />;
@@ -51,16 +52,21 @@ export function Dialog({ open, title, onClose, children, headerActions }: { open
 }
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) { return <input {...props} className="rtw-input" />; }
 export function Status({ children, error = false }: { children: ReactNode; error?: boolean }) {
-  useLocale();
-  return <p className={`rtw-status${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>{error && typeof children === 'string' ? t(userError(children)) : children}</p>;
+  const locale = useLocale();
+  const translate = usePresentationTranslator();
+  return <p className={`rtw-status${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>{error && typeof children === 'string' ? formatError(children, locale, translate) : children}</p>;
 }
 
 export { SplitPane } from './SplitPane';
 export { AssetImage, uploadImage, uploadAsset } from './AssetImage';
 
-export { userError } from './errors';
+export { formatError, userError } from './errors';
 
 export { MAX_ASSET_BYTES, MAX_PREVIEW_BYTES } from "./asset-image-cache";
 export { previewImageProps, rasterIcon } from './image-preview';
 
 export { FileInput } from "./FileInput";
+
+export { Notice, NotificationProvider } from "./Notifications";
+
+export { readTextAsset } from './text-asset';

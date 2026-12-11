@@ -1,0 +1,41 @@
+import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
+export { useLocale } from '@rintawa/ui/i18n';
+
+export const messages = catalogFromRows([
+  ["Add Character", "Добавить персонажа", "Charakter hinzufügen", "Ajouter un personnage", "Añadir personaje", "Adicionar personagem", "添加角色", "キャラクターを追加"],
+  ["Asset outcome unknown; reread the exact asset before retrying.", "Результат неизвестен. Перечитайте этот файл перед повтором.", "Ergebnis unklar. Datei vor einem neuen Versuch erneut lesen.", "Résultat incertain. Relisez le fichier avant de réessayer.", "Resultado desconocido. Vuelve a leer el archivo antes de reintentar.", "Resultado incerto. Releia o arquivo antes de tentar novamente.", "结果未知。重试前请重新读取该文件。", "結果が不明です。再試行前に対象ファイルを読み直してください。"],
+  ["CHARACTER", "ПЕРСОНАЖ", "CHARAKTER", "PERSONNAGE", "PERSONAJE", "PERSONAGEM", "角色", "キャラクター"],
+  ["Character details", "О персонаже", "Charakterdetails", "Détails du personnage", "Detalles del personaje", "Detalhes do personagem", "角色详情", "キャラクターの詳細"],
+  ["Character editor", "Редактор персонажа", "Charaktereditor", "Éditeur de personnage", "Editor de personaje", "Editor de personagem", "角色编辑器", "キャラクターエディター"],
+  ["Character is no longer available.", "Персонаж больше недоступен.", "Die Figur ist nicht mehr verfügbar.", "Le personnage n’est plus disponible.", "El personaje ya no está disponible.", "O personagem não está mais disponível.", "角色已不可用。", "キャラクターを利用できなくなりました。"],
+  ["Character list width", "Ширина списка персонажей", "Breite der Figurenliste", "Largeur de la liste des personnages", "Ancho de la lista de personajes", "Largura da lista de personagens", "角色列表宽度", "キャラクター一覧の幅"],
+  ["Character portrait", "Портрет персонажа", "Charakterporträt", "Portrait du personnage", "Retrato del personaje", "Retrato do personagem", "角色头像", "キャラクターの肖像"],
+  ["Characters", "Персонажи", "Charaktere", "Personnages", "Personajes", "Personagens", "角色", "キャラクター"],
+  ["Create a Character to use in a scene.", "Создайте персонажа для сцены.", "Erstellen Sie einen Charakter für die Szene.", "Créez un personnage à utiliser dans une scène.", "Crea un personaje para la escena.", "Crie um personagem para a cena.", "创建角色以用于场景。", "シーンで使うキャラクターを作成してください。"],
+  ["Create Character", "Создать персонажа", "Charakter erstellen", "Créer un personnage", "Crear personaje", "Criar personagem", "创建角色", "キャラクターを作成"],
+  ["Delete Character", "Удалить персонажа", "Charakter löschen", "Supprimer le personnage", "Eliminar personaje", "Excluir personagem", "删除角色", "キャラクターを削除"],
+  ["Deletion outcome unknown. Reopen the Character list before retrying.", "Удаление не подтверждено. Откройте список персонажей заново перед повтором.", "Löschen unbestätigt. Figurenliste vor einem neuen Versuch erneut öffnen.", "Suppression non confirmée. Rouvrez la liste des personnages avant de réessayer.", "Eliminación sin confirmar. Vuelve a abrir la lista de personajes antes de reintentar.", "Exclusão não confirmada. Reabra a lista de personagens antes de tentar novamente.", "删除未确认。重试前请重新打开角色列表。", "削除を確認できませんでした。再試行前にキャラクター一覧を開き直してください。"],
+  ["Enter a name.", "Введите имя.", "Geben Sie einen Namen ein.", "Saisissez un nom.", "Introduce un nombre.", "Digite um nome.", "请输入名称。", "名前を入力してください。"],
+  ["Extension view closed.", "Панель расширения закрылась.", "Erweiterungsansicht geschlossen.", "Vue de l’extension fermée.", "Vista de la extensión cerrada.", "Painel da extensão fechado.", "扩展视图已关闭。", "拡張機能の画面が閉じました。"],
+  ["Hide character list", "Скрыть список персонажей", "Charakterliste ausblenden", "Masquer les personnages", "Ocultar lista de personajes", "Ocultar lista de personagens", "隐藏角色列表", "キャラクター一覧を隠す"],
+  ["Invalid character catalog cursor.", "Не удалось продолжить загрузку списка персонажей.", "Die Figurenliste konnte nicht weiter geladen werden.", "Impossible de poursuivre le chargement des personnages.", "No se pudo seguir cargando la lista de personajes.", "Não foi possível continuar carregando a lista de personagens.", "无法继续加载角色列表。", "キャラクター一覧の続きを読み込めません。"],
+  ["Loading Character…", "Загрузка персонажа…", "Charakter wird geladen…", "Chargement du personnage…", "Cargando personaje…", "Carregando personagem…", "正在加载角色…", "キャラクターを読み込み中…"],
+  ["More characters", "Ещё персонажи", "Weitere Charaktere", "Plus de personnages", "Más personajes", "Mais personagens", "更多角色", "キャラクターをさらに表示"],
+  ["New Character", "Новый персонаж", "Neuer Charakter", "Nouveau personnage", "Nuevo personaje", "Novo personagem", "新角色", "新しいキャラクター"],
+  ["No characters yet", "Персонажей пока нет", "Noch keine Charaktere", "Aucun personnage pour le moment", "Aún no hay personajes", "Ainda não há personagens", "暂无角色", "キャラクターはまだいません"],
+  ["Personality", "Личность", "Persönlichkeit", "Personnalité", "Personalidad", "Personalidade", "性格", "性格"],
+  ["Portrait (PNG)", "Портрет (PNG)", "Porträt (PNG)", "Portrait (PNG)", "Retrato (PNG)", "Retrato (PNG)", "头像（PNG）", "肖像（PNG）"],
+  ["Profile", "Профиль", "Profil", "Profil", "Perfil", "Perfil", "资料", "プロフィール"],
+  ["Remove portrait", "Удалить портрет", "Porträt entfernen", "Retirer le portrait", "Quitar retrato", "Remover retrato", "移除头像", "肖像を削除"],
+  ["Remove {name} from the Character catalog? Their saved messages and other extensions’ records will remain.", "Убрать {name} из каталога персонажей? Сохранённые сообщения и записи других расширений останутся.", "{name} aus dem Charakterkatalog entfernen? Gespeicherte Nachrichten und Daten anderer Erweiterungen bleiben erhalten.", "Retirer {name} du catalogue de personnages ? Ses messages et données d’autres extensions seront conservés.", "¿Quitar a {name} del catálogo de personajes? Se conservarán sus mensajes y datos de otras extensiones.", "Remover {name} do catálogo de personagens? Mensagens e dados de outras extensões serão mantidos.", "将 {name} 从角色目录移除？已保存消息和其他扩展的记录会保留。", "{name} をキャラクターカタログから削除しますか？保存済みメッセージと他の拡張機能の記録は残ります。"],
+  ["Retry", "Повторить", "Erneut versuchen", "Réessayer", "Reintentar", "Tentar novamente", "重试", "再試行"],
+  ["Save Character", "Сохранить персонажа", "Charakter speichern", "Enregistrer le personnage", "Guardar personaje", "Salvar personagem", "保存角色", "キャラクターを保存"],
+  ["Save outcome unknown; reread this Character before trying again.", "Сохранение не подтверждено. Перечитайте персонажа перед повтором.", "Speichern unbestätigt. Figur vor einem neuen Versuch erneut laden.", "Enregistrement non confirmé. Rechargez le personnage avant de réessayer.", "Guardado sin confirmar. Vuelve a cargar el personaje antes de reintentar.", "Salvamento não confirmado. Recarregue o personagem antes de tentar novamente.", "保存未确认。重试前请重新加载角色。", "保存を確認できませんでした。再試行前にキャラクターを読み直してください。"],
+  ["Search characters", "Поиск персонажей", "Charaktere suchen", "Rechercher des personnages", "Buscar personajes", "Buscar personagens", "搜索角色", "キャラクターを検索"],
+  ["Search characters…", "Поиск персонажей…", "Charaktere suchen…", "Rechercher des personnages…", "Buscar personajes…", "Buscar personagens…", "搜索角色…", "キャラクターを検索…"],
+  ["Show character list", "Показать персонажей", "Charakterliste anzeigen", "Afficher les personnages", "Mostrar personajes", "Mostrar personagens", "显示角色列表", "キャラクター一覧を表示"],
+  ["Some character views were rejected.", "Часть панелей персонажей отклонена.", "Einige Figurenansichten wurden abgelehnt.", "Certaines vues de personnages ont été rejetées.", "Se rechazaron algunas vistas de personajes.", "Algumas telas de personagens foram rejeitadas.", "部分角色视图被拒绝。", "一部のキャラクター画面が拒否されました。"],
+  ["The current Narrator and player cannot be deleted.", "Текущего рассказчика и игрока нельзя удалить.", "Erzähler und Spielfigur können nicht gelöscht werden.", "Le narrateur et le joueur actuels ne peuvent pas être supprimés.", "No se puede eliminar al narrador ni al jugador actuales.", "Não é possível excluir o narrador ou jogador atual.", "无法删除当前的旁白和玩家。", "現在のナレーターとプレイヤーは削除できません。"],
+]);
+
+export const t = createTranslator(messages);

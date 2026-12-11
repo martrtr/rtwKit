@@ -1,4 +1,4 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@rintawa/ui';
 import { searchModels, formatContext, type ModelChoice } from './model-search';

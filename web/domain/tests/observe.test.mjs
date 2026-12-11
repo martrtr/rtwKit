@@ -44,3 +44,46 @@ test('continuous hints cannot starve successful authoritative reads',async()=>{
  const flood=setInterval(()=>f.send([hint]),50);
  try{await until(()=>values.length>=2);assert.deepEqual(values.slice(0,2),[1,2]);}finally{clearInterval(flood);watch.close();}
 });
+
+test('overlapping refreshes resolve against their own read, even while callers keep requesting updates', async () => {
+  const started = Promise.withResolvers(), complete = Promise.withResolvers();
+  let reads = 0;
+  const watch = observeResource({
+    read: async () => {
+      if (++reads === 1) { started.resolve(); await complete.promise; }
+      return reads;
+    }, apply: () => {}, failed: assert.fail,
+  });
+  const first = watch.refresh();
+  try {
+    await started.promise;
+    let settled = false;
+    const second = watch.refresh().then(() => { settled = true; });
+    complete.resolve();
+    await first;
+    assert.equal(settled, false);
+    await second;
+  } finally { watch.close(); }
+});
+
+test('closing a watch rejects outstanding and future refresh requests', async () => {
+  const watch = observeResource({ read: () => new Promise(() => {}), apply: assert.fail, failed: assert.fail });
+  const reading = watch.refresh();
+  watch.close();
+  await assert.rejects(reading, { name: 'AbortError' });
+  await assert.rejects(watch.refresh(), { name: 'AbortError' });
+});
+
+test('continuous refresh requests cannot keep postponing the next read', async () => {
+  let reads = 0;
+  let resolved = false;
+  const watch = observeResource({ interval: 10000, read: async () => ++reads, apply: () => {}, failed: assert.fail });
+  try {
+    await until(() => reads === 1);
+    void watch.refresh().then(() => { resolved = true; }, () => {});
+    const flood = setInterval(() => { void watch.refresh().catch(() => {}); }, 10);
+    try { await until(() => resolved); }
+    finally { clearInterval(flood); }
+    assert.ok(reads >= 2);
+  } finally { watch.close(); }
+});

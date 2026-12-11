@@ -1,8 +1,8 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import {useEffect,useRef,useState} from 'react';
 import {BridgeError,type Client} from '@rintawa/bridge';
 import {DomainClient,DomainError,observeResource,type Operation,type Observation} from '@rintawa/domain';
-import {Button,Status} from '@rintawa/ui';
+import { Notice,Button,Status,formatError} from '@rintawa/ui';
 
 type Choice={id:string;title:string};type Binding={revision:string;sceneIds:string[]};
 type Selection={itemId:string;selection:Binding|null};
@@ -20,7 +20,7 @@ export function SceneSelection({connection}:{connection:Client}){
   const w=observeResource({client:client.current!,points:['rintawa/scenes/changed/v2'],resource:conversation,read:signal=>domain.current!.request<Selection>('get-selection',{itemId:conversation},signal),apply:v=>{setSnapshot(v);if(!dirty.current){basis.current=v.selection?.revision??null;setSelected(v.selection?.sceneIds??[]);setChanged(false);}},failed:e=>setError(message(e))});watch.current=w;return()=>{w.close();if(watch.current===w)watch.current=null;};
  },[ready,conversation]);
  const save=async()=>{if(!snapshot||!domain.current)return;setBusy(true);setError('');setNotice('');const controller=new AbortController();stop.current=controller;let settled=false;
-  try{const operation=await domain.current.begin('begin-set-selection',{itemId:conversation,expectedRevision:basis.current,sceneIds:selected});op.current=operation;if(!alive.current){void domain.current.release(operation).catch(()=>{});return;}const result=await domain.current.wait(operation,controller.signal);op.current=null;if(!alive.current)return;settled=result.status!=='unknown';if(result.status==='failed'){setError(result.reason.includes('stale-context')?'The selection changed. Your draft is kept; discard it to load the current settings.':result.reason);await watch.current?.refresh();return;}if(result.status==='unknown'){setUnknown(true);return;}dirty.current=false;setChanged(false);await watch.current?.refresh();setNotice('Scene selection saved.');}
+  try{const operation=await domain.current.begin('begin-set-selection',{itemId:conversation,expectedRevision:basis.current,sceneIds:selected});op.current=operation;if(!alive.current){void domain.current.release(operation).catch(()=>{});return;}const result=await domain.current.observe(operation,controller.signal);op.current=null;void domain.current.release(operation).catch(()=>{});if(!alive.current)return;settled=result.status!=='unknown';if(result.status==='failed'){setError(result.reason.includes('stale-context')?'The selection changed. Your draft is kept; discard it to load the current settings.':result.reason);await watch.current?.refresh();return;}if(result.status==='unknown'){setUnknown(true);return;}dirty.current=false;setChanged(false);await watch.current?.refresh();setNotice('Scene selection saved.');}
   catch(e){if(alive.current){setError(message(e));if(!settled&&!((e instanceof DomainError||e instanceof BridgeError)&&e.outcome==='not-started'))setUnknown(true);}}
   finally{stop.current=null;if(alive.current)setBusy(false);}
  };
@@ -34,6 +34,6 @@ export function SceneSelection({connection}:{connection:Client}){
  {options.map(s=><label className="scene-option" key={s.id}><input type="checkbox" aria-label={s.title} disabled={locked||!selected.includes(s.id)&&selected.length>=4} checked={selected.includes(s.id)} onChange={e=>edit(e.target.checked?[...selected,s.id]:selected.filter(id=>id!==s.id))}/><span>{s.title}</span></label>)}
  {!options.length&&!catalogError&&<p>{t('No scenes available. Create one in the scene editor.')}</p>}{sceneNext&&<Button disabled={locked} onClick={()=>{scenePages.current++;void catalogs.current.scenes?.refresh().catch(e=>setCatalogError(message(e)));}}>{t('More scenes')}</Button>}
  <footer><Button disabled={locked||!changed} onClick={()=>void save()}>{t('Save context')}</Button><Button disabled={locked||!changed} onClick={()=>{dirty.current=false;basis.current=snapshot.selection?.revision??null;setSelected(snapshot.selection?.sceneIds??[]);setChanged(false);}}>{t('Discard draft')}</Button>{selected.length>0&&<Button disabled={locked} onClick={()=>edit([])}>{t('Clear selection')}</Button>}</footer></>}
- <Status error>{t(error)}</Status><Status error={selected.length>0}>{catalogError}</Status><Status>{t(notice)}</Status>{unknown&&<div role="alert"><p>{t('The save outcome is unknown. It will not be repeated automatically.')}</p><Button disabled={busy} onClick={()=>void reload()}>{t('Reload current settings')}</Button></div>}</section>;
+ <Notice level="error" message={t(error)} />{catalogError&&<Status error={selected.length>0}>{formatError(catalogError, undefined, t)}</Status>}{unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />}{unknown&&<div role="alert"><p>{t('The save outcome is unknown. It will not be repeated automatically.')}</p><Button disabled={busy} onClick={()=>void reload()}>{t('Reload current settings')}</Button></div>}</section>;
 }
 

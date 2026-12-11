@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { getLocale } from '@rintawa/bridge';
 export type Kind = 'ollama' | 'openai-compatible';
 export const capabilities = ['Text', 'Vision', 'Embeddings', 'Text-to-image', 'Image-to-video', 'Text-to-video', 'Speech', 'Transcription', 'Reranking'] as const;

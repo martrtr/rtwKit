@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BridgeError, type RootBridge } from '@rintawa/bridge';
-import { Button, Dialog, Input, Status } from '@rintawa/ui';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { Button, Dialog, Input, Status, formatError } from '@rintawa/ui';
+import { t, useLocale } from './i18n.ts';
 import './Secrets.css';
 type Entry = {id:string;label:string;revision:number};
 type Page<T> = {items:T[];nextOffset:number;total:number;backend?:string};
@@ -52,7 +52,7 @@ export function Secrets({bridge,reference,close}:{bridge:RootBridge;reference?:s
       </form>}
       {confirmation&&<div role="alert"><p>{t(confirmation==='replace'?'Replacing this value affects every connected consumer.':confirmation==='delete'?'Delete this credential? Connected consumers will lose access.':'Disconnect exactly this consumer from its credential?')}</p><Button disabled={busy} onClick={()=>setConfirmation(null)}>{t('Keep unchanged')}</Button><Button disabled={busy||uncertain} onClick={()=>{if(confirmation==='replace'){setEdit('replace');setValue('');setConfirmation(null);}else if(confirmation==='delete'&&current)void run({operation:'delete',id:current.id,revision:current.revision},()=>setSelected(''));else if(typeof confirmation==='object')void run({operation:'disconnect',grant:confirmation});}}>{t('Confirm')}</Button></div>}
       {!reference&&<div><h3>{t('Connected consumers')}</h3>{consumers.filter(g=>!current||g['entry-id']===current.id).map(g=><div key={`${g['scope-id']}/${g['instance-id']}/${g['component-id']}/${g.path}`}><p>{g['entry-id']?(entries.find(e=>e.id===g['entry-id'])?.label??t('Missing credential')):t('Direct credential')}<br/>{g['scope-id']} · {g['component-id']}<br/><code>{g.path}</code></p><Button disabled={busy||uncertain} onClick={()=>setConfirmation(g)}>{t('Disconnect…')}</Button></div>)}</div>}
-      {notice&&<Status>{t(notice)}</Status>}{error&&<Status error>{t(error)}{uncertain&&t(' Check current state before another change.')}</Status>}
+      {notice&&<Status>{t(notice)}</Status>}{error&&<Status error>{formatError(error, undefined, t)}{uncertain&&t(' Check current state before another change.')}</Status>}
       <footer><Button onClick={dismiss}>{t('Close')}</Button>{uncertain&&<Button disabled={busy} onClick={()=>{setBusy(true);void load().then(()=>{setUncertain(false);setError('');setEdit(null);setConfirmation(null);setValue('');}).catch(()=>setError('Current state unavailable.')).finally(()=>setBusy(false));}}>{t('Check current state')}</Button>}{reference&&<Button className="primary" disabled={busy||uncertain||!picker||!current||!!edit} onClick={()=>void run({operation:'bind-prompt',prompt:reference,id:selected},()=>{bound.current=true;dismiss();},true)}>{t('Use credential')}</Button>}</footer>
     </div>
   </Dialog>;

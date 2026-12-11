@@ -1,10 +1,10 @@
 import { displayProviderError } from './provider-errors';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type Caller } from '@rintawa/bridge';
 import { DomainClient, DomainError, observeResource, type Observation } from '@rintawa/domain';
-import { Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { ApiKeyField, credentialSlot, type Credential, type KeyChoice } from './ApiKeyField';
@@ -27,7 +27,7 @@ function ConnectionHealth({ domain, connection, enabled, revision, queue, onAcce
   const [attempt,setAttempt]=useState(0);
   const probe = useModels(domain, connection.config, connection, enabled, revision+attempt, queue, connection.id, undefined, undefined, connection.localOnly, 0, true);
   useEffect(()=>{onInventory(connection.id,probe.models);},[probe.models,connection.id,onInventory]);
-  return <><ConnectionState probe={probe} /><button className="icon-button" aria-label={t('Check connection')} title={t('Check connection')} disabled={!enabled||probe.state==='Checking'} onClick={()=>needsAccess(probe) ? onAccess(connection.config, connection.localOnly) : setAttempt(v=>v+1)}>↻</button></>;
+  return <><ConnectionState probe={probe} /><button className="icon-button" aria-label={t('Check connection')} title={t('Check connection')} disabled={!enabled||probe.state==='checking'} onClick={()=>needsAccess(probe) ? onAccess(connection.config, connection.localOnly) : setAttempt(v=>v+1)}>↻</button></>;
 }
 function App() {
   useLocale();
@@ -200,7 +200,8 @@ function App() {
     </article>)}</div>
     {info?.connections?.length === 0 && <Status>{t('Add your first provider.')}</Status>}
     {info && !!info.connections?.length && !activeConnection && <Status>{t('Choose a primary provider.')}</Status>}
-    {(error || keyWarning) && <Status error>{errorDisplay}</Status>}{notice && <Status>{t(notice)}</Status>}
+    <Notice level={keyWarning ? "warning" : "error"} message={error || keyWarning ? errorDisplay : ''} />
+    <Notice level="success" message={t(notice)} />
     </div>
     <ProviderPicker client={client.current} open={adding} preserve={!!draft && !draft.expected} onClose={() => setAdding(false)} onSelect={start}/>
     <div className="ai-provider-editor"><Dialog open={!!draft} title={draft?.expected ? t('Edit provider') : t('New provider')} headerActions={draft && !draft.expected && <button type="button" className="icon-button ai-provider-back" aria-label={t('Back to providers')} disabled={locked} onClick={() => {setKeyChoice({value: ''}); setDraft(null); setAdding(true);}}><Icon name="arrow"/></button>} onClose={() => { if (!busy && !keyBusy) {setDraft(null); setKeyChoice({value: ''});} }}>
@@ -222,11 +223,10 @@ function App() {
         <details><summary>{t('Advanced')}</summary>{draft.template === 'ollama' && <><label htmlFor="ai-thinking">{t('Thinking')}</label><select id="ai-thinking" value={draft.config.thinking ? 'default' : 'off'} onChange={event => setDraft({...draft,config:{...draft.config,thinking:event.target.value==='default'}})}><option value="off">{t('Off')}</option><option value="default">{t('Server default')}</option></select><p className="ai-help">{t('Off requests a visible answer directly. Server default may spend the output limit on reasoning.')}</p></>}<label htmlFor="ai-timeout">{t('Request time limit (seconds)')}</label><Input id="ai-timeout" type="number" min={1} max={300} value={draft.config.requestTimeoutSeconds ?? 90} onChange={e => setDraft({...draft, config:{...draft.config, requestTimeoutSeconds:Number(e.target.value)}})} /><p className="ai-help">{t('Total time for one request, including streaming. The World’s execution limit covers the entire turn.')}</p><p className="ai-help">{t('Used when the active generation preset does not specify a value.')}</p><label htmlFor="ai-output">{t('Default maximum output tokens')}</label><Input id="ai-output" type="number" min={1} max={2147483647} value={draft.config.maxOutputTokens} onChange={e => setDraft({ ...draft, config: { ...draft.config, maxOutputTokens: Number(e.target.value) } })} /><label htmlFor="ai-temperature">{t('Default temperature')}</label><Input id="ai-temperature" type="number" min={0} max={2} step={0.1} value={draft.config.temperature} onChange={e => setDraft({ ...draft, config: { ...draft.config, temperature: Number(e.target.value) } })} /></details>
         {!!draft.expected && <Status>{t('Changing the URL or key requirement needs approval for the new destination or credential.')}</Status>}
         {writeDenied && <Button disabled={locked} onClick={() => void client.current?.request('ui.request-permissions',{componentId:'backend',reuseAcrossScopes:!draft?.localOnly,runtime:['published-preference-read','published-preference-write','shared-credential-read'],httpOrigins:[],secretRead:[]}).catch(failure=>setError(errorText(failure)))}>{t('Allow shared settings…')}</Button>}
-        {(error || keyWarning) && <Status error>{errorDisplay}</Status>}
         <footer><Button disabled={busy || keyBusy} onClick={() => {setDraft(null); setKeyChoice({value: ''});}}>{t('Cancel')}</Button><Button className="primary" disabled={locked || !!info?.catalogError || !draft.label.trim() || !draft.config.baseUrl.trim() || !draft.config.model.trim()} onClick={() => void mutate(draft.expected ? 'edit-connection' : 'add-connection', { id: saveConnectionId, ...(draft.expected ? { expected: draft.expected } : {localOnly: draft.localOnly}), label: draft.label, template: draft.template, config: draft.config })}>{t('Save provider')}</Button></footer>
       </div>}
     </Dialog></div>
     <Dialog open={!!removing} title={t('Delete provider')} onClose={() => { if (!busy) setRemoving(null); }}><p>{t('Delete {name}? Its shared API key remains available until you remove it in Secrets.', {name:removing?.label ?? ''})}</p><footer><Button disabled={busy} onClick={() => setRemoving(null)}>{t('Cancel')}</Button><Button disabled={locked} onClick={() => removing && void mutate('delete-connection', { expected: removing })}>{t('Delete provider')}</Button></footer></Dialog>
   </main>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

@@ -1,24 +1,15 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
-import { decodeBytes, type AssetRef, type Client } from '@rintawa/bridge';
+import { type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { Button } from '@rintawa/ui';
+import { Button, readTextAsset } from '@rintawa/ui';
 
 type Option = { id: string; text: AssetRef | null; groupOnly: boolean };
 type Marker = { id:string; entryId:string; messageId:string };
-async function readOptions(client: Client, reference: AssetRef): Promise<Option[]> {
-  const size=Number(reference.size);
-  if(reference.mediaType!=='application/json'||!Number.isSafeInteger(size)||size<1||size>4*1024*1024)throw Error('Invalid greeting list');
-  const handle=await client.request('asset-store.open-asset',{reference});
-  const bytes=new Uint8Array(size);let offset=0;
-  try{
-    while(offset<size){
-      const chunk=decodeBytes(await client.request('asset-store.read-asset',{handle,maximumBytes:32768}));
-      if(!chunk.length||chunk.length>size-offset)throw Error('Incomplete greeting list');
-      bytes.set(chunk,offset);offset+=chunk.length;
-    }
-  }finally{await client.request('asset-store.close-asset',{handle}).catch(()=>{});}
-  const parsed:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+async function readOptions(client: Client, reference: AssetRef, signal: AbortSignal): Promise<Option[]> {
+  const parsed: unknown = JSON.parse(await readTextAsset(client, reference, {
+    mediaTypes: ['application/json'], maximumBytes: 4 * 1024 * 1024, signal,
+  }));
   if(!Array.isArray(parsed)||parsed.length>1024)throw Error('Invalid greeting list');
   return (parsed as Option[]).filter(o=>typeof o.id==='string'&&!o.groupOnly&&o.text?.mediaType==='text/plain'&&Number(o.text.size)>0&&Number(o.text.size)<=16384);
 }
@@ -28,21 +19,21 @@ export function OpeningControls({client, conversationId, revision, entryId, mess
   const [selection,setSelection]=useState<{marker:Marker;options:Option[]}|null>(null);
   const cache=useRef<{client:Client;digest:string;options:Option[]} | undefined>(undefined);
   useEffect(()=>{
-    let current=true;
+    const stop = new AbortController();
     setSelection(null);
     void (async()=>{
       const chat=new DomainClient(client,'rintawa/chat/v1');
-      const {opening}=await chat.request<{opening:Marker|null}>('get-opening',{conversationId});
+      const {opening}=await chat.request<{opening:Marker|null}>('get-opening',{conversationId},stop.signal);
       if(!opening||opening.entryId!==entryId||opening.messageId!==messageId)return;
       const workflow=new DomainClient(client,'rintawa/roleplay/v2');
-      const {profile}=await workflow.request<{profile:{openingsRef:AssetRef|null}}>('get-narrator');
+      const {profile}=await workflow.request<{profile:{openingsRef:AssetRef|null}}>('get-narrator', {}, stop.signal);
       const ref=profile.openingsRef;
       if(!ref)return;
-      const options=cache.current?.client===client&&cache.current.digest===ref.digest?cache.current.options:await readOptions(client,ref);
+      const options=cache.current?.client===client&&cache.current.digest===ref.digest?cache.current.options:await readOptions(client,ref,stop.signal);
       cache.current={client,digest:ref.digest,options};
-      if(current&&options.length>1&&options.some(o=>o.id===opening.id))setSelection({marker:opening,options});
+      if(!stop.signal.aborted&&options.length>1&&options.some(o=>o.id===opening.id))setSelection({marker:opening,options});
     })().catch(()=>{});
-    return()=>{current=false};
+    return()=>stop.abort();
   },[client,conversationId,revision,entryId,messageId]);
   if(!selection)return null;
   const index=selection.options.findIndex(o=>o.id===selection.marker.id);

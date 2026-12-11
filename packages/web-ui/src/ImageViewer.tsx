@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import type { Client, ImagePreview } from '@rintawa/bridge';
-import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { contributionLabel, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { t, useLocale } from './i18n.ts';
 import { initialTransform, fitImage, constrainImage, zoomImage, canPanImage } from './image-viewport';
 
 export type ViewerImage = { preview: ImagePreview; source?: Client };
@@ -163,7 +163,7 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
         const ref=preview.reference!;
         await source!.openView(action.view,{presentation:'panel',state:{digest:ref.digest,size:ref.size,mediaType:ref.mediaType,action:action.id.slice(action.view.id.length+1)}});
         onClose();
-      })}>{action.label}</button>)}
+      })}>{contributionLabel(action)}</button>)}
     </div>}
   </div>;
 }

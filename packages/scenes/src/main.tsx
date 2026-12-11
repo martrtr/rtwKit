@@ -1,9 +1,9 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError, observeResource, type Observation, type Operation } from '@rintawa/domain';
-import { Button, Input, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, Button, Input, Status } from '@rintawa/ui';
 import { discover, search, labels, type Catalog, type Item } from '@rintawa/ui/catalogs';
 import '@rintawa/ui/style.css';
 import './style.css';
@@ -99,7 +99,7 @@ function App() {
     try {
       const op = await domain.current.begin(method, args); work.current = op;
       if (!alive.current) { void domain.current.release(op).catch(() => {}); return; }
-      const result = await domain.current.wait(op, stop.signal); work.current = null; if (!alive.current) return;
+      const result = await domain.current.observe(op, stop.signal); work.current = null; void domain.current.release(op).catch(() => {}); if (!alive.current) return;
       settled = result.status !== 'unknown';
       if (result.status === 'unknown') { setUnknown(true); return; }
       if (result.status === 'failed') { setError(result.reason); if (result.reason.includes('stale-context')) await sceneWatch.current?.refresh(); return; }
@@ -148,7 +148,7 @@ function App() {
         {searchNext && <Button disabled={locked || searching} onClick={() => setSearchAfter(searchNext)}>{t('Next results')}</Button>}
         <Status error>{t(catalogError)}</Status><details><summary>{t('Add an item by ID')}</summary><p>{t('Advanced fallback for items without a catalog.')}</p><Input aria-label={t('World item ID')} value={manual} onChange={e => setManual(e.target.value)} /><Button disabled={locked || changed || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(manual)} onClick={() => void membership(manual, true)}>{t('Add item')}</Button></details>
       </>}
-      <Status error>{t(error)}</Status><Status>{t(notice)}</Status>{unknown && <div role="alert"><p>{t('The outcome is unknown. Nothing will be repeated automatically.')}</p><Button disabled={busy} onClick={() => void reconcile()}>{t('Reload current state')}</Button></div>}
+      <Notice level="error" message={t(error)} />{unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />}{unknown && <div role="alert"><p>{t('The outcome is unknown. Nothing will be repeated automatically.')}</p><Button disabled={busy} onClick={() => void reconcile()}>{t('Reload current state')}</Button></div>}
     </section></main></>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

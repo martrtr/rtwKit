@@ -1,8 +1,8 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { Client, ViewState } from '@rintawa/bridge';
 import { observeResource } from '@rintawa/domain';
-import { Button, Status } from '@rintawa/ui';
+import { Notice, Button } from '@rintawa/ui';
 import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 
 import type { MessageContext } from '@rintawa/ui/actions';
@@ -66,7 +66,7 @@ export function MessageView({ client, expansion, onClose }: { client: Client; ex
   }, [client, expansion]);
   return <section className="message-view" aria-label={expansion.item.label}>
     <header><span>{expansion.item.label}</span><Button aria-label={`Close ${expansion.item.label}`} onClick={onClose}>{t('Close')}</Button></header>
-    {error && <Status error>{t(error)}</Status>}
+    {error && <Notice level="error" message={t(error)} />}
     <div className="message-view-slot" ref={container} />
   </section>;
 }

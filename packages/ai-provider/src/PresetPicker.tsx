@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import {useId, useRef, useState} from 'react';
 import {Icon, Input} from '@rintawa/ui';
 import type {PresetSummary} from './tavern-preset';

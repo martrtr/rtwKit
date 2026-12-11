@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import {useEffect, useState} from 'react';
 import type {Client} from '@rintawa/bridge';
 import {discover, search, type Catalog, type Item} from '@rintawa/ui/catalogs';

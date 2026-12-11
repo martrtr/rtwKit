@@ -54,13 +54,21 @@ The browser SDK and domain/UI libraries are ordinary TypeScript packages: `@rint
 npm pack --workspace @rintawa/bridge --workspace @rintawa/domain --workspace @rintawa/ui
 ```
 
-Install the resulting tarballs together; `@rintawa/ui` also needs its declared React peer dependency. A JavaScript-only panel can import `@rintawa/bridge/browser` or bundle the generated `dist/index.js`. Contribution, action and draft helpers have public `@rintawa/ui/contributions`, `/actions` and `/drafts` entry points.
+Install the resulting tarballs together; `@rintawa/ui` also needs its declared React and React DOM peer dependencies. A JavaScript-only panel can import `@rintawa/bridge/browser` or bundle the generated `dist/index.js`. Contribution, action and draft helpers have public `@rintawa/ui/contributions`, `/actions` and `/drafts` entry points.
 
 The libraries are distributed by Git revision and npm tarball until registry releases are published. The [examples](../examples) demonstrate independent service owners.
+
+### Notifications in web panels
+
+Wrap the panel root in `NotificationProvider` from `@rintawa/ui`. Pass `translate={translate}` when the panel defines its own message catalog. Use `<Notice level="error" message={error} />` for the transient result of an operation and pass an empty message to clear the trigger between operations. Levels are `info`, `success`, `warning` and `error`. Notices appear at the upper right, include a dismiss button and expire automatically. They render on top of the panel’s dialogs.
+
+Keep field validation, loading states and recovery instructions next to the relevant controls using the existing `Status` component. Use `formatError(error)` when composing a message around an error. It translates known errors and shows an unfamiliar error code with a localized explanation. Use the original error code for recovery logic.
 
 ### Language in web panels
 
 Home follows the browser’s preferred languages until a language is selected in **Settings → Appearance**. Worlds inherit that selection and can override it in their own Appearance settings. Explicit choices are stored in the current browser profile for the shell origin. A native host can supply its preferred language list with `setSystemLocaleSource(() => languages)` from `@rintawa/bridge` before mounting the shell. Set the source again when the native language changes. The shell sends the effective language to each connected panel and its nested views. Changing the language updates mounted panels in place.
+
+The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
 
 In React, subscribe with `useLocale()` and pass the result to `Intl.NumberFormat`, `Intl.DateTimeFormat` or your own translator. A catalog belongs to the extension that defines its messages. Use named placeholders for user text and leave stored content in its original language.
 
@@ -79,7 +87,7 @@ function Total({ count }: { count: number }) {
 }
 ```
 
-Lookup tries the effective language, its base language and English, then displays the source message. A `count` selects a plural form through `Intl.PluralRules`. Numeric placeholders use locale-specific formatting. Plain JavaScript panels can read `getLocale()` after connecting and register a listener with `subscribeLocale(listener)` from `@rintawa/bridge`. Call the returned unsubscribe function on disposal.
+Lookup tries the effective language, its base language and English, with the shared UI catalog as a fallback. A contributed view can include an optional `translations` object mapping language tags to translated menu labels. The host chooses the exact tag, then its base language, then the descriptor’s own `label` or `title`. This works for Settings sections, Character detail views, composer shortcuts and image actions. A `count` selects a plural form through `Intl.PluralRules`. Numeric placeholders use locale-specific formatting. Plain JavaScript panels can read `getLocale()` after connecting and register a listener with `subscribeLocale(listener)` from `@rintawa/bridge`. Call the returned unsubscribe function on disposal.
 
 ### Image viewer
 

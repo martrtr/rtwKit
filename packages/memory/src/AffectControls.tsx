@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import {useState} from 'react';
 import type {Relation} from './relationship-view';
 import {observationResponse} from './observation-response';

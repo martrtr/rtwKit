@@ -1,5 +1,5 @@
-import { t } from '@rintawa/ui/i18n';
-import { userError } from '@rintawa/ui';
+import { t } from './i18n.ts';
+import { formatError } from '@rintawa/ui';
 
 // Translate at presentation time so recovery checks can still use the original code.
 const messages: Record<string, string> = {
@@ -31,7 +31,5 @@ const messages: Record<string, string> = {
 
 export function displayProviderError(code: string): string {
   if (Object.hasOwn(messages, code)) return t(messages[code]);
-  const message = userError(code);
-  if (message === code && /^[a-z]+(?:-[a-z0-9]+)+$/.test(code)) return t('Operation unavailable ({code}).', {code});
-  return t(message);
+  return formatError(code, undefined, t);
 }

@@ -113,7 +113,7 @@ fn selection(a: scoped_composition::Activation) -> Value {
 }
 fn selected_host_roles() -> BTreeMap<String, Vec<&'static str>> {
     let mut roles = BTreeMap::<String, Vec<&'static str>>::new();
-    for (contract, label) in crate::important::ROLES {
+    for (contract, label) in crate::important::LIVE_ROLES {
         if let Ok(providers) = runtime_context::selected_providers(contract, 1) {
             for provider in providers {
                 let labels = roles.entry(provider.instance_id).or_default();
@@ -462,12 +462,24 @@ impl State {
                 } else {
                     BTreeMap::new()
                 };
+                let mut declarations = BTreeMap::new();
                 let rows = activations
                     .into_iter()
                     .map(|activation| {
                         let important = if scope_id == "host" {
                             crate::important::important_roles(
-                                &activation.subject,
+                                declarations
+                                    .entry(activation.digest.clone())
+                                    .or_insert_with(|| {
+                                        crate::important::declared_roles(|path, limit| {
+                                            artifact_store::read_rtw_file(
+                                                &activation.digest,
+                                                path,
+                                                limit,
+                                            )
+                                            .ok()
+                                        })
+                                    }),
                                 roles
                                     .get(&activation.instance_id)
                                     .map(Vec::as_slice)

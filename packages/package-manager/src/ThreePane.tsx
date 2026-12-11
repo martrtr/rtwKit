@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useRef, useState, type CSSProperties, type ReactNode, type PointerEvent } from 'react';
 import { resizePanes, initial, type Sizes } from './pane-sizes';
 export function ThreePane({left,center,right}:{left:ReactNode;center:ReactNode;right:ReactNode}){

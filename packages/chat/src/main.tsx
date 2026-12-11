@@ -1,14 +1,14 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { branchTitle } from './branch-title';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
 import { DomainClient, DomainError, ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
-import { AssetImage, Button, Dialog, Icon, Input, SplitPane, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, AssetImage, Button, Dialog, Icon, Input, SplitPane, Status } from '@rintawa/ui';
 import { ContextMeter } from './ContextMeter';
 import { publishedReplyId, readReplyUsage, type ReplyUsage } from './context-usage';
-import { ComposerActions } from './ComposerActions';
-import { ContextComposerActions } from './ContextComposerActions';
+import { ComposerViewShortcuts } from './ComposerViewShortcuts';
+import { DraftActions } from './DraftActions';
 import { AttachmentList, uploadAttachment, type Attachment } from './Attachments';
 import { attachmentImageMarkdown } from './markdown';
 import { OpeningControls } from './OpeningControls';
@@ -41,7 +41,8 @@ function Chat() {
   const workflow = useRef<DomainClient | null>(null);
   const characters = useRef<DomainClient | null>(null);
   const execution = useRef<ExecutionClient | null>(null);
-  const active = useRef<Operation | null>(null);
+  const activeMutation = useRef<Promise<OperationStatus | null> | null>(null);
+  const mutationSignal = useRef<AbortSignal | undefined>(undefined);
   const activeReply = useRef<ExecutionOperation | null>(null);
   const replyEpoch = useRef(0);
   const sending = useRef(false);
@@ -155,6 +156,9 @@ function Chat() {
   const reread = async () => { await Promise.all([listWatch.current?.refresh(), refreshThread()]); };
   useEffect(() => {
     mounted.current = true;
+    let executionWatch: Observation | undefined;
+    const stopMutation = new AbortController();
+    mutationSignal.current = stopMutation.signal;
     void connectPanel().then(async client => {
       if (!mounted.current) { client.dispose(); return; }
       bridge.current = client;
@@ -163,6 +167,14 @@ function Chat() {
       workflow.current = new DomainClient(client, 'rintawa/roleplay/v2');
       characters.current = new DomainClient(client, 'rintawa/character/v2');
       execution.current = new ExecutionClient(client);
+      executionWatch = observeResource({ client, interval: 5000,
+        read: async signal => {
+          await execution.current!.describe(signal);
+          await chat.current!.request('get-execution', {}, signal);
+        },
+        apply: () => setAiAvailable(true),
+        failed: () => setAiAvailable(false)
+      });
       listWatch.current = observeResource({ client, points: ['rintawa/chat/changed/v1'], read: async signal => {
         let after: string | null = null; const items: ConversationRow[] = [];
         for (let index = 0; index < listPages.current; index++) { const page: { items: ConversationRow[]; next: string | null } = await chat.current!.request('list', after ? { after } : {}, signal); items.push(...page.items); after = page.next; if (!after) break; }
@@ -185,15 +197,21 @@ function Chat() {
         if (viewState.current.conversationId) choose(viewState.current.conversationId);
         setNavOpen(viewState.current.navigationOpen === 'true');
         const saved = Number(viewState.current.navigationRatio); if (Number.isFinite(saved) && saved > 0 && saved < 1) setRatio(saved);
-        try {
-          await startup(() => execution.current!.describe());
-          await startup(() => chat.current!.request('get-execution'));
-        } catch (failure) { throw new Error(executionReason(failure)); }
-        setAiAvailable(true);
       } catch (failure) { if (mounted.current) setError(reason(failure)); }
       finally { if (mounted.current) setReady(true); }
     }).catch(failure => { if (mounted.current) { setReady(true); setError(reason(failure)); } });
-    return () => { mounted.current = false; activeReply.current && execution.current?.release(activeReply.current).catch(() => {}); active.current && chat.current?.release(active.current).catch(() => {}); listWatch.current?.close(); threadWatch.current?.close(); bridge.current?.dispose(); };
+    return () => {
+      mounted.current = false; stopMutation.abort(); executionWatch?.close();
+      listWatch.current?.close(); threadWatch.current?.close();
+      const bridgeClient = bridge.current;
+      const mutation = activeMutation.current;
+      const reply = activeReply.current; activeReply.current = null;
+      const releases: Promise<unknown>[] = [];
+      if (mutation) releases.push(mutation);
+      if (reply && execution.current) releases.push(execution.current.release(reply));
+      if (releases.length) void Promise.allSettled(releases).then(() => bridgeClient?.dispose());
+      else bridgeClient?.dispose();
+    };
   }, []);
   useEffect(() => {
     if (!ready || !selected || !bridge.current) return;
@@ -230,22 +248,38 @@ function Chat() {
   },[portraitSubjects]);
   useEffect(() => { if (textarea.current) { textarea.current.style.height = 'auto'; textarea.current.style.height = Math.min(textarea.current.scrollHeight, 160) + 'px'; } }, [text]);
   const mutate = async (owner: DomainClient, method: string, fields: Record<string, unknown>, ids: string[], waitForRefresh = true) => {
+    const signal = mutationSignal.current;
+    if (!signal || signal.aborted || activeMutation.current) return null;
     setBusy(true); setError(''); setNotice(''); setUnknown(null);
-    let sent = false;
-    try {
-      sent = true; const operation = await owner.begin(method, fields); active.current = operation;
-      const result = await owner.wait(operation); active.current = null;
-      if (result.status === 'unknown') { setUnknown({itemIds:result.itemIds}); setNotice('The change could not be confirmed. Check the saved conversation before retrying.'); }
-      if (result.status === 'failed') setError(result.reason);
-      if (result.status === 'committed') {
-        const refresh=reread().catch(failure=>{if(mounted.current)setError(reason(failure));});
-        if(waitForRefresh)await refresh;
+    const task = (async () => {
+      let operation: Operation | undefined;
+      try {
+        operation = await owner.begin(method, fields);
+        const result = await owner.observe(operation, signal);
+        if (signal.aborted) return null;
+        if (result.status === 'unknown') { setUnknown({itemIds:result.itemIds}); setNotice('The change could not be confirmed. Check the saved conversation before retrying.'); }
+        if (result.status === 'failed') setError(result.reason);
+        if (result.status === 'committed') {
+          const refresh = reread().catch(failure => { if (!signal.aborted) setError(reason(failure)); });
+          if (waitForRefresh) await refresh;
+        }
+        return result;
+      } catch (failure) {
+        if (signal.aborted) return null;
+        if (operation || !((failure instanceof DomainError || failure instanceof BridgeError) && failure.outcome === 'not-started')) {
+          setUnknown({ itemIds: ids, cause: reason(failure) });
+        }
+        setError(reason(failure)); return null;
+      } finally {
+        if (operation) await owner.release(operation).catch(() => {});
       }
-      return result;
-    } catch (failure) {
-      if (sent && !((failure instanceof DomainError || failure instanceof BridgeError) && failure.outcome === 'not-started')) setUnknown({itemIds:ids,cause:reason(failure)});
-      setError(reason(failure)); return null;
-    } finally { if (mounted.current) setBusy(false); }
+    })();
+    activeMutation.current = task;
+    try { return await task; }
+    finally {
+      if (activeMutation.current === task) activeMutation.current = null;
+      if (!signal.aborted) setBusy(false);
+    }
   };
   const create = async () => {
     if (!title.trim() || new TextEncoder().encode(title).length > 256 || !chat.current || !workflow.current) { setError('Enter a title of at most 256 UTF-8 bytes.'); return; }
@@ -283,7 +317,7 @@ function Chat() {
       activeReply.current = operation;
       if (stopRequested.current) await execution.current.cancel(operation);
       let measured: ReplyUsage | null = null;
-      const result = await execution.current.wait(operation, undefined, row => {
+      const result = await execution.current.observe(operation, undefined, row => {
         if (!mounted.current || selectedRef.current !== id || replyEpoch.current !== epoch) return;
         const usage = readReplyUsage(row, bindings.inference);
         if (usage) {
@@ -372,10 +406,12 @@ function Chat() {
   return <><SplitPane className={`chat${navOpen ? '' : ' navigation-closed'}`} open={navOpen} ratio={ratio} onResize={value => { setRatio(value); saveState({ navigationRatio: String(value) }); }} sidebarId="conversation-navigation" label={t('Conversation list width')} onCollapse={() => { setNavOpen(false); saveState({ navigationOpen: 'false' }); requestAnimationFrame(() => navButton.current?.focus()); }} sidebar={<aside id="conversation-navigation" className="conversation-sidebar"><header className="conversation-topbar"><h1>{t('Chats')}</h1></header><div className="conversation-search"><Icon name="search" size={15}/><input aria-label={t('Find a conversation')} value={search} onChange={event => setSearch(event.target.value)} placeholder={t('Find a conversation')}/></div><div className="channel-section"><span>{t('CONVERSATIONS')}</span><button className="icon-button" aria-label={t('New conversation')} disabled={!ready || busy || !!unknown} onClick={() => setCreateOpen(true)}><Icon name="plus" size={17}/></button></div><nav className="channel-list" aria-label={t('Conversations')}>{visible.map(row => <button key={row.id} aria-current={row.id === selected ? 'page' : undefined} className={row.id === selected ? 'conversation selected' : 'conversation'} onClick={() => choose(row.id)}><Icon name="hash" size={19}/><span>{row.conversation.title}</span></button>)}{listCursor && <button className="more-conversations" onClick={() => { listPages.current++; void listWatch.current?.refresh(); }}>{t('More conversations')}</button>}</nav><button className="new-conversation-button" disabled={!ready || busy || !!unknown} onClick={() => setCreateOpen(true)}><Icon name="plus" size={17}/><span>{t('New conversation')}</span></button></aside>}>
     <section className="thread" aria-label={t('Conversation')}><header className="thread-header"><div className="chat-heading"><span className="header-hash"><Icon name="hash" size={24}/></span><h2>{selectedConversation?.title ?? t('Conversations')}</h2></div><button className="icon-button navigation-toggle" title={navOpen ? t('Hide conversations') : t('Show conversations')} aria-label={t('Toggle conversations')} aria-controls="conversation-navigation" aria-expanded={navOpen} ref={navButton} onClick={() => { setNavOpen(!navOpen); saveState({ navigationOpen: String(!navOpen) }); }}><Icon name="split" size={18}/></button></header>
       <div className="transcript" ref={transcript} onScroll={event => { const node=event.currentTarget; followTranscript.current=node.scrollHeight-node.scrollTop-node.clientHeight<80; }} aria-live="polite">{selected ? <div className="message-column">{cursor && <Button className="load-more" onClick={() => { followTranscript.current=false; setThreadPages(value => value + 1); }}>{t('Load older messages')}</Button>}<div className="conversation-start"><span className="conversation-start-icon"><Icon name="hash" size={31}/></span><h2>{selectedConversation?.title ?? 'Conversation'}</h2><p>{t('This is the beginning of your conversation.')}</p></div>{entries.map((entry,index) => <article className="message" key={entry.entryId}><div className={`message-avatar ${entry.message.role}`}><AssetImage client={bridge.current!} reference={entry.attribution ? portraits[entry.attribution.actorId] : null} alt="" className="message-portrait" fallback={<Icon name="user" size={19}/>} /></div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? t('You') : t('Assistant'))}</strong>{index===0 && entries.length===1 && !cursor && !aiBusy && conversation?.lastEntryId===entry.entryId && selected && bridge.current && entry.message.role==='assistant' && <OpeningControls client={bridge.current} conversationId={selected} revision={conversation.revision} entryId={entry.entryId} messageId={entry.messageId} disabled={busy||aiBusy||!!unknown||upload!==null} onSelect={id=>{if(workflow.current)void mutate(workflow.current,'begin-select-opening',{conversationId:selected,expectedConversationRevision:conversation.revision,expectedLastEntryId:entry.entryId,openingId:id},[selected]);}}/>}<MessageMarkdown text={entry.message.text} client={bridge.current!} attachments={entry.message.attachments}/>{messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item,{ conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId! })}>{item.label}</Button>)}{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)}/>)}<details className="history-menu"><summary aria-label={t('Actions for message {index}', {index:index+1})}>•••</summary><div role="group" aria-label={t('History actions')}><Button disabled={busy || !!unknown} onClick={() => history('edit',entry)}>{t('Edit')}</Button><Button disabled={busy || !!unknown} onClick={() => history('fork',entry)}>{t('Fork here')}</Button>{entry.message.role === 'assistant' && index > 0 && entries[index-1].message.role === 'user' && <Button disabled={busy || !!unknown || !aiAvailable} onClick={() => history('regenerate',entry)}>{t('Regenerate')}</Button>}{entry.message.role === 'user' && entry.entryId === selectedConversation?.lastEntryId && aiAvailable && <Button disabled={busy || !!unknown} onClick={() => void generate(selected!,entry.messageId)}>{t('Generate reply')}</Button>}<Button disabled={busy || !!unknown} onClick={() => history('delete',entry)}>{t('Delete')}</Button></div></details>{messageActions.items.map(action => <Button key={action.key} disabled={messageActions.busy} onClick={() => void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}</div></article>)}{aiBusy && replyProgress && <div className="reply-live" data-testid="reply-live"><div className="reply-live-status" role="status">{replyStatus}</div>{previews.map(preview => { const label = preview.subject && speakerNames[preview.subject] || preview.label; const text = replyText(preview.text, label); return <article className="message reply-preview" key={preview.callId} data-testid="reply-preview" aria-label={t('Live reply from {name}', {name:label || t('Character')})}><div className="message-avatar assistant"><AssetImage client={bridge.current!} reference={preview.subject ? portraits[preview.subject] : null} alt="" className="message-portrait" fallback={<Icon name="user" size={19}/>} /></div><div className="message-body"><strong>{label || t('Character')}</strong>{text ? <MessageMarkdown text={text} streaming client={bridge.current!}/> : <div className="reply-typing" aria-label={t('Waiting for text')}><i/><i/><i/></div>}</div></article>; })}</div>}</div> : <div className="chat-empty"><div className="chat-empty-icon"><Icon name="chat" size={34}/></div><h2>{t('A place for your next story.')}</h2><p>{t('Choose a conversation to continue.')}</p></div>}</div>
-      <div className="thread-notices">{messageViews.error && <Status error>{t(messageViews.error)}</Status>}{messageActions.error && <Status error>{t(messageActions.error)}</Status>}{threadError && <Status>{t(threadError)}</Status>}{error && <Status error>{t(error)}</Status>}{notice && <Status>{t(notice)}</Status>}{unknown && <div className="unknown"><Button disabled={busy || aiBusy} onClick={() => { if(pendingReply)void generate(pendingReply.conversationId,undefined,pendingReply.operation);else void reread().then(() => { setUnknown(null); setNotice(''); setError(''); }).catch(failure => setError(reason(failure))); }}>{pendingReply? t('Check reply') : t('Check saved chat')}</Button><details><summary>{t('Technical details')}</summary>{unknown.cause && <p>{t('Reason: {reason}', {reason:unknown.cause})}</p>}<p>{t('Known item IDs: {ids}', {ids:unknown.itemIds.join(', ')})}</p></details></div>}</div>
-      {selected && <div className="composer-area">{upload !== null && <progress max={1} value={upload}/>} {!!attachments.length && bridge.current && <AttachmentList client={bridge.current} attachments={attachments} disabled={busy || aiBusy || upload !== null} onRemove={id => !uploading.current && changeAttachments(attachments.filter(a => a.id !== id))} onInsert={a => changeText(text + "\n" + attachmentImageMarkdown(a.name, a.id))} />}<div className="composer" role="form" aria-label={t('Send a message')}>{attachmentPicker()}<textarea aria-label={t('Message')} ref={textarea} value={text} onChange={event => changeText(event.target.value)} placeholder={busy&&!aiBusy?t('Saving message…'):t('Message…')} disabled={busy || aiBusy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!busy && !aiBusy && !unknown && !uploading.current && (text.trim() || attachments.length)) void send(); } }}/>{!aiBusy && <Button disabled={busy || !!unknown || !aiAvailable || upload !== null} onClick={() => void generate(selected)}>{t('Continue')}</Button>}<ComposerActions client={bridge.current}/><ContextComposerActions client={bridge.current} draft={draft.current} revision={selectedConversation?.revision ?? '0'} textarea={textarea} onApply={changeText} disabled={busy || !!unknown}/><ContextMeter key={selected} client={bridge.current} entries={entries} draft={text} older={!!cursor} last={lastUsage?.conversation === selected ? lastUsage : null} running={aiBusy} disabled={!aiBusy && (busy || (!text.trim() && !attachments.length) || !!unknown || upload !== null)} onSend={() => aiBusy ? void stop() : void send()}/></div></div>}</section></SplitPane>
-    <Dialog open={createOpen} title={t('New conversation')} onClose={() => !busy && setCreateOpen(false)}><p className="dialog-description">{t('Name this new scene and chat.')}</p><label htmlFor="new-title">{t('CONVERSATION NAME')}</label><Input id="new-title" value={title} onChange={event => setTitle(event.target.value)} placeholder={t('A new beginning')} disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && title.trim()) void create(); }}/>{threadError && <Status>{t(threadError)}</Status>}{error && <Status error>{t(error)}</Status>}<footer><Button onClick={() => setCreateOpen(false)}>{t('Cancel')}</Button><Button className="primary" disabled={busy || !title.trim()} onClick={() => void create()}>{t('Create')}</Button></footer></Dialog>
-    <Dialog open={!!choice} title={choice?.action === 'edit' ? t('Edit message in a new chat') : t('Change history in a new chat')} onClose={() => !busy && !uploading.current && setChoice(null)}><p className="dialog-description">{t('The original chat remains available.')}</p>{choice?.action === 'edit' ? <><textarea className="history-editor" rows={7} value={replacement} onChange={event => setReplacement(event.target.value)}/>{attachmentPicker(true)}{upload !== null && <progress max={1} value={upload}/>}<AttachmentList client={bridge.current!} attachments={editAttachments} disabled={busy || upload !== null} onRemove={id => !uploading.current && setEditAttachments(editAttachments.filter(a => a.id !== id))} onInsert={a => setReplacement(replacement + "\n" + attachmentImageMarkdown(a.name, a.id))}/></> : <div className="history-excerpt"><MessageMarkdown text={choice?.entry.message.text ?? ''} client={bridge.current!} attachments={choice?.entry.message.attachments}/></div>}{threadError && <Status>{t(threadError)}</Status>}{error && <Status error>{t(error)}</Status>}<footer><Button disabled={upload !== null} onClick={() => setChoice(null)}>{t('Cancel')}</Button>{choice?.action === 'delete' && <Button onClick={() => choice && void changeHistory(choice,'truncate')}>{t('Delete from here')}</Button>}<Button className="primary" disabled={busy || (choice?.action === 'edit' && (!replacement.trim() && !editAttachments.length) || upload !== null)} onClick={() => choice && void changeHistory(choice)}>{choice?.action === 'edit' ? t('Save as new chat') : t('Create new chat')}</Button></footer></Dialog>
+      <Notice level="error" message={threadError === 'Refreshing the saved conversation…' ? '' : t(threadError)} />
+      <Notice level="error" message={t(error)} />
+      <div className="thread-notices">{messageViews.error && <Notice level="error" message={t(messageViews.error)} />}{messageActions.error && <Notice level="error" message={t(messageActions.error)} />}{notice && (unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />)}{unknown && <div className="unknown"><Button disabled={busy || aiBusy} onClick={() => { if(pendingReply)void generate(pendingReply.conversationId,undefined,pendingReply.operation);else void reread().then(() => { setUnknown(null); setNotice(''); setError(''); }).catch(failure => setError(reason(failure))); }}>{pendingReply? t('Check reply') : t('Check saved chat')}</Button><details><summary>{t('Technical details')}</summary>{unknown.cause && <p>{t('Reason: {reason}', {reason:unknown.cause})}</p>}<p>{t('Known item IDs: {ids}', {ids:unknown.itemIds.join(', ')})}</p></details></div>}</div>
+      {selected && <div className="composer-area">{upload !== null && <progress max={1} value={upload}/>} {!!attachments.length && bridge.current && <AttachmentList client={bridge.current} attachments={attachments} disabled={busy || aiBusy || upload !== null} onRemove={id => !uploading.current && changeAttachments(attachments.filter(a => a.id !== id))} onInsert={a => changeText(text + "\n" + attachmentImageMarkdown(a.name, a.id))} />}<div className="composer" role="form" aria-label={t('Send a message')}>{attachmentPicker()}<textarea aria-label={t('Message')} ref={textarea} value={text} onChange={event => changeText(event.target.value)} placeholder={busy&&!aiBusy?t('Saving message…'):t('Message…')} disabled={busy || aiBusy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!busy && !aiBusy && !unknown && !uploading.current && (text.trim() || attachments.length)) void send(); } }}/>{!aiBusy && <Button disabled={busy || !!unknown || !aiAvailable || upload !== null} title={aiAvailable ? undefined : t('Reply service unavailable')} onClick={() => void generate(selected)}>{t('Continue')}</Button>}<ComposerViewShortcuts client={bridge.current}/><DraftActions client={bridge.current} draft={draft.current} revision={selectedConversation?.revision ?? '0'} textarea={textarea} onApply={changeText} disabled={busy || !!unknown}/><ContextMeter key={selected} client={bridge.current} entries={entries} draft={text} older={!!cursor} last={lastUsage?.conversation === selected ? lastUsage : null} running={aiBusy} disabled={!aiBusy && (busy || (!text.trim() && !attachments.length) || !!unknown || upload !== null)} onSend={() => aiBusy ? void stop() : void send()}/></div></div>}</section></SplitPane>
+    <Dialog open={createOpen} title={t('New conversation')} onClose={() => !busy && setCreateOpen(false)}><p className="dialog-description">{t('Name this new scene and chat.')}</p><label htmlFor="new-title">{t('CONVERSATION NAME')}</label><Input id="new-title" value={title} onChange={event => setTitle(event.target.value)} placeholder={t('A new beginning')} disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && title.trim()) void create(); }}/><footer><Button onClick={() => setCreateOpen(false)}>{t('Cancel')}</Button><Button className="primary" disabled={busy || !title.trim()} onClick={() => void create()}>{t('Create')}</Button></footer></Dialog>
+    <Dialog open={!!choice} title={choice?.action === 'edit' ? t('Edit message in a new chat') : t('Change history in a new chat')} onClose={() => !busy && !uploading.current && setChoice(null)}><p className="dialog-description">{t('The original chat remains available.')}</p>{choice?.action === 'edit' ? <><textarea className="history-editor" rows={7} value={replacement} onChange={event => setReplacement(event.target.value)}/>{attachmentPicker(true)}{upload !== null && <progress max={1} value={upload}/>}<AttachmentList client={bridge.current!} attachments={editAttachments} disabled={busy || upload !== null} onRemove={id => !uploading.current && setEditAttachments(editAttachments.filter(a => a.id !== id))} onInsert={a => setReplacement(replacement + "\n" + attachmentImageMarkdown(a.name, a.id))}/></> : <div className="history-excerpt"><MessageMarkdown text={choice?.entry.message.text ?? ''} client={bridge.current!} attachments={choice?.entry.message.attachments}/></div>}<footer><Button disabled={upload !== null} onClick={() => setChoice(null)}>{t('Cancel')}</Button>{choice?.action === 'delete' && <Button onClick={() => choice && void changeHistory(choice,'truncate')}>{t('Delete from here')}</Button>}<Button className="primary" disabled={busy || (choice?.action === 'edit' && (!replacement.trim() && !editAttachments.length) || upload !== null)} onClick={() => choice && void changeHistory(choice)}>{choice?.action === 'edit' ? t('Save as new chat') : t('Create new chat')}</Button></footer></Dialog>
   </>;
 }
-createRoot(document.getElementById('root')!).render(<Chat/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><Chat/></NotificationProvider>);

@@ -1,8 +1,8 @@
 import { displayProviderError } from './provider-errors';
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useState } from 'react';
 import { BridgeError, type Client, type CredentialAction, type CredentialEntry, type CredentialPage } from '@rintawa/bridge';
-import { Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
+import { Button, Dialog, Icon, Input, Notice, Status } from '@rintawa/ui';
 export type Credential = CredentialEntry;
 export type KeyChoice = { value: string; id?: string | null; preview?: string; bound?: boolean };
 export const credentialSlot = (id: string, localOnly = false) => `shared.${localOnly ? 'local' : 'global'}.ai.connection_${id.replaceAll('-', '')}.api_key`;
@@ -71,11 +71,12 @@ export function ApiKeyField({client, id, localOnly, label, choice, onChange, dis
     void mutate({action:'select',id:entryId},()=>onChange({value:'',id:entryId,bound:true}));
   };
   const status = <>
-    {error && error !== 'stale' && <Status error>{error === 'permission-denied'
-      ? t('Allow this settings panel to manage keys for its providers.')
-      : error.endsWith('. Checking saved keys before another change.')
+    {error === 'permission-denied' && <Status error>{t('Allow this settings panel to manage keys for its providers.')}</Status>}
+    {error && error !== 'stale' && error !== 'permission-denied' && <Notice level="error" message={
+      error.endsWith('. Checking saved keys before another change.')
         ? t('{error}. Checking saved keys before another change.', {error:displayProviderError(error.slice(0,-'. Checking saved keys before another change.'.length))})
-        : displayProviderError(error)}</Status>}
+        : displayProviderError(error)
+    } />}
     {(error === 'permission-denied' || error === 'stale') && <Button disabled={disabled || busy} onClick={() => void client.request('ui.request-permissions', {
       reuseAcrossScopes: !localOnly, components: [
         {componentId: 'settings', runtime: ['secret-prompt', 'credential-manage']},

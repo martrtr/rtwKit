@@ -1,7 +1,7 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { type AssetRef, type Client } from '@rintawa/bridge';
-import { AssetImage, Button, MAX_PREVIEW_BYTES, uploadAsset } from '@rintawa/ui';
+import { Notice, AssetImage, Button, MAX_PREVIEW_BYTES, uploadAsset } from '@rintawa/ui';
 import { MediaStatus } from './MediaStatus';
 
 export type Attachment = { id: string; name: string; reference: AssetRef };
@@ -50,7 +50,7 @@ function AttachmentDownload({ client, attachment }: { client: Client; attachment
     } catch(error) { setError(error instanceof Error?error.message:'Download failed.'); }
     finally { setDownloading(false); }
   };
-  return <><Button disabled={downloading} onClick={()=>void download()}>{t('Download')}</Button>{error&&<span role="alert">{error}</span>}</>;
+  return <><Button disabled={downloading} onClick={()=>void download()}>{t('Download')}</Button>{error&&<Notice level="error" message={t(error)} />}</>;
 }
 
 export function AttachmentImage({ client, attachment, alt, showLabel = true, downloadable = true }: { client: Client; attachment: Attachment; alt: string; showLabel?: boolean; downloadable?: boolean }) {

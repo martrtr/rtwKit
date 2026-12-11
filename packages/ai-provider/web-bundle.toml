@@ -3,4 +3,4 @@ title = "Ai Provider"
 launchable = false
 [[contributions]]
 point = "rintawa/ui/settings/sections/v1"
-payload = '{"id":"ai","title":"Ai Provider","order":20}'
+payload = '{"id":"ai","title":"Ai Provider","order":20,"translations":{"ru":"ИИ-провайдер","de":"KI-Anbieter","fr":"Fournisseur d’IA","es":"Proveedor de IA","pt-BR":"Provedor de IA","zh-Hans":"AI 提供商","ja":"AI プロバイダー"}}'

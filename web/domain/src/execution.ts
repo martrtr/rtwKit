@@ -74,7 +74,8 @@ export class ExecutionClient {
     // Existing bounded cleanup handling; this does not start/replay a run.
     await this.domain.release({ operation: operation.operation, itemIds: [] });
   }
-  async wait(operation: ExecutionOperation, signal?: AbortSignal, progress?: (row: ExecutionProgress) => void): Promise<ExecutionReport> {
+  /** Follows progress on a borrowed handle; the caller owns recovery and release. */
+  async observe(operation: ExecutionOperation, signal?: AbortSignal, progress?: (row: ExecutionProgress) => void): Promise<ExecutionReport> {
     let after: string | null = null, delivered = -1n;
     const deadline = performance.now() + operation.deadlineMillis + 30_000;
     for (;;) {

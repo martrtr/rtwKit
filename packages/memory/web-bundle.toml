@@ -3,4 +3,4 @@ title = "Psychology"
 launchable = false
 [[contributions]]
 point = "rintawa/character/detail-views/v1"
-payload = '{"id":"psychology","label":"Psychology","order":20,"scope":"world"}'
+payload = '{"id":"psychology","label":"Psychology","order":20,"scope":"world","translations":{"ru":"Психология","de":"Psychologie","fr":"Psychologie","es":"Psicología","pt-BR":"Psicologia","zh-Hans":"心理","ja":"心理"}}'

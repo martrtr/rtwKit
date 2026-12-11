@@ -38,3 +38,6 @@
 .package-pane-handle:is(:hover,:focus-visible,:active)::after{width:2px;background:var(--rtw-accent)}
 
 .packages-loading{flex:1;display:grid;place-content:center}
+
+.packages-error { min-width: 0; max-height: 30dvh; overflow: auto; align-items: flex-start; }
+.packages-error > span { min-width: 0; overflow-wrap: anywhere; }

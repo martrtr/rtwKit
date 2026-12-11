@@ -50,3 +50,15 @@ test('readLayout rejects cross-World and host-scope layouts, including mixed gri
   assert.deepEqual(readLayout(empty, worldId), empty);
   assert.equal(readLayout(empty, 'invalid'), null);
 });
+
+test('layout rejects arrays in enum fields without coercion', () => {
+  const orientation = layout();
+  orientation.dockview.grid.orientation = ['HORIZONTAL'];
+  assert.equal(readLayout(orientation, worldId), null);
+  const renderer = layout();
+  renderer.dockview.panels.panel.renderer = ['always'];
+  assert.equal(readLayout(renderer, worldId), null);
+  const header = layout();
+  header.dockview.grid.root.data[0].data.headerPosition = ['top'];
+  assert.equal(readLayout(header, worldId), null);
+});

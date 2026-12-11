@@ -76,7 +76,13 @@ export class DomainClient {
       }
     }
   }
+  /** Takes ownership of the handle. Releasing it does not cancel admitted work. */
   async wait(operation: Operation, signal?: AbortSignal, onText?: (text: string) => void): Promise<OperationStatus> {
+    try { return await this.observe(operation, signal, onText); }
+    finally { void this.release(operation).catch(() => {}); }
+  }
+  /** Observes a borrowed handle. The caller must release it when done. */
+  async observe(operation: Operation, signal?: AbortSignal, onText?: (text: string) => void): Promise<OperationStatus> {
     let previous = '';
     for (;;) {
       cancelled(signal);
@@ -96,8 +102,6 @@ export class DomainClient {
         }
         await pause(signal); continue;
       }
-      // The UI already knows this terminal outcome even if cleanup's reply is lost.
-      void this.release(operation).catch(() => {});
       return status;
     }
   }

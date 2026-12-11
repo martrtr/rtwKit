@@ -120,3 +120,6 @@
 .context-history summary { cursor: pointer; }
 .context-history > div { border-bottom: 1px solid var(--rtw-border); padding-block: .5rem; }
 .context-history p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: .25rem; }
+
+.attachment-status { flex-wrap: wrap; min-width: 0; }
+.attachment-status > span { min-width: 0; }

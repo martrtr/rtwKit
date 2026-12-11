@@ -1,4 +1,4 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import {labels as objectLabels} from '@rintawa/ui/catalogs';
 import { ExtractionControls, type ExtractionState } from './ExtractionControls';
 import { ScenePsychologyControls } from './ScenePsychologyControls';
@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
 import { DomainClient, DomainError, type Operation } from '@rintawa/domain';
-import { AssetImage, Button, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, AssetImage, Button, Status, formatError } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { EmotionMap, RelationshipGraph } from './PsychologyVisuals';
@@ -376,7 +376,7 @@ function App() {
     let operation: Operation | undefined; let outcomeKnown = false; setNotice('Saving…');
     try {
       check(); operation = await domain.begin(method, args); check();
-      const result = await domain.wait(operation, abort.current?.signal); check();
+      const result = await domain.observe(operation, abort.current?.signal); check();
       if (result.status === 'unknown') { setUnknown(capture); setNotice('The result could not be confirmed. Check saved state before continuing.'); return false; }
       outcomeKnown = true;
       if (result.status === 'failed') { setNotice(''); throw new Error(result.reason); }
@@ -490,7 +490,7 @@ function App() {
   return <main className="memory">
     {!player&&<nav className="psy-navigation" aria-label={t('Psychology sections')} role="tablist">{(['overview','personality','cognition','memory'] as const).map(tab=><button key={tab} role="tab" aria-selected={section===tab} disabled={authoring||editMode||psychEditing||!!unknown} onClick={()=>setSection(tab)}>{t(tab==='overview'?'Overview':tab==='cognition'?'Mind':tab[0].toUpperCase()+tab.slice(1))}</button>)}</nav>}
     {!ready && <Status>{t('Connecting…')}</Status>}{notice && <Status>{t(notice)}</Status>}
-    {Object.entries(errors).filter(([, error]) => error).map(([key, error]) => <Status key={key} error>{t(key.startsWith('Memory ') ? 'Could not load a memory' : key)}: {t(error)}</Status>)}
+    {Object.entries(errors).filter(([, error]) => error).map(([key, error]) => <Notice key={key} level="error" message={t('{label}: {error}', {label:t(key.startsWith('Memory ') ? 'Could not load a memory' : key),error:formatError(error, undefined, t)})} />)}
     {Object.values(errors).some(Boolean) && <Button disabled={locked || editing.current} onClick={() => void run(refresh)}>{t('Retry loading')}</Button>}
     {unknown && <section className="memory-unknown"><h2>{t('Check an unconfirmed change')}</h2><p>{t('Do not repeat the change until you have checked the saved state.')}</p><div className="actions"><Button disabled={busy} onClick={() => void run(() => reconcile(unknown))}>{t('Check saved state')}</Button><Button disabled={busy || !unknown.reconciled} onClick={() => { setUnknown(null); setNotice('Saved state reviewed. Your next change will be a new action.'); }}>{t('I have reviewed it')}</Button></div><details><summary>{t('Operation details')}</summary><small>{JSON.stringify(unknown)}</small></details></section>}
     {ready&&section==='overview'&&<>
@@ -539,7 +539,7 @@ function App() {
       }}><option value="">{t('Choose conversation')}</option>{conversationId && !chats.items.some(c => c.id === conversationId) && <option value={conversationId}>{t('Current conversation')}</option>}{chats.items.map(item => <option key={item.id} value={item.id}>{item.conversation.title}</option>)}</select></label>
       {chats.next && <Button disabled={pairLocked} onClick={() => void run(async () => { await loadChats(chats.next!); })}>{t('Load more conversations')}</Button>}
     </nav>
-    {enrollmentPolicyError && <section><Status error>{t('Automatic default policy unavailable: {error}. Existing subscription controls remain available.', {error: enrollmentPolicyError})}</Status><Button disabled={pairLocked} onClick={() => void run(async () => { await loadEnrollmentPolicy(); })}>{t('Retry policy read')}</Button></section>}
+    {enrollmentPolicyError && <section><Status error>{t('Automatic default policy unavailable: {error}. Existing subscription controls remain available.', {error: formatError(enrollmentPolicyError, undefined, t)})}</Status><Button disabled={pairLocked} onClick={() => void run(async () => { await loadEnrollmentPolicy(); })}>{t('Retry policy read')}</Button></section>}
     {(enrollmentPolicy || conversationId) && <details className="memory-setup">
       <summary><span>{t('Scene psychology settings')}</span>{enrollmentPolicy && <span className="memory-auto-state" data-enabled={enrollmentPolicy.enabled}>{enrollmentPolicy.enabled? t('Automatic on') : t('Automatic off')}</span>}</summary>
       <div className="memory-advanced-content">
@@ -560,4 +560,4 @@ function App() {
     </details>}
   </main>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

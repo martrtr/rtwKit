@@ -12,3 +12,17 @@ test('UI errors share actionable wording without altering outcome or authored te
   assert.equal(userError('Saved replies remain in the chat.'),'Saved replies remain in the chat.');
   assert.equal(userError(undefined),'Operation unavailable.');
 });
+
+test('localized errors keep machine codes and long authored text readable', async () => {
+  const {formatError} = await import('../src/errors.ts');
+  const {supportedLocales} = await import('../../bridge/src/locale.ts');
+  assert.equal(formatError('TypeError: Failed to fetch', 'ru'), 'Сервис временно недоступен.');
+  assert.equal(formatError('Error: permission-denied', 'ja'), 'この操作には権限が必要です。');
+  for (const locale of supportedLocales) {
+    const text = formatError('new-provider-error', locale);
+    assert.ok(text.includes('new-provider-error'));
+    assert.notEqual(text, 'new-provider-error');
+  }
+  const authored = '<name> 東京 😀'.repeat(100);
+  assert.equal(formatError(authored, 'de'), authored);
+});

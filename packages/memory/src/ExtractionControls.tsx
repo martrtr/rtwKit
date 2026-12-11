@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import {useEffect,useState} from 'react';
 import {Button} from '@rintawa/ui';
 export type ExtractionSettings={enabled:boolean;batchSize:number;maxRecords:number;maxBodyBytes:number;instructions:string};

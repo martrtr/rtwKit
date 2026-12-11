@@ -1,5 +1,5 @@
 import { getLocale } from '@rintawa/bridge';
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 
 export type ModelChoice = { id: string; name?: string; ownedBy?: string; contextLength?: number };
 

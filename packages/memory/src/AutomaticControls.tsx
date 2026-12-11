@@ -1,4 +1,4 @@
-import { t } from '@rintawa/ui/i18n';
+import { t } from './i18n.ts';
 import { useEffect, useState } from 'react';
 import { Button } from '@rintawa/ui';
 export type AutomaticStatus = { enabled: boolean; targetMessages: number; report: null | { entryId: string; status?: 'pending'; result?: { status: string; reason?: string; available?: number; target?: number } } };

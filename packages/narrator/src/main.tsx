@@ -1,9 +1,9 @@
-import { t, useLocale } from '@rintawa/ui/i18n';
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, decodeBytes, type AssetRef, type Client, type Caller } from '@rintawa/bridge';
+import { connectPanel, type AssetRef, type Client, type Caller } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { FileInput, AssetImage, uploadImage, Button, Status } from '@rintawa/ui';
+import { NotificationProvider, readTextAsset, Notice, FileInput, AssetImage, uploadImage, Button, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { importNeedsReview, setupError, startRequirements, type StartRequirement } from './setup-validation';
@@ -14,19 +14,12 @@ type Lore=Record<string,unknown>&{id:string;name:string;content:AssetRef|null;en
 type Story={narrator:Narrator;scenario:AssetRef|null;openings:{id:string;text:AssetRef|null;groupOnly:boolean}[];lore:Lore[];source:Record<string,unknown>|null;report:{unsupported?:string[];requiresReview?:boolean}};
 type Draft={title:string;story:Story;player:Profile;openingId:string|null;sceneDescription:string;acceptedLimitations:boolean};
 type Setup={revision:string;phase:'draft'|'finalizing'|'ready';draftRef:AssetRef|null;frozenSnapshotRef:AssetRef|null;reservedIds:{context:string}|null};
-type Field={id:string;kind:string;mediaType?:string};
 type Source={provider:Caller;name:string;extensions:string[]};
 type NativeProfile={revision:string;promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null;openingsRef:AssetRef|null;source:unknown};
 type Native={id:string;profile:NativeProfile;world:{revision:string;narratorId:string;playerId:string;initialContextId:string;scenario:AssetRef|null}};
 const player=():Profile=>({revision:'0',name:'You',description:null,personality:null,portrait:null});
 const blank=():Draft=>({title:'New story',story:{narrator:{name:'Narrator',description:null,personality:null,portrait:null,promptName:null,instructions:null,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[],lore:[],source:null,report:{unsupported:[]}},player:player(),openingId:null,sceneDescription:'',acceptedLimitations:false});
 const labels:Record<string,string>={name:'Name',description:'Description',personality:'Personality',portrait:'Portrait',instructions:'Narrator instructions',postHistoryInstructions:'Instructions after the conversation',dialogueExamples:'Example dialogue',scenario:'Story premise'};
-async function readDocument(client:Client,ref:AssetRef):Promise<string>{
-  const size=Number(ref.size);if(!Number.isSafeInteger(size)||size<=0||size>4*1024*1024)throw Error('Document exceeds the supported size.');
-  const handle=await client.request('asset-store.open-asset',{reference:ref});const chunks:Uint8Array[]=[];let total=0;
-  try{for(;;){const b=decodeBytes(await client.request('asset-store.read-asset',{handle,maximumBytes:32768}));if(!b.length)break;total+=b.length;if(total>size)throw Error('Invalid document size.');chunks.push(b);}}finally{await client.request('asset-store.close-asset',{handle});}
-  if(total!==size)throw Error('Incomplete document.');const bytes=new Uint8Array(total);let offset=0;for(const b of chunks){bytes.set(b,offset);offset+=b.length;}return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-}
 async function execute(domain:DomainClient,method:string,args:Record<string,unknown>,signal:AbortSignal):Promise<Record<string,unknown>>{
   const op=await domain.request<{operation:string}>(method,args,signal);if(typeof op.operation!=='string')throw Error('Invalid operation.');
   try{for(;;){if(signal.aborted)throw new DOMException('View closed','AbortError');const s=await domain.request<Record<string,unknown>>('status',{operation:op.operation},signal);if(s.status==='committed')return s;if(s.status==='failed')throw Error(String(s.reason));if(s.status==='unknown')throw Error('Outcome unknown. Read the World before continuing.');if(s.status!=='pending')throw Error('Invalid operation status.');await new Promise(resolve=>setTimeout(resolve,40));}}finally{await domain.request('release',{operation:op.operation}).catch(()=>{});}
@@ -34,7 +27,7 @@ async function execute(domain:DomainClient,method:string,args:Record<string,unkn
 function App(){
   useLocale();
   const client=useRef<Client|null>(null),domain=useRef<DomainClient|null>(null),abort=useRef(new AbortController());
-  const [setup,setSetup]=useState<Setup|null>(null),[draft,setDraft]=useState<Draft>(blank),[texts,setTexts]=useState<Record<string,string>>({}),[fields,setFields]=useState<Field[]>([]);
+  const [setup,setSetup]=useState<Setup|null>(null),[draft,setDraft]=useState<Draft>(blank),[texts,setTexts]=useState<Record<string,string>>({});
   const [sources,setSources]=useState<Source[]>([]),[source,setSource]=useState(0),[step,setStep]=useState(0),[busy,setBusy]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [native,setNative]=useState<Native|null>(null),[openingPreview,setOpeningPreview]=useState('');
   const [narratorCharacter,setNarratorCharacter]=useState<Profile|null>(null);
@@ -44,11 +37,14 @@ function App(){
   useEffect(()=>{if(focusField.current){document.getElementById(focusField.current)?.focus();focusField.current=null;}},[step]);
   const correct=(requirement:StartRequirement)=>{focusField.current=requirement.field??null;setStep(requirement.step);};
   const live=()=>!abort.current.signal.aborted;
+  const readDocument=(client: Client, reference: AssetRef)=>readTextAsset(client, reference, {
+    mediaTypes: ['text/plain', 'application/json'], maximumBytes: 4 * 1024 * 1024, signal: abort.current.signal,
+  });
   const readTexts=async(d:Draft)=>{const result:Record<string,string>={};for(const [prefix,p]of [['narrator',d.story.narrator],['player',d.player]]as const){for(const key of ['description','personality']as const){result[`${prefix}.${key}`]=p[key]?await readDocument(client.current!,p[key]!):'';}}for(const key of ['instructions','postHistoryInstructions','dialogueExamples']as const){result[key]=d.story.narrator[key]?await readDocument(client.current!,d.story.narrator[key]!):'';}result.scenario=d.story.scenario?await readDocument(client.current!,d.story.scenario):'';const custom=d.story.openings.find(o=>o.id==='custom');if(custom?.text)result.customOpening=await readDocument(client.current!,custom.text);if(live())setTexts(result);};
   const openChat=async(id:string)=>{const c=new DomainClient(client.current!,'rintawa/chat/v1');const target=await c.request<{instanceId:string;componentId:string}>('describe');await client.current!.openView(target,{state:{conversationId:id}});};
   const refresh=async()=>{const r=await domain.current!.request<{setup:Setup;world:{initialContextId:string}|null}>('get-setup');setSetup(r.setup);return r;};
   const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');setNotice('');try{await fn();}catch(e){if(live())setError(e instanceof Error?e.message:String(e));}finally{if(live())setBusy(false);}};
-  useEffect(()=>{void connectPanel().then(async c=>{if(!live()){c.dispose();return;}client.current=c;domain.current=new DomainClient(c,'rintawa/narrator/v1');const characters=new DomainClient(c,'rintawa/character/v2');const descriptor=await characters.request<{fields:Field[]}>('describe-editor');setFields(descriptor.fields);const r=await refresh();
+  useEffect(()=>{void connectPanel().then(async c=>{if(!live()){c.dispose();return;}client.current=c;domain.current=new DomainClient(c,'rintawa/narrator/v1');const characters=new DomainClient(c,'rintawa/character/v2');const r=await refresh();
     if(r.setup.phase==='ready'){
       const state=await c.getState();if(!state.editor&&r.world){await openChat(r.world.initialContextId);return;}
       const n=await domain.current.request<Native>('get-narrator');const character=await characters.request<{profile:Profile}>('get',{itemId:n.world.narratorId});const p=await characters.request<{profile:Profile}>('get',{itemId:n.world.playerId});const d=blank();d.story.narrator={name:character.profile.name,description:character.profile.description,personality:character.profile.personality,portrait:character.profile.portrait,promptName:n.profile.promptName,instructions:n.profile.instructions,postHistoryInstructions:n.profile.postHistoryInstructions,dialogueExamples:n.profile.dialogueExamples};d.player=p.profile;d.story.scenario=n.world.scenario;setDraft(d);setNative(n);setNarratorCharacter(character.profile);await readTexts(d);setStep(1);
@@ -79,7 +75,24 @@ function App(){
     }
   };
   const setProfile=(prefix:'narrator'|'player',patch:Partial<Profile>)=>setDraft(d=>prefix==='narrator'?{...d,story:{...d.story,narrator:{...d.story.narrator,...patch}}}:{...d,player:{...d.player,...patch}});
-  const characterFields=(prefix:'narrator'|'player')=>{const profile=prefix==='narrator'?draft.story.narrator:draft.player;return fields.map(field=>field.kind==='text'?<label key={field.id}>{t(labels[field.id]??field.id)}<input id={`${prefix}-name`} required aria-invalid={!profile.name.trim()} disabled={busy} value={profile.name} maxLength={512} onChange={e=>setProfile(prefix,{name:e.target.value})}/></label>:field.kind==='long-text-asset'?<label key={field.id}>{t(labels[field.id]??field.id)}<textarea disabled={busy} value={texts[`${prefix}.${field.id}`]??''} onChange={e=>setTexts(t=>({...t,[`${prefix}.${field.id}`]:e.target.value}))}/></label>:field.kind==='image-asset'?<label key={field.id}>{t(labels[field.id]??field.id)}<FileInput accept={field.mediaType} disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void run(async()=>{const portrait=await uploadImage(client.current!,file);setProfile(prefix,{portrait});});}}/>{profile.portrait&&<AssetImage client={client.current!} reference={profile.portrait} alt={t('Character portrait')} className="portrait-preview" />}</label>:null);};
+  const characterFields = (prefix: 'narrator' | 'player') => {
+    const profile = prefix === 'narrator' ? draft.story.narrator : draft.player;
+    return <>
+      <label>{t('Name')}<input id={`${prefix}-name`} required aria-invalid={!profile.name.trim()} maxLength={512}
+        disabled={busy} value={profile.name} onChange={event => setProfile(prefix, { name: event.target.value })} /></label>
+      {(['description', 'personality'] as const).map(field => {
+        const key = `${prefix}.${field}`;
+        return <label key={field}>{t(labels[field])}<textarea disabled={busy} value={texts[key] ?? ''}
+          onChange={event => setTexts(previous => ({ ...previous, [key]: event.target.value }))} /></label>;
+      })}
+      <label>{t('Portrait')}<FileInput accept="image/png" disabled={busy} onChange={event => {
+        const file = event.target.files?.[0]; event.target.value = '';
+        if (file) void run(async () => setProfile(prefix, { portrait: await uploadImage(client.current!, file) }));
+      }} />
+        {profile.portrait && <AssetImage client={client.current!} reference={profile.portrait} alt={t('Character portrait')} className="portrait-preview" />}
+      </label>
+    </>;
+  };
   const textField=(id:string)=><label key={id}>{t(labels[id]??id)}<textarea disabled={busy} value={texts[id]??''} onChange={e=>setTexts(t=>({...t,[id]:e.target.value}))}/></label>;
   const ready=setup?.phase==='ready';
   const openingStep=setup?.phase==='draft'&&step===4;
@@ -98,7 +111,7 @@ function App(){
     setNative(await domain.current!.request<Native>('get-narrator'));setDraft(d);setNotice('Changes saved.');
   };
   const preview=async(id:string|null)=>{setOpeningPreview('');const o=draft.story.openings.find(o=>o.id===id);if(o?.text){const raw=await readDocument(client.current!,o.text);setOpeningPreview(raw.replace(/\{\{(narrator\.name|player\.name|defaults)\}\}/g,(_,token)=>token==='narrator.name'?(draft.story.narrator.promptName||draft.story.narrator.name):token==='player.name'?draft.player.name:''));}};
-  return <main className="narrator-app"><h1>{ready? t('Narrator') : t('Create your story')}</h1>{error&&!openingStep&&<Status error>{t(setupError(error))}</Status>}{notice&&<Status>{t(notice)}</Status>}{busy&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
+  return <main className="narrator-app"><h1>{ready? t('Narrator') : t('Create your story')}</h1><Notice level="error" message={error ? t(setupError(error)) : ''} />{notice&&<Status>{t(notice)}</Status>}{busy&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
     <nav className="setup-tabs">{(ready?['Narrator','Story','Player']:['Source','Narrator','Story','Player','Opening']).map((name,i)=>{const value=ready?i+1:i;return <Button key={name} disabled={busy} className={step===value?'primary':''} onClick={()=>{setStep(value);if(value===4)void run(()=>preview(draft.openingId));}}>{t(name)}</Button>;})}</nav>
     <section className="setup-section">
       {step===0&&<>
@@ -124,11 +137,10 @@ function App(){
           {busy&&<Status>{t('Please wait for the current operation to finish.')}</Status>}
         </div>
         {importReview()}
-        {error&&<Status error>{t(setupError(error))}</Status>}
         <Button className="primary" aria-describedby="start-story-requirements" disabled={busy||requirements.length>0} onClick={()=>void run(start)}>{t('Start story')}</Button>
         <p className="setup-note">{t('A story title and both names are required. Descriptions, instructions and an opening are optional.')}</p>
       </section></>}
     </section><div className="setup-actions">{ready?<><Button disabled={busy} className="primary" onClick={()=>void run(saveNative)}>{t('Save changes')}</Button><Button disabled={busy} onClick={()=>void run(()=>openChat(native!.world.initialContextId))}>{t('Return to chat')}</Button></>:<><Button disabled={busy} onClick={()=>void run(async()=>{await save();})}>{t('Save draft')}</Button>{step<4&&<Button disabled={busy} onClick={()=>void run(async()=>{await save();setStep(s=>s+1);})}>{t('Next')}</Button>}</>}</div>
   </>}</main>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

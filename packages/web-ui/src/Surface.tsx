@@ -1,12 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { type RootBridge, type View, type ViewState } from '@rintawa/bridge';
 import { Button, Dialog, Icon, userError } from '@rintawa/ui';
-import { t, useLocale } from '@rintawa/ui/i18n';
-
-export function selectedView(views: View[], scope: string | null, contract: string): View | null {
-  const candidates=views.filter(view=>view.worldId===scope&&view.provides.some(p=>p.id===contract&&p.version===1&&p.selected));
-  return candidates.length===1?candidates[0]:null;
-}
+import { t, useLocale } from './i18n.ts';
 
 /** An exact UI binding, independent of Home, Dockview or modal chrome. */
 export function Surface({bridge,view,label,state,unavailable,onClose}:{bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void}) {
