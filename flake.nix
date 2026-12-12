@@ -34,6 +34,10 @@
               rustToolchain
               pkgs.nodejs_24
               pkgs.llvmPackages.lld
+              pkgs.python3
+              pkgs.git
+              pkgs.bash
+              pkgs.curl
             ];
           };
         });

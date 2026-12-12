@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 spec = importlib.util.spec_from_file_location('local_run', Path(__file__).with_name('local-run.py'))
@@ -16,6 +16,163 @@ spec.loader.exec_module(local)
 
 
 class LocalRunTests(unittest.TestCase):
+    def test_watch_detects_new_changed_and_deleted_sources_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local.run(['git', 'init', '-q'], cwd=root)
+            (root / 'target').mkdir()
+            (root / 'packages').mkdir()
+            initial = local.watch_snapshot(root)
+            (root / 'target/output').touch()
+            self.assertEqual(initial, local.watch_snapshot(root))
+            source = root / 'packages/new.ts'
+            source.touch()
+            added = local.watch_snapshot(root)
+            self.assertNotEqual(initial, added)
+            source.write_text('export const value = 1;')
+            self.assertNotEqual(added, local.watch_snapshot(root))
+            source.unlink()
+            self.assertEqual(initial, local.watch_snapshot(root))
+
+    def test_shell_update_respects_disabled_and_replaced_selections(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(local, 'run') as run:
+            home = Path(directory)
+            (home / 'profiles').mkdir()
+            profile = home / 'profiles/baseline.toml'
+            for selection in ('', 'artifact="other"', 'artifact="old"\nenabled=false', 'artifact="old"'):
+                profile.write_text('[[activations]]\nsubject="rintawa.rtwkit.web-ui"\n' + selection if selection else '')
+                local.update_shell('core', home, home, 'old')
+            run.assert_called_once_with(['core', '--home', home, 'install', home / 'web-ui.rtw'], capture=True)
+
+    def test_watch_recovers_after_build_failure_and_stops_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = Mock()
+            host.poll.return_value = None
+            snapshots = iter([0, 0, 1, 1, 1, 2, 2, 2])
+            def snapshot(path):
+                if path == root:
+                    return 0
+                return next(snapshots)
+            def build(*args):
+                if build.calls == 1:
+                    build.calls += 1
+                    raise RuntimeError('compile failed')
+                (root / 'sources.json').write_text(json.dumps({'artifacts': {'web-ui.rtw': str(build.calls)}}))
+                build.calls += 1
+                return root
+            build.calls = 0
+            with (patch.dict(local.os.environ), patch.object(local.signal, 'signal'),
+                  patch.object(local.time, 'sleep'), patch.object(local, 'ROOT', root / 'kit'),
+                  patch.object(local, 'watch_snapshot', side_effect=snapshot),
+                  patch.object(local, 'build_core', return_value='core') as cargo,
+                  patch.object(local, 'build_kit', side_effect=build),
+                  patch.object(local, 'sync_home') as sync,
+                  patch.object(local.subprocess, 'Popen', return_value=host) as launch,
+                  patch.object(local, 'update_shell', side_effect=KeyboardInterrupt) as update):
+                local.watch_app(root, 'app-dev', root)
+            cargo.assert_called_once()
+            sync.assert_called_once()
+            launch.assert_called_once()
+            update.assert_called_once_with('core', root, root, '0')
+            host.send_signal.assert_called_once_with(local.signal.SIGINT)
+            host.wait.assert_called_once()
+
+    def test_runtime_environment_does_not_invalidate_production_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "test"\n')
+            with patch.dict(local.os.environ, {'NODE_ENV': 'development', 'RUST_LOG': 'info'}, clear=True):
+                preview = local.build_environment(root)
+            with patch.dict(local.os.environ, {'NODE_ENV': 'production', 'RUST_LOG': 'debug', 'RUST_BACKTRACE': '1'}, clear=True):
+                runtime = local.build_environment(root)
+            self.assertEqual(preview['NODE_ENV'], 'production')
+            self.assertEqual(local.build_variables(preview), local.build_variables(runtime))
+            self.assertNotEqual(local.build_variables(runtime),
+                                local.build_variables({**runtime, 'RUSTFLAGS': '-C target-cpu=native'}))
+
+    def test_package_fingerprints_follow_local_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory).resolve()
+            locations = ['packages/chat', 'packages/web-ui', 'packages/tavern',
+                         'crates/shared', 'crates/leaf', 'tools/registry-tool']
+            for location in locations:
+                (kit / location).mkdir(parents=True)
+            for location in ('packages/chat', 'packages/tavern'):
+                (kit / location / 'Cargo.toml').touch()
+            for location in ('packages/chat', 'packages/web-ui'):
+                (kit / location / 'package.json').touch()
+            configs = [kit / f'packages/{slug}/rtwkit.toml' for slug in ('chat', 'web-ui', 'tavern')]
+            metadata = {'packages': [
+                {'manifest_path': str(kit / location / 'Cargo.toml'),
+                 'dependencies': [{'path': str(kit / dependency)} for dependency in dependencies]}
+                for location, dependencies in (
+                    ('packages/chat', ['crates/shared']), ('crates/shared', ['crates/leaf']),
+                    ('crates/leaf', []), ('packages/tavern', []), ('tools/registry-tool', []))]}
+            files = {'packages/chat/src/main.tsx': 'a', 'packages/web-ui/src/App.tsx': 'b',
+                     'crates/leaf/src/lib.rs': 'c', 'web/ui/src/style.css': 'd',
+                     'scripts/preview/Preview.tsx': 'e', 'Cargo.lock': 'f'}
+            baseline = local.package_inputs(kit, configs, metadata, files, {})
+            for name, affected in (
+                    ('packages/chat/src/main.tsx', {'chat.rtw'}),
+                    ('packages/web-ui/src/App.tsx', {'web-ui.rtw'}),
+                    ('crates/leaf/src/lib.rs', {'chat.rtw'}),
+                    ('web/ui/src/style.css', {'chat.rtw', 'web-ui.rtw'}),
+                    ('scripts/preview/Preview.tsx', set()),
+                    ('Cargo.lock', {'chat.rtw', 'web-ui.rtw', 'tavern.rtw'})):
+                updated = local.package_inputs(kit, configs, metadata, {**files, name: 'new'}, {})
+                self.assertEqual({slug for slug in baseline if baseline[slug] != updated[slug]}, affected)
+
+    def test_build_kit_reuses_artifacts_and_rebuilds_corrupt_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory)
+            (kit / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "test"\n')
+            for slug in ('chat', 'web-ui'):
+                package = kit / 'packages' / slug
+                package.mkdir(parents=True)
+                (package / 'rtwkit.toml').write_text('[package]\nversion = "0.1.0"\n')
+            files = {'packages/chat/src/main.tsx': 'a', 'packages/web-ui/src/App.tsx': 'b'}
+            builds = []
+            fail = False
+
+            def run(args, **kwargs):
+                args = list(map(str, args))
+                if args[1:2] == ['metadata']:
+                    return json.dumps({'target_directory': str(kit / 'target'), 'packages': []})
+                if args[1:2] == ['build-package']:
+                    slug, output = args[3:5]
+                    builds.append(slug)
+                    (Path(output) / (slug + '.rtw')).write_bytes(files[f'packages/{slug}/src/' +
+                                                                  ('main.tsx' if slug == 'chat' else 'App.tsx')].encode())
+                    if fail:
+                        raise RuntimeError('failed build')
+                return 'test-toolchain'
+
+            with patch.object(local, 'run', side_effect=run), patch.object(local, 'source_files', side_effect=lambda _: dict(files)):
+                output = local.build_kit(None, kit, selected='chat')
+                local.build_kit(None, kit, selected='web-ui')
+                local.build_kit(None, kit, selected='chat')
+                self.assertEqual(builds, ['chat', 'web-ui'])
+                state = (output / 'sources.json').read_bytes()
+                self.assertEqual((output / 'chat.rtw').read_bytes(), b'a')
+
+                files['packages/chat/src/main.tsx'] = 'changed'
+                fail = True
+                with self.assertRaisesRegex(RuntimeError, 'failed build'):
+                    local.build_kit(None, kit, selected='chat')
+                self.assertEqual((output / 'chat.rtw').read_bytes(), b'a')
+                self.assertEqual((output / 'sources.json').read_bytes(), state)
+                fail = False
+                local.build_kit(None, kit, selected='chat')
+                local.build_kit(None, kit, selected='web-ui')
+                self.assertEqual(builds, ['chat', 'web-ui', 'chat', 'chat'])
+                self.assertEqual((output / 'chat.rtw').read_bytes(), b'changed')
+                (output / 'chat.rtw').write_bytes(b'corrupt')
+                local.build_kit(None, kit, selected='chat')
+                self.assertEqual(builds[-1], 'chat')
+                self.assertEqual((output / 'chat.rtw').read_bytes(), b'changed')
+                self.assertFalse((output / 'TextRoleplay.rtw').exists())
+
     def package(self, home, subject, name, components=''):
         path = home / (name + '.rtw')
         with zipfile.ZipFile(path, 'w') as archive:

@@ -44,6 +44,9 @@
     "packages/execution/**/*.ts",
     "packages/execution/**/*.tsx",
     "packages/world-discovery/**/*.tsx",
-    "packages/world-discovery/**/*.ts"
+    "packages/world-discovery/**/*.ts",
+    "scripts/preview/**/*.ts",
+    "scripts/preview/**/*.tsx",
+    "scripts/vite-preview.config.ts"
   ]
 }
