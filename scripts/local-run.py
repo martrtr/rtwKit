@@ -9,9 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import zipfile
 
@@ -107,6 +109,8 @@ def package_inputs(kit, packages, metadata, files, env_key):
             names |= {'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/assemble-web-package.mjs'}
         selected = {name: value for name, value in files.items()
                     if name in names or any(name.startswith(prefix) for prefix in prefixes)}
+        if directory.name == 'web-ui':
+            selected['watch-shell'] = os.environ.get('VITE_RTWKIT_WATCH', '')
         result[config.parent.name + '.rtw'] = fingerprint([selected, env_key])
     return result
 
@@ -531,6 +535,132 @@ def command_name(arguments):
     return None
 
 
+def build_core(core_root, profile):
+    env = environment(core_root)
+    # Native development uses Cargo's normal incremental caches. Release remains available.
+    run(['cargo', 'build', '--profile', profile, '--locked', '--manifest-path', core_root / 'Cargo.toml', '-p', 'rintawa', '--bin', 'rintawa'], env=env, cwd=core_root)
+    metadata = json.loads(run(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=core_root, env=env, capture=True))
+    core = Path(metadata['target_directory']) / ('debug' if profile == 'dev' else profile) / 'rintawa'
+    return core
+
+
+def watch_snapshot(root):
+    # Git supplies the same ignore rules as the package cache, including new files.
+    # Stat inputs only, so an idle watcher never hashes archives or reads World data.
+    names = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z'], cwd=root)
+    paths = {os.fsdecode(name) for name in names.split(b'\0') if name}
+    paths.update(('.cargo/config', '.cargo/config.toml'))
+    snapshot = {}
+    for name in paths:
+        if not name.startswith(('apps/', 'crates/', 'packages/', 'web/', 'tools/', 'wit/', '.cargo/')) and name not in (
+                'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'package.json', 'package-lock.json',
+                'tsconfig.json', 'LICENSE', 'registry.toml', 'scripts/assemble-web-package.mjs',
+                'scripts/build-roleplay-template.py', 'scripts/roleplay_seed.py'):
+            continue
+        try:
+            info = (root / name).stat()
+        except FileNotFoundError:
+            continue
+        snapshot[name] = (info.st_mtime_ns, info.st_size, info.st_ino)
+    return snapshot
+
+
+def stop_host(host):
+    if host is not None and host.poll() is None:
+        host.send_signal(signal.SIGINT)
+        host.wait()
+
+
+def update_shell(core, home, artifacts, previous):
+    # Only replace the default shell we launched. Never reactivate a removed
+    # package or overwrite a different build selected in Package Manager.
+    baseline = tomllib.loads((home / 'profiles/baseline.toml').read_text())
+    selected = next((row for row in baseline.get('activations', [])
+                     if row['subject'] == 'rintawa.rtwkit.web-ui' and row.get('slot') is None), None)
+    if not selected or selected['artifact'] != previous or not selected.get('enabled', True):
+        print('rtwKit: shell selection changed. Use Package Manager to select the new build.', flush=True)
+        return
+    run([core, '--home', home, 'install', artifacts / 'web-ui.rtw'], capture=True)
+    print('rtwKit: shell updated. Reloading the browser on activation.', flush=True)
+
+
+def watch_app(core_root, profile, home):
+    """Serialize builds and keep the running Host alive until a build succeeds."""
+    home.mkdir(parents=True, exist_ok=True)
+    os.environ['RINTAWA_HOME'] = str(home)
+    os.environ['VITE_RTWKIT_WATCH'] = '1'
+    host = None
+    applied = None
+    observed = None
+
+    def snapshot():
+        return watch_snapshot(core_root), watch_snapshot(ROOT)
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    with lock(home / '.local-kit-run.lock') as run_lock:
+        refuse_running_host(home)
+        print(f'rtwKit: watching Core and Kit sources. Home: {home}', flush=True)
+        try:
+            while True:
+                if host is not None and host.poll() is not None:
+                    raise SystemExit(host.returncode)
+                current = snapshot()
+                if current == observed:
+                    time.sleep(0.7)
+                    continue
+                if observed is not None:
+                    time.sleep(0.3)
+                    if snapshot() != current:
+                        continue
+                observed = current
+                building = True
+                try:
+                    with lock(ROOT / 'target/local-kit/build.lock', blocking=True):
+                        if applied is None or current[0] != applied[0]:
+                            core = build_core(core_root, profile)
+                        artifacts = build_kit(core, ROOT)
+                        building = False
+                        if snapshot() != current:
+                            print('rtwKit: inputs changed during build. Retrying.', flush=True)
+                            observed = None
+                            continue
+                        built = json.loads((artifacts / 'sources.json').read_text())['artifacts']
+                        if applied is not None and current[0] == applied[0]:
+                            changed = {name for name in built.keys() | installed.keys()
+                                       if built.get(name) != installed.get(name)}
+                            if not changed:
+                                applied = current
+                                continue
+                            if changed == {'web-ui.rtw'} and 'web-ui.rtw' in built:
+                                update_shell(core, home, artifacts, installed.get('web-ui.rtw'))
+                                installed = built
+                                applied = current
+                                continue
+                        if host is not None:
+                            print('rtwKit: restarting Host for updated Core or package composition.', flush=True)
+                            stop_host(host)
+                            host = None
+                        sync_home(core, home, artifacts)
+                        host = subprocess.Popen([core, '--home', home, 'run'], pass_fds=(run_lock,),
+                                                start_new_session=True)
+                        installed = built
+                        applied = current
+                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+                    if snapshot() != current:
+                        observed = None
+                        continue
+                    if host is None and (not building or not isinstance(error, subprocess.CalledProcessError)):
+                        raise
+                    print(f'rtwKit: update failed: {error}. Watching for the next edit.', file=sys.stderr)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop_host(host)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core-source', type=Path, required=True)
@@ -556,14 +686,21 @@ def main():
               else 'Usage: kit-install [--home PATH] — build and install the complete kit in a stopped home.')
         return
     core_root = args.core_source.resolve()
-    env = environment(core_root)
     profile = os.environ.get('RINTAWA_CORE_PROFILE', 'app-dev')
     if profile not in ('dev', 'app-dev', 'release'):
         parser.error('RINTAWA_CORE_PROFILE must be dev, app-dev or release')
-    # Native development uses Cargo's normal incremental caches. Release remains available.
-    run(['cargo', 'build', '--profile', profile, '--locked', '--manifest-path', core_root / 'Cargo.toml', '-p', 'rintawa', '--bin', 'rintawa'], env=env, cwd=core_root)
-    metadata = json.loads(run(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=core_root, env=env, capture=True))
-    core = Path(metadata['target_directory']) / ('debug' if profile == 'dev' else profile) / 'rintawa'
+    if command == 'watch':
+        options = argparse.ArgumentParser(prog='npm run dev:app --')
+        options.add_argument('--home', type=Path, default=Path(os.environ['RINTAWA_HOME']))
+        options.add_argument('--once', action='store_true', help='Run one Host tick and exit')
+        options.add_argument('--no-watch', action='store_true', help='Launch once without watching sources')
+        settings = options.parse_args(arguments[1:])
+        if not settings.once and not settings.no_watch:
+            watch_app(core_root, profile, settings.home.resolve())
+            return
+        arguments = ['run', '--home', str(settings.home)] + (['--once'] if settings.once else [])
+        command = 'run'
+    core = build_core(core_root, profile)
     if command == 'kit-build':
         if arguments != ['kit-build']:
             parser.error('kit-build takes no arguments')

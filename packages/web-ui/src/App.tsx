@@ -21,6 +21,10 @@ import { shelfDrop, type ShelfDrop } from './shelf-drop';
 type Template = { digest: string; name: string; description: string; invalidReason: string | null };
 type TemplateInfo = { components: TemplateComponent[]; composition: { requestedGrants: { slot: string; componentId: string; permission: string }[] }; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 type World = { worldId: string; title: string; description?: string | null; cover?: AssetRef | null; active: boolean; pendingActive: boolean | null; lastError: string | null };
+// RootBridge.connect() replaces the address with / during authentication.
+// Remember the runtime-issued shell ID before that happens.
+const watchedShell = import.meta.env.VITE_RTWKIT_WATCH === '1'
+  ? location.pathname.match(/^\/shell\/([^/]+)\//)?.[1] : undefined;
 const SETTINGS_RENDERER = 'rintawa.ui.settings.renderer';
 type DialogTarget = {kind:'host-tool'; key:RestoreKey; activation:string} | {kind:'view'; key:RestoreKey; activation:string} | {kind:'provider'; contract:string; scope:string|null};
 type DialogPresentation = {target:DialogTarget; title:string; state?:ViewState};
@@ -150,8 +154,14 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const catalogWatch=useRef<Observation|null>(null),catalogValue=useRef<{catalog:View[];worlds:World[]}|null>(null);
   useEffect(()=>{
     const watch=observeResource({client:bridge.client,
+      interval: watchedShell ? 1000 : 5000,
       read:async()=>({catalog:await bridge.list(),worlds:await readHost(bridge,'world-sessions.list-worlds') as World[],initialState:initialized.current?undefined:await bridge.client.getState()}),
       apply:value=>{
+        if (watchedShell && value.catalog.some(view => view.worldId === null && view.id !== watchedShell &&
+          view.provides.some(contract => contract.id === 'rintawa.host.shell' && contract.version === 1 && contract.selected))) {
+          location.replace('/');
+          return;
+        }
         if(!initialized.current){
           const id=value.initialState?.selectedWorld;
           const selected=value.worlds.some(world=>world.worldId===id)?id!:null;

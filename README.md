@@ -67,14 +67,18 @@ npm run setup   # Install locked browser dependencies.
 With Core cloned next to rtwKit (or set `RINTAWA_CORE_SOURCE` to its path):
 
 ```sh
-npm run dev:app     # Build changed packages, install/refresh the stock kit, start Host.
+npm run dev:app     # Build, install, start Host and watch both repositories.
+npm run dev:app -- --no-watch  # Launch once for manual package testing.
 npm run build:kit   # Build the complete stock kit without installation.
 npm run install:kit # Install/refresh the kit without starting Host.
 npm run dev         # Start Vite HMR for standalone React component previews.
 ```
 
 The npm app commands use a disposable development home at `target/dev-home`.
-Choose a persistent development home with `RINTAWA_HOME` or `--home PATH`.
+For a persistent home, add `RINTAWA_HOME=/absolute/path/to/rintawa-data` to
+the Core checkout’s private `.env`. Both launchers read it automatically.
+An exported `RINTAWA_HOME` overrides the file, and `--home PATH` takes priority
+over both. The launcher refreshes extension selections in the chosen home.
 The initial app build uses Core's optimized incremental `app-dev` profile;
 `RINTAWA_CORE_PROFILE=release` selects the production profile. Subsequent builds
 reuse verified RTWs by package and actual local dependencies; the stock
@@ -93,13 +97,16 @@ npm run build:web               # Build production web bundles.
 bash scripts/check.sh           # Run all Kit CI checks.
 ```
 
-The Vite preview uses real React components with synthetic data, not a
-connection to a real World. For integrated testing, import/select rebuilt RTWs
-with Package Manager or the native CLI. Host reconciles baseline updates;
-World-scoped replacements follow normal World stop/start lifecycle rules.
-The complete-kit refresh requires a stopped Host so it can preserve
-composition and approvals safely. No production sandbox or bridge changes
-are needed for the Vite preview.
+With `npm run dev:app` running, save a file in `packages/web-ui/` to
+rebuild and activate the selected stock shell. The window reloads automatically
+and Host stays up. Unsaved page state can reset. Use `npm run dev` for React
+Fast Refresh with sample data.
+
+Core edits trigger Cargo and a Host restart. Other Kit edits rebuild affected
+packages and restart Host when the artifacts change so saved compositions can
+refresh under their normal locks. The window tries to reconnect. If a build
+fails, fix it and save again. Press Ctrl+C to stop the watcher and Host.
+For manual installation with the commands above, start with `--no-watch`.
 
 See [packages/README.md](packages/README.md) for package metadata and release
 tags (`pkg-<slug>-v<version>`), and [extension libraries](docs/extension-development.md)

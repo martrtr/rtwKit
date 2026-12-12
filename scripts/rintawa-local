@@ -3,6 +3,17 @@
 set -euo pipefail
 kit_root="${RTWKIT_SOURCE:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
 core_root="${RINTAWA_CORE_SOURCE:-$kit_root/../rintawa}"
-: "${RINTAWA_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/rintawa-rp-2026-11-30}"
+# Read only the home setting as data. Never execute checkout-local shell code.
+if [[ -z ${RINTAWA_HOME:-} && -f "$core_root/.env" ]]; then
+    RINTAWA_HOME="$(node --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        import { parseEnv } from "node:util";
+        import { isAbsolute } from "node:path";
+        const path = parseEnv(readFileSync(process.argv[1], "utf8")).RINTAWA_HOME;
+        if (path && !isAbsolute(path)) throw Error("Use an absolute RINTAWA_HOME in Core .env");
+        process.stdout.write(path || "");
+    ' "$core_root/.env")"
+fi
+: "${RINTAWA_HOME:=${RTWKIT_DEFAULT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/rintawa-rp-2026-11-30}}"
 export RINTAWA_HOME
 exec python3 "$kit_root/scripts/local-run.py" --core-source "$core_root" -- "$@"

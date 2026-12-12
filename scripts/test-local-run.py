@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 spec = importlib.util.spec_from_file_location('local_run', Path(__file__).with_name('local-run.py'))
@@ -16,6 +16,68 @@ spec.loader.exec_module(local)
 
 
 class LocalRunTests(unittest.TestCase):
+    def test_watch_detects_new_changed_and_deleted_sources_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local.run(['git', 'init', '-q'], cwd=root)
+            (root / 'target').mkdir()
+            (root / 'packages').mkdir()
+            initial = local.watch_snapshot(root)
+            (root / 'target/output').touch()
+            self.assertEqual(initial, local.watch_snapshot(root))
+            source = root / 'packages/new.ts'
+            source.touch()
+            added = local.watch_snapshot(root)
+            self.assertNotEqual(initial, added)
+            source.write_text('export const value = 1;')
+            self.assertNotEqual(added, local.watch_snapshot(root))
+            source.unlink()
+            self.assertEqual(initial, local.watch_snapshot(root))
+
+    def test_shell_update_respects_disabled_and_replaced_selections(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(local, 'run') as run:
+            home = Path(directory)
+            (home / 'profiles').mkdir()
+            profile = home / 'profiles/baseline.toml'
+            for selection in ('', 'artifact="other"', 'artifact="old"\nenabled=false', 'artifact="old"'):
+                profile.write_text('[[activations]]\nsubject="rintawa.rtwkit.web-ui"\n' + selection if selection else '')
+                local.update_shell('core', home, home, 'old')
+            run.assert_called_once_with(['core', '--home', home, 'install', home / 'web-ui.rtw'], capture=True)
+
+    def test_watch_recovers_after_build_failure_and_stops_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = Mock()
+            host.poll.return_value = None
+            snapshots = iter([0, 0, 1, 1, 1, 2, 2, 2])
+            def snapshot(path):
+                if path == root:
+                    return 0
+                return next(snapshots)
+            def build(*args):
+                if build.calls == 1:
+                    build.calls += 1
+                    raise RuntimeError('compile failed')
+                (root / 'sources.json').write_text(json.dumps({'artifacts': {'web-ui.rtw': str(build.calls)}}))
+                build.calls += 1
+                return root
+            build.calls = 0
+            with (patch.dict(local.os.environ), patch.object(local.signal, 'signal'),
+                  patch.object(local.time, 'sleep'), patch.object(local, 'ROOT', root / 'kit'),
+                  patch.object(local, 'watch_snapshot', side_effect=snapshot),
+                  patch.object(local, 'build_core', return_value='core') as cargo,
+                  patch.object(local, 'build_kit', side_effect=build),
+                  patch.object(local, 'sync_home') as sync,
+                  patch.object(local.subprocess, 'Popen', return_value=host) as launch,
+                  patch.object(local, 'update_shell', side_effect=KeyboardInterrupt) as update):
+                local.watch_app(root, 'app-dev', root)
+            cargo.assert_called_once()
+            sync.assert_called_once()
+            launch.assert_called_once()
+            update.assert_called_once_with('core', root, root, '0')
+            host.send_signal.assert_called_once_with(local.signal.SIGINT)
+            host.wait.assert_called_once()
+
     def test_runtime_environment_does_not_invalidate_production_build(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

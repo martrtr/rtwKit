@@ -23,7 +23,7 @@
   "scripts": {
     "setup": "npm ci --ignore-scripts --no-audit --no-fund",
     "dev": "vite --config scripts/vite-preview.config.ts --host 127.0.0.1 --open /scripts/preview/index.html",
-    "dev:app": "bash scripts/dev-app.sh run",
+    "dev:app": "bash scripts/dev-app.sh watch",
     "dev:cli": "bash scripts/dev-app.sh",
     "build:kit": "bash scripts/dev-app.sh kit-build",
     "build:package": "bash scripts/dev-app.sh kit-package",
