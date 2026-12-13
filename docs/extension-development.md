@@ -70,6 +70,17 @@ Home follows the browser’s preferred languages until a language is selected in
 
 The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
 
+Set `pinned = true` in a world UI component’s web bundle descriptor to pin its
+workspace tab when it opens. The shell keeps the tab available when the user
+switches panels and omits the user-facing close action. The component can
+still close its own view. A template entry can hand off to another workspace
+view when its setup finishes. Pinning does not open a view or change whether
+it appears in the launcher.
+
+Set `world-only = true` when a bundle should mount only in World scopes. A
+package can then supply a Host component for shared preferences without adding
+the World view to the Host interface.
+
 In React, subscribe with `useLocale()` and pass the result to `Intl.NumberFormat`, `Intl.DateTimeFormat` or your own translator. A catalog belongs to the extension that defines its messages. Use named placeholders for user text and leave stored content in its original language.
 
 ```tsx

@@ -1,2 +1,4 @@
 entry = "web/index.html"
 title = "Narrator"
+pinned = true
+world-only = true

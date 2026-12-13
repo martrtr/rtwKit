@@ -36,7 +36,8 @@ function Grid({horizontal,vertical,ends,compact=false,children}:{horizontal:stri
 function MoodPoint({state}:{state:Mood}){
   const color=tone(state.valence,state.dominance);
   const point=coordinate(state.valence,state.activation);
-  return <g transform={`translate(${point.x} ${point.y})`}>
+  return <g className="mood-marker" transform={`translate(${point.x} ${point.y})`}>
+    <circle className="mood-echo" r="17" stroke={color} fill="none"/>
     <circle r={14+state.stress*.09} fill={color} opacity={.08+state.stress*.002}/>
     <g className={state.valence < -35 && state.activation > 65 && state.dominance > 25 ? 'mood-shake' : undefined}>
       <circle r="12" fill={color} stroke="var(--rtw-surface)" strokeWidth="1.4"/>

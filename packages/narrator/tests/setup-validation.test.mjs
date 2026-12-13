@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startRequirements } from '../src/setup-validation.ts';
+import { selectOpening, startRequirements } from '../src/setup-validation.ts';
 
 const draft = () => ({
   title: 'Story', player: { name: 'Morgan' }, sceneDescription: '',
@@ -38,4 +38,17 @@ test('large unused alternate openings remain importable and only selected oversi
   value.openingId = 'primary'; assert.deepEqual(startRequirements(value), []);
   value.openingId = 'alternate:0'; assert.equal(startRequirements(value)[0].id, 'opening-size');
   value.openingId = null; assert.deepEqual(startRequirements(value), []);
+});
+
+test('only imported usable alternatives produce a picker and custom text works without it', () => {
+  const primary = { id: 'primary', text: {}, groupOnly: false };
+  const alternate = { id: 'alternate:0', text: {}, groupOnly: false };
+  const group = { id: 'group', text: {}, groupOnly: true };
+  assert.equal(selectOpening([], false, null, 'Hello').id, 'custom');
+  assert.equal(selectOpening([], false, 'custom', ' ').id, null);
+  assert.equal(selectOpening([primary, group], true, null, '').showPicker, false);
+  assert.equal(selectOpening([primary, group], true, null, '').id, 'primary');
+  assert.equal(selectOpening([primary, alternate], true, null, '').showPicker, true);
+  assert.equal(selectOpening([primary, alternate], true, null, '').id, null);
+  assert.equal(selectOpening([primary, alternate], true, alternate.id, '').id, alternate.id);
 });

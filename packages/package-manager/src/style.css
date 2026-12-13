@@ -41,3 +41,8 @@
 
 .packages-error { min-width: 0; max-height: 30dvh; overflow: auto; align-items: flex-start; }
 .packages-error > span { min-width: 0; overflow-wrap: anywhere; }
+
+.scope-panel button.active,.package-table tbody tr.selected { box-shadow:inset var(--rtw-selection-inline-size,3px) 0 var(--rtw-selection-indicator,var(--rtw-accent)); }
+.package-tabs button,.package-table tbody tr { transition:background-color .15s, color .15s; }
+.details-icon { animation:rtw-turn .32s ease-out; }
+.package-drop-hint { animation:rtw-dialog-in .3s ease-out; }

@@ -56,3 +56,7 @@
 .lore-preview article h3{margin:0 0 6px;font-size:13px}
 .lore-preview .lore-body{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--rtw-text)}
 @media(max-width:560px){.atlas-header{padding:14px 16px 0}.atlas-content{padding:16px}.atlas-grid,.atlas-check-grid,.atlas-fields{grid-template-columns:1fr}.atlas-toolbar{align-items:flex-start}.atlas-toolbar .actions{gap:6px}.atlas-card-toggle{padding:10px}}
+
+.atlas-tabs button[aria-selected=true] svg { animation:rtw-turn .24s ease-out; }
+.atlas-grid { animation:rtw-arrive .24s ease-out; }
+.atlas-card { transition:border-color .22s, box-shadow .22s; }

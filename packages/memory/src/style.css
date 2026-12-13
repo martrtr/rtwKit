@@ -179,3 +179,13 @@
 .memory .psychology-dashboard.player-relationships{grid-template-columns:minmax(0,1fr)}
 .memory .psychology-dashboard.player-relationships>section:first-child{max-width:none;display:flex;flex-direction:column;border-right:0}
 .psychology-dashboard.player-relationships>section:first-child h2{align-self:stretch}
+
+.psy-navigation button[aria-selected=true] { box-shadow:inset 0 calc(-1 * var(--rtw-selection-block-size,2px)) var(--rtw-selection-indicator,var(--rtw-accent)); }
+.memory-entry { transition:border-color .15s; }
+.memory-expanded { animation:rtw-arrive .18s ease-out; }
+.memory .psychology-dashboard { animation:rtw-arrive .32s ease-out; }
+.memory .relationship-inspector { animation:rtw-arrive .22s ease-out; }
+.mood-marker { transition:transform .62s cubic-bezier(.15,.83,.31,1.04); }
+.mood-echo { transform-origin:0 0; animation:mood-echo 2.8s ease-out infinite; }
+@keyframes mood-echo { 0% { opacity:.9; scale:.8; } 80%,100% { opacity:0; scale:1.75; } }
+@media (prefers-reduced-motion: reduce) { .mood-echo { display:none; } }

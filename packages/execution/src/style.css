@@ -3,3 +3,5 @@
 .execution-settings p { line-height: 1.5; }
 .execution-settings section button { justify-self: start; }
 .execution-help, .execution-settings small { color: var(--rtw-muted); font-size: 12px; }
+
+.execution-settings section { animation:rtw-arrive .25s ease-out; }

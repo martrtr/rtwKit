@@ -2,6 +2,18 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Save", "Сохранить", "Speichern", "Enregistrer", "Guardar", "Salvar", "保存", "保存"],
+  ["World home", "Главная мира", "Weltstartseite", "Accueil du monde", "Portada del mundo", "Início do mundo", "世界主页", "ワールドホーム"],
+  ["Changes saved", "Изменения сохранены", "Änderungen gespeichert", "Modifications enregistrées", "Cambios guardados", "Alterações salvas", "更改已保存", "変更を保存しました"],
+  ["World details", "Свойства мира", "Weltdetails", "Propriétés du monde", "Propiedades del mundo", "Propriedades do mundo", "世界属性", "ワールドの詳細"],
+  ["Extension settings", "Настройки расширений", "Erweiterungseinstellungen", "Réglages des extensions", "Ajustes de extensiones", "Configurações das extensões", "扩展设置", "拡張機能の設定"],
+  ["Start this world to edit its extension settings.", "Запустите мир, чтобы изменить настройки его расширений.", "Starte diese Welt, um ihre Erweiterungen zu konfigurieren.", "Démarrez ce monde pour configurer ses extensions.", "Inicia el mundo para configurar sus extensiones.", "Inicie o mundo para configurar suas extensões.", "启动世界以编辑扩展设置。", "拡張機能を設定するにはワールドを起動してください。"],
+  ["Remove cover", "Убрать обложку", "Titelbild entfernen", "Retirer la couverture", "Quitar portada", "Remover capa", "移除封面", "表紙を削除"],
+  ["Save changes", "Сохранить изменения", "Änderungen speichern", "Enregistrer les modifications", "Guardar cambios", "Salvar alterações", "保存更改", "変更を保存"],
+  ["Previous passage", "Предыдущий фрагмент", "Vorheriger Abschnitt", "Passage précédent", "Pasaje anterior", "Trecho anterior", "上一段", "前の段落"],
+  ["Next passage", "Следующий фрагмент", "Nächster Abschnitt", "Passage suivant", "Pasaje siguiente", "Próximo trecho", "下一段", "次の段落"],
+  ["Open workspace", "Открыть панели", "Arbeitsbereich öffnen", "Ouvrir l’espace de travail", "Abrir espacio de trabajo", "Abrir área de trabalho", "打开工作区", "ワークスペースを開く"],
+  ["Template", "Шаблон", "Vorlage", "Modèle", "Plantilla", "Modelo", "模板", "テンプレート"],
   [" (changes shared settings for all worlds)", " (меняет общие настройки всех миров)", " (ändert gemeinsame Einstellungen aller Welten)", " (modifie les réglages communs de tous les mondes)", " (cambia los ajustes compartidos de todos los mundos)", " (altera as configurações compartilhadas de todos os mundos)", "（更改所有世界的共享设置）", "（すべてのワールドの共有設定を変更）"],
   [" Check current state before another change.", " Перед следующим изменением проверьте текущее состояние.", " Prüfen Sie vor einer weiteren Änderung den aktuellen Stand.", " Vérifiez l’état actuel avant toute autre modification.", " Compruebe el estado actual antes de hacer otro cambio.", " Confira o estado atual antes de fazer outra alteração.", "再次更改前请检查当前状态。", "次の変更の前に現在の状態を確認してください。"],
   [" · unavailable", " · недоступен", " · nicht verfügbar", " · indisponible", " · no disponible", " · indisponível", " · 不可用", " · 利用不可"],

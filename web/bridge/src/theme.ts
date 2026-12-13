@@ -18,10 +18,16 @@ const design = {
   'radius-menu': '9px', 'radius-card': '10px', 'radius-dialog': '12px', 'radius-rail': '15px',
   'surface-filter': 'none', 'dialog-shadow': 'none', 'menu-shadow': '0 12px 40px var(--rtw-shadow)',
 };
+const optionalDesign = {
+  'border-width': '1px', 'focus-width': '2px',
+  'selection-inline-size': '3px', 'selection-block-size': '2px',
+  'radius-rail-hover': '12px', 'radius-rail-selected': '13px', 'radius-round': '50%',
+  'tab-labels': 'icon',
+};
 export type DesignTokens = typeof design;
 export type ResolvedTheme = Theme & { palette: Palette & Record<string,string>; design: DesignTokens & Record<string,string> };
 export function resolveTheme(theme: Theme, overrides: { palette?: Record<string,string>; design?: Record<string,string> } = {}): ResolvedTheme {
-  const resolved = { mode: theme.mode, palette: { ...palettes[theme.mode], ...roleplayColors[theme.mode], ...overrides.palette }, design: { ...design, ...overrides.design } };
+  const resolved = { mode: theme.mode, palette: { ...palettes[theme.mode], ...roleplayColors[theme.mode], 'selection-indicator': 'var(--rtw-accent)', ...overrides.palette }, design: { ...design, ...optionalDesign, ...overrides.design } };
   if (!isResolvedTheme(resolved)) throw new TypeError('Invalid theme tokens');
   return resolved;
 }

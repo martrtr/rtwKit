@@ -41,6 +41,52 @@ React/Dockview shell and World-scoped Chat, Character, execution runner/policy a
 Chat data persists across Host restart; AI remains optional and requires explicit
 local capability and credential approval.
 
+## CSS snippets
+
+Under **Settings → Appearance → Tab styles**, enable **Show icons instead of
+tab names** to use icon-only tabs wherever an icon is available.
+
+In **Settings → Appearance → CSS snippets**, create a snippet or import a
+`.css` file. Each snippet has its own switch. You can edit or export saved CSS
+and move snippets up or down. Enabled sheets apply from top to bottom,
+so later sheets win when the cascade gives otherwise identical rules equal
+priority. The browser profile stores your snippets and their switches.
+
+CSS snippets style the workspace, its tabs and dialogs, the World pages and
+the bundled Home renderer. Extension panels receive the shared appearance
+tokens through their existing theme contract.
+
+The shell and Home each load the stylesheet in their own document. Use
+`[data-rtw-view="shell"]`, `[data-rtw-view="workspace"]`,
+`[data-rtw-view="world-overview"]`, `[data-rtw-view="world-settings"]` or
+`[data-rtw-view="home"]` to scope rules. Component classes can change between
+releases. The web runtime allows embedded `data:` images and limits resource
+loads to its existing content policy. Import a local, self-contained stylesheet.
+
+Use `--rtw-border-width`, the `--rtw-radius-*` tokens and
+`--rtw-selection-inline-size` or `--rtw-selection-block-size` to change the
+default outlines, corners and active indicators. A size of `0` hides the
+corresponding stroke.
+
+For example, the following gives the shell and Home header translucent surfaces.
+
+```css
+:root {
+  --rtw-surface: rgb(30 45 68 / 68%) !important;
+  --rtw-radius-card: 20px !important;
+}
+
+[data-rtw-view="shell"] .world-rail,
+[data-rtw-view="home"] .home-intro {
+  background: var(--rtw-surface);
+  backdrop-filter: blur(18px) saturate(150%);
+}
+```
+
+Press **Ctrl+Shift+F9** (**⌘+Shift+F9** on Mac) in the shell, Home or Appearance
+to disable all snippets. Open the shell URL with `#safe-theme` to pause
+snippets for the current page while keeping their switches saved.
+
 ## Package distribution
 
 Tagged package releases publish a versioned `.rtw` artifact to GitHub Releases.

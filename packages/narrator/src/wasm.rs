@@ -1,7 +1,10 @@
 //! Owner-backed setup and RP lifecycle. Each foreign write is made through its owner.
 use crate::model::{self, *};
+use crate::personas;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
+use rintawa::engine::{
+    asset_store, preferences, registration, runtime_tasks, user_resources, world_sessions,
+};
 use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
 use rintawa_execution_contracts::guest_admission as admission;
@@ -12,7 +15,7 @@ use rintawa_guest_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
 use uuid::Uuid;
 #[path = "context.rs"]
 mod context;
@@ -55,6 +58,94 @@ fn roles() -> R<World> {
     let w: World = decode(&load(ROOT, WORLD, false)?.ok_or("missing-narrator")?)?;
     w.validate()?;
     Ok(w)
+}
+fn persona_worlds() -> R<BTreeMap<Uuid, String>> {
+    let rows = world_sessions::list_worlds().map_err(|_| "persona-library-unavailable")?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.world_id.parse().ok().map(|id| (id, row.title)))
+        .collect())
+}
+fn current_world() -> R<Uuid> {
+    runtime_context::current()
+        .ok()
+        .and_then(|context| context.world_id)
+        .and_then(|id| id.parse().ok())
+        .ok_or("persona-library-unavailable")
+}
+fn list_personas() -> R<Value> {
+    let stored =
+        preferences::read_published_preference().map_err(|_| "persona-library-unavailable")?;
+    let catalog = personas::decode_catalog(stored.as_deref())?;
+    Ok(json!(personas::choices(
+        catalog,
+        &persona_worlds()?,
+        current_world()?
+    )))
+}
+fn publish_persona(mut profile: Character) -> R<()> {
+    profile.revision = "0".into();
+    profile.validate()?;
+    let world = current_world()?;
+    let worlds = persona_worlds()?;
+    for _ in 0..3 {
+        let previous =
+            preferences::read_published_preference().map_err(|_| "persona-library-unavailable")?;
+        let mut catalog = personas::decode_catalog(previous.as_deref())?;
+        if catalog.get(&world) == Some(&profile) {
+            return Ok(());
+        }
+        catalog.retain(|world, _| worlds.contains_key(world));
+        catalog.insert(world, profile.clone());
+        let value = serde_json::to_string(&catalog).map_err(|_| "invalid-persona-catalog")?;
+        match preferences::compare_exchange_published_preference(previous.as_deref(), Some(&value))
+        {
+            Ok(()) => return Ok(()),
+            Err(preferences::PublishedWriteError::Conflict) => continue,
+            Err(_) => return Err("persona-library-unavailable"),
+        }
+    }
+    Err("persona-library-unavailable")
+}
+
+#[derive(Default)]
+struct PersonaPublisher {
+    next_refresh: u64,
+    pending: Option<(Uuid, Rpc)>,
+    published: Option<Character>,
+}
+impl PersonaPublisher {
+    fn tick(&mut self, now: u64) {
+        if self.pending.is_none() {
+            if now < self.next_refresh {
+                return;
+            }
+            self.next_refresh = now.saturating_add(5000);
+            if self.published.is_none() && preferences::read_published_preference().is_err() {
+                return;
+            }
+            let Ok(world) = roles() else { return };
+            self.pending = Some((world.player_id, Rpc::default()));
+        }
+        let (id, rpc) = self.pending.as_mut().unwrap();
+        let result = rpc.advance(
+            "rintawa.character",
+            2,
+            "rintawa/character/v2",
+            json!({"method":"get","itemId":id}),
+        );
+        if matches!(result, Ok(None)) {
+            return;
+        }
+        self.pending = None;
+        if let Ok(Some(value)) = result
+            && let Ok(profile) = decode::<Character>(&value["profile"])
+            && self.published.as_ref() != Some(&profile)
+            && publish_persona(profile.clone()).is_ok()
+        {
+            self.published = Some(profile);
+        }
+    }
 }
 fn caller(p: &runtime_context::Principal) -> Caller {
     Caller {
@@ -717,7 +808,10 @@ let rows=v["items"].as_array().ok_or("invalid-response")?;if let Some(text)=&sel
 if current.frozen_snapshot_ref!=self.setup.frozen_snapshot_ref||current.reserved_ids!=self.setup.reserved_ids{return Err("conflicting-initialization")}
 let p:Profile=decode(&load(&ids.narrator.to_string(),PROFILE,false)?.ok_or("missing-narrator")?)?;if Some(&p)!=self.profile.as_ref(){return Err("conflicting-initialization")}
 let mut ready=current.clone();ready.phase="ready".into();ready.revision=revision(&ready.revision)?.checked_add(1).ok_or("revision-exhausted")?.to_string();ready.receipts=vec!["verified-initial-profiles-scene-history-lore".into()];self.ticket=Some(submit(Write::Setup{expected_revision:current.revision,setup:ready})?);return Ok(None)}
-if poll(&mut self.ticket)?{return Ok(Some(json!({"status":"committed","conversationId":ids.context,"itemIds":[ids.context]})))}false
+if poll(&mut self.ticket)?{
+    let _ = publish_persona(d.player.clone());
+    return Ok(Some(json!({"status":"committed","conversationId":ids.context,"itemIds":[ids.context]})))
+}false
             }
         };
         if finished {
@@ -854,6 +948,7 @@ struct State {
     replies: replies::Replies,
     operations: Operations<Pending, Terminal>,
     context: context::Service,
+    personas: PersonaPublisher,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 impl State {
@@ -901,6 +996,13 @@ impl State {
                 let mut state = json!(setup()?);
                 state.as_object_mut().unwrap().remove("assets");
                 Ok(json!({"setup":state,"world":load(ROOT,WORLD,false)?}))
+            }
+            "list-player-personas" => {
+                let context = runtime_context::current().map_err(|_| "unavailable")?;
+                if p.instance_id != context.principal.instance_id || p.component_id != "ui" {
+                    return Err("access-denied");
+                }
+                list_personas()
             }
             "get-roles" => {
                 let w = roles()?;
@@ -1151,6 +1253,9 @@ impl exports::rintawa::engine::guest::Guest for Narrator {
         .expect("command");
     }
     fn start() {
+        if runtime_context::current().is_ok_and(|context| context.world_id.is_none()) {
+            return;
+        }
         STATE.with_borrow_mut(|s| {
             *s = State {
                 task: runtime_tasks::spawn_transport_pump(10).ok(),
@@ -1177,6 +1282,7 @@ impl exports::rintawa::engine::task_handler::Guest for Narrator {
         for token in s.operations.pending_ids(){let w=s.operations.work_mut(&token).unwrap();let result=if now>=w.deadline{Err("outcome-unknown")}else{match &mut w.work{Work::Write{command,ticket}=>write_tick(command,ticket),Work::Freeze(f)=>f.advance(),Work::SaveDraft{base,asset,document,ticket}=>save_draft_tick(base,asset,document,ticket),Work::Store(d)=>d.advance(),Work::Finalize(f)=>f.advance(),Work::Lifecycle(l)=>l.advance(),Work::Opening(o)=>o.advance(),Work::Import{rpc,resource}=>{if setup().is_ok_and(|s|s.phase=="draft"){rpc.advance("rintawa.world-setup.source",1,"rintawa/world-setup/sources/v1",json!({"method":"begin-decode","resource":resource}))}else{Err("setup-closed")}}}};
             let terminal=match result{Ok(None)=>continue,Ok(Some(v))=>v,Err(e)=>json!({"status":if e=="outcome-unknown"{"unknown"}else{"failed"},"reason":e,"itemIds":w.item_ids})};let _=s.operations.finish(&token,Terminal{value:terminal,expires:now+120000});}
         s.context.tick(now,s.operations.len());
+        s.personas.tick(now);
         for point in [POINT,WORKFLOW]{let declaration=if point==POINT{&mut s.declaration}else{&mut s.workflow};let Some(d)=*declaration else{*declaration=transport::declare_polled(point).ok();continue};for _ in 0..4{if !s.replies.flush(){break}
 let Ok(Some(q))=transport::next_query(d)else{break};let result=s.dispatch(&q.caller,&q.payload);if !s.replies.send(q.handle,Some(&response(result))){break}}}
     })

@@ -403,6 +403,11 @@ impl exports::rintawa::engine::task_handler::Guest for Runtime {
                 return;
             };
             let bundle = state.bundles.get_mut(&handle).unwrap();
+            if bundle.descriptor.world_only && owner.key.world_id.is_none() {
+                let _ = runtime_tasks::cancel(task);
+                bundle.task = None;
+                return;
+            }
             let is_shell = bundle.descriptor.host_shell && selected_shell(&owner);
             if bundle
                 .bound
@@ -1049,6 +1054,7 @@ impl State {
                     "title": bundle.descriptor.title,
                     "activation": Handle(bound.owner.activation),
                     "launchable": bundle.descriptor.launchable && !bundle.descriptor.host_shell,
+                    "pinned": bound.owner.key.world_id.is_some() && bundle.descriptor.pinned,
                     "provides": provides,
                     "worldId": bound.owner.key.world_id,
                     "restoreKey": bound.owner.key,
@@ -1073,7 +1079,7 @@ impl State {
                 let mut rows=Vec::new();let mut budget=64*1024;
                 for row in activations {
                     for view in stored_views(|path,limit|artifact_store::read_rtw_file(&row.digest,path,limit).ok(),256-rows.len(),&mut budget).map_err(Failure::reject)? {
-                        rows.push(json!({"worldId":world_id,"restoreKey":{"worldId":world_id,"instanceId":row.instance_id,"componentId":view.component_id},"title":view.title,"launchable":row.enabled&&view.launchable,"icon":view.icon}));
+                        rows.push(json!({"worldId":world_id,"restoreKey":{"worldId":world_id,"instanceId":row.instance_id,"componentId":view.component_id},"title":view.title,"launchable":row.enabled&&view.launchable,"pinned":view.pinned,"icon":view.icon}));
                     }
                 }
                 Value::Array(rows)

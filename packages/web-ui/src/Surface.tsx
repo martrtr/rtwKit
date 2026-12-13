@@ -4,7 +4,7 @@ import { Button, Dialog, Icon, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 
 /** An exact UI binding, independent of Home, Dockview or modal chrome. */
-export function Surface({bridge,view,label,state,unavailable,onClose}:{bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void}) {
+export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFrame}:{bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void;inert?:boolean;onFrame?:(frame:HTMLIFrameElement)=>()=>void}) {
   useLocale();
   const element=useRef<HTMLDivElement>(null);
   const current=useRef({view,state,onClose});current.current={view,state,onClose};
@@ -13,17 +13,20 @@ export function Surface({bridge,view,label,state,unavailable,onClose}:{bridge:Ro
   useEffect(()=>{
     setFailure('');
     if(!view||!element.current)return;
-    let disposed=false,mount:{close:()=>Promise<void>}|undefined;
+    let disposed=false,mount:{close:()=>Promise<void>}|undefined, unbindFrame: (()=>void)|undefined;
     const abort=new AbortController();
-    bridge.mount(view,element.current,{onClosed:()=>{if(!disposed)setFailure('This view closed its channel.');},state,signal:abort.signal,onCloseRequest:onClose?()=>{
+    bridge.mount(view,element.current,{onClosed:()=>{unbindFrame?.();unbindFrame=undefined;if(!disposed)setFailure('This view closed its channel.');},state,signal:abort.signal,onCloseRequest:onClose?()=>{
       const target=current.current;
       if(!disposed&&target.view?.id===view.id&&target.view.activation===view.activation&&target.state===state)target.onClose?.();
     }:undefined})
-      .then(value=>{if(disposed)void value.close().catch(()=>{});else mount=value;})
+      .then(value=>{
+        if(disposed)void value.close().catch(()=>{});
+        else { mount=value; unbindFrame=onFrame?.(value.frame); }
+      })
       .catch(error=>{if(!disposed)setFailure(userError(error));});
-    return()=>{disposed=true;abort.abort();void mount?.close().catch(()=>{});};
-  },[bridge,view?.id,view?.activation,state,attempt,!!onClose]);
-  return <div className="view-surface"><div ref={element} className="frame-container"/>
+    return()=>{disposed=true;unbindFrame?.();abort.abort();void mount?.close().catch(()=>{});};
+  },[bridge,view?.id,view?.activation,state,attempt,!!onClose,onFrame]);
+  return <div className="view-surface" inert={inert}><div ref={element} className="frame-container"/>
     {(!view||failure)&&<div className="view-placeholder">
       <h2>{!view?t(unavailable?.title??'View unavailable'):t('View disconnected')}</h2>
       <p>{!view?t(unavailable?.description??'No unique selected {label} provider is active in this scope.',{label}):t(failure)}</p>

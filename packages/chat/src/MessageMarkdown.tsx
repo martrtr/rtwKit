@@ -1,5 +1,5 @@
 import { t } from './i18n.ts';
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useState } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Markdown, markdownWebUrl, defaultUrlTransform, type Components } from '@rintawa/ui/markdown';
 import { previewImageProps } from '@rintawa/ui';
 import type { Client } from '@rintawa/bridge';
@@ -57,11 +57,42 @@ const components: Components = {
   },
 
 };
+// Highlight only the newly arrived tail. A Range leaves the Markdown tree,
+// selection and accessible text untouched, including concurrent replies.
+function StreamCursor({text}:{text:string}) {
+  const cursor=useRef<HTMLSpanElement>(null);
+  const previous=useRef('');
+  useLayoutEffect(()=>{
+    const before=previous.current;
+    previous.current=text;
+    const root=cursor.current?.parentElement;
+    if(!root || !CSS.highlights || !text.startsWith(before) ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    walker.currentNode=cursor.current!;
+    const node=walker.previousNode();
+    if(!node?.nodeValue?.trim())return;
+    const range=new Range();
+    const length=node.nodeValue.length;
+    let start=Math.max(0,length-Math.min(42,text.length-before.length));
+    if(start && /[\uDC00-\uDFFF]/.test(node.nodeValue[start]))start--;
+    range.setStart(node,start);
+    range.setEnd(node,length);
+    const highlight=CSS.highlights.get('incoming')??new Highlight();
+    highlight.add(range);
+    CSS.highlights.set('incoming',highlight);
+    const clear=()=>highlight.delete(range);
+    const timer=setTimeout(clear,230);
+    return ()=>{clearTimeout(timer);clear();};
+  },[text]);
+  return <span ref={cursor} className="reply-cursor" aria-hidden="true"/>;
+}
+
 export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, client, attachments = emptyAttachments }: { text: string; streaming?: boolean; client?: Client; attachments?: Attachment[] }) {
   const context = useMemo(() => ({ client, attachments, streaming }), [client, attachments, streaming]);
   const inline = useMemo(() => attachments.length ? inlineAttachmentIds(text) : new Set<string>(), [text, attachments]);
   return <RenderContext.Provider value={context}><Markdown className="message-markdown" text={text} completeOpenDelimiters client={client} rehypePlugins={roleplayPlugins} urlTransform={urlTransform} components={components}>
-    {streaming && <span className="reply-cursor" aria-hidden="true"/>}
+    {streaming && <StreamCursor text={text}/>}
     {client && attachments.length > 0 && <AttachmentList client={client} attachments={attachments} inlineIds={inline}/>}
   </Markdown></RenderContext.Provider>;
 });

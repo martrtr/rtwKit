@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, getLocalePreference, subscribeLocale, supportedLocales, type Client, type Theme } from '@rintawa/bridge';
-import { NotificationProvider, Notice, } from '@rintawa/ui';
+import { connectPanel, getLocalePreference, resolveTheme, subscribeLocale, supportedLocales, type Client, type Theme } from '@rintawa/bridge';
+import { NotificationProvider, Notice } from '@rintawa/ui';
+import { CssSnippets } from './CssSnippets';
 import { t, useLocale } from './i18n.ts';
 import '@rintawa/ui/style.css';
 import './style.css';
@@ -14,7 +15,7 @@ const names: Record<string, string> = {
 function App() {
   useLocale();
   const [client, setClient] = useState<Client | null>(null);
-  const [theme, setTheme] = useState<Theme>({ mode: 'dark' });
+  const [theme, setTheme] = useState(() => resolveTheme({ mode: 'dark' }));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const preference = useSyncExternalStore(subscribeLocale, () => getLocalePreference(client?.worldId));
@@ -34,17 +35,43 @@ function App() {
     catch (error) { setError(error instanceof Error ? error.message : 'Operation unavailable.'); }
     finally { setSaving(false); }
   }
-  return <main className="settings-general">
+  async function changeTheme(mode: Theme['mode'], tabLabels: string) {
+    if (!client || saving) return;
+    setSaving(true); setError('');
+    const palette = mode === theme.mode ? theme.palette : undefined;
+    try { await client.request('ui.theme.set', { theme: { mode, palette, design: { ...theme.design, 'tab-labels': tabLabels } } }); }
+    catch (error) { setError(error instanceof Error ? error.message : 'Operation unavailable.'); }
+    finally { setSaving(false); }
+  }
+  const tabLabels = theme.design['tab-labels'] ?? 'icon';
+  return <main className="settings-general appearance">
     <h3>{t('Appearance')}</h3>
-    <label htmlFor="settings-language">{t('Language')}</label>
-    <select id="settings-language" disabled={!client || saving} value={preference ?? ''} onChange={event => void changeLanguage(event.target.value)}>
-      <option value="">{world ? t('Use general language') : t('System default')}</option>
-      {supportedLocales.map(locale => <option key={locale} lang={locale} value={locale}>{names[locale]}</option>)}
-    </select>
-    {client && !world && <><label htmlFor="settings-theme">{t('Theme')}</label>
-      <select id="settings-theme" value={theme.mode} onChange={event => void client.request('ui.theme.set', { theme: { mode: event.target.value } }).catch(error => setError(error.message))}>
-        <option value="dark">{t('AMOLED black')}</option><option value="light">{t('Light')}</option>
-      </select></>}
+    <div className="appearance-controls">
+      <div className="appearance-setting">
+        <label htmlFor="settings-language">{t('Language')}</label>
+        <select id="settings-language" disabled={!client || saving} value={preference ?? ''} onChange={event => void changeLanguage(event.target.value)}>
+          <option value="">{world ? t('Use general language') : t('System default')}</option>
+          {supportedLocales.map(locale => <option key={locale} lang={locale} value={locale}>{names[locale]}</option>)}
+        </select>
+      </div>
+      {client && !world && <>
+        <div className="appearance-setting">
+          <label htmlFor="settings-theme">{t('Theme')}</label>
+          <select id="settings-theme" value={theme.mode} disabled={saving}
+            onChange={event => void changeTheme(event.target.value === 'light' ? 'light' : 'dark', tabLabels)}>
+            <option value="dark">{t('AMOLED black')}</option><option value="light">{t('Light')}</option>
+          </select>
+        </div>
+        <fieldset className="tab-style-options" disabled={saving}>
+          <legend>{t('Tab styles')}</legend>
+          <label><input id="settings-tab-icons" type="checkbox" checked={tabLabels === 'icon'}
+            onChange={event => void changeTheme(theme.mode, event.target.checked ? 'icon' : 'title')} />
+            {t('Show icons instead of tab names')}
+          </label>
+        </fieldset>
+      </>}
+    </div>
+    {client && !world && <CssSnippets client={client} />}
     {error && <Notice level="error" message={error} />}
   </main>;
 }

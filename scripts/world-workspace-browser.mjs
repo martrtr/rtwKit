@@ -21,11 +21,11 @@ export async function verifyWorldWorkspaces({cdp, createSecond, restart, shot, l
   const worldId = async title => (await read(cdp, 'world-sessions.list-worlds')).find(w=>w.title===title)?.worldId;
   const saved = id=>read(cdp,'ui.layout.get',{worldId:id});
   const a=await worldId(names[0]);assert.ok(a);
-  const tabs=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .dv-tab')].map(e=>e.querySelector('[data-panel-title]')?.dataset.panelTitle).sort()`);
+  const tabs=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .dv-tab .workspace-tab:not([data-world-tab])')].map(e=>e.title).sort()`);
   const active=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .dv-tab.dv-active-tab')].map(e=>e.querySelector('[data-panel-title]')?.dataset.panelTitle).sort()`);
   const geometry=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .dv-groupview')].map(e=>{const r=e.getBoundingClientRect();return [Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]}).sort((a,b)=>a[0]-b[0]||a[1]-b[1])`);
   const expectTabs=async titles=>eventually(async()=>JSON.stringify(await tabs())===JSON.stringify([...titles].sort()),'exact tabs '+titles.join(', '),30000);
-  const waitSaved=async(id,titles)=>eventually(async()=>{const value=await saved(id);return value&&value.panels.length===titles.length&&JSON.stringify(Object.values(value.dockview.panels).map(p=>p.title).sort())===JSON.stringify([...titles].sort())&&value;},'durable workspace '+id,30000);
+  const waitSaved=async(id,titles)=>eventually(async()=>{const value=await saved(id);return value&&value.panels.length===titles.length&&JSON.stringify(value.panels.map(p=>value.dockview.panels[p.panelId].title).sort())===JSON.stringify([...titles].sort())&&value;},'durable workspace '+id,30000);
   const select=async title=>{await cdp.openWorld(title);await eventually(()=>cdp.evaluate(`document.querySelector('.world-title strong')?.textContent===${JSON.stringify(title)}`),'selected World '+title);};
   const open=async title=>cdp.openPanel(title);
   await cdp.splitPanel('World Atlas');
@@ -53,7 +53,7 @@ export async function verifyWorldWorkspaces({cdp, createSecond, restart, shot, l
     walk(layout.dockview.grid.root);return result.sort();
   };
   const check=async(title,layout,rects,activeTabs=activeTitles(layout))=>{
-    await select(title);await expectTabs(Object.values(layout.dockview.panels).map(p=>p.title));
+    await select(title);await expectTabs(layout.panels.map(p=>layout.dockview.panels[p.panelId].title));
     await eventually(async()=>JSON.stringify(await geometry())===JSON.stringify(rects),'restored geometry '+title);
     await eventually(async()=>JSON.stringify(await active())===JSON.stringify(activeTabs),'restored active tabs '+title);
     assert.equal(await cdp.evaluate('document.body.innerText.includes("Another World")'),false);

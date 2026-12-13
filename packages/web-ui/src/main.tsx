@@ -1,4 +1,5 @@
 import { readThemePreference } from './theme-preference';
+import { installCssSnippets } from './css-snippets';
 import { createRoot } from 'react-dom/client';
 import { RootBridge, BridgeError, applyTheme, getLocale, setActiveLocaleScope, subscribeLocale } from '@rintawa/bridge';
 import { Button, NotificationProvider, Status } from '@rintawa/ui';
@@ -9,6 +10,7 @@ import './style.css';
 import { App } from './App';
 
 applyTheme(readThemePreference());
+installCssSnippets();
 document.documentElement.lang = getLocale(null);
 const root = createRoot(document.getElementById('root')!);
 let bridge: RootBridge | null = null;

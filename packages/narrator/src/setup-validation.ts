@@ -4,7 +4,7 @@ type StartDraft = {
   player: { name: string };
   story: {
     narrator: { name: string; promptName?: string | null };
-    openings?: { id: string; text: {size:string} | null }[];
+    openings?: { id: string; text: {size:string} | null; groupOnly?: boolean }[];
     report: { unsupported?: string[]; requiresReview?: boolean };
   };
   openingId?: string | null;
@@ -18,7 +18,17 @@ export function importNeedsReview(report: StartDraft['story']['report']): boolea
   return report.requiresReview === true || !!report.unsupported?.length;
 }
 
-export function startRequirements(draft: StartDraft): StartRequirement[] {
+export function selectOpening<T extends { id: string; text: unknown; groupOnly?: boolean }>(
+  openings: T[], imported: boolean, selected: string | null, custom: string,
+) {
+  const greetings = openings.filter(opening => opening.id !== 'custom' && opening.text && !opening.groupOnly);
+  const showPicker = imported && greetings.length > 1;
+  const defaultId = custom.trim() ? 'custom' : greetings[0]?.id ?? null;
+  const id = !showPicker || (selected === 'custom' && !custom.trim()) ? defaultId : selected;
+  return { greetings, showPicker, id };
+}
+
+export function startRequirements(draft: StartDraft, custom?: string): StartRequirement[] {
   const requirements: StartRequirement[] = [];
   for (const [id, value, limit, message, step, field, action] of [
     ['title', draft.title, 256, 'story title', 2, 'story-title', 'Edit story'],
@@ -36,7 +46,8 @@ export function startRequirements(draft: StartDraft): StartRequirement[] {
     requirements.push({ id: 'scene', message: 'Shorten the initial scene description.', step: 2, field: 'initial-scene', action: 'Edit story' });
   }
   const opening = draft.story.openings?.find(o=>o.id===draft.openingId);
-  if (opening?.text && Number(opening.text.size)>16384) requirements.push({id:'opening-size',message:'This opening is too long for a chat message. Choose another opening or write a shorter one (up to 16 KiB).',step:4});
+  const openingSize = draft.openingId === 'custom' && custom !== undefined ? length(custom) : Number(opening?.text?.size ?? 0);
+  if (openingSize>16384) requirements.push({id:'opening-size',message:'This opening is too long for a chat message. Choose another opening or write a shorter one (up to 16 KiB).',step:4});
   if (importNeedsReview(draft.story.report) && !draft.acceptedLimitations) {
     requirements.push({ id: 'import-review', message: 'Review and confirm the import limitations below.', step: 4 });
   }
@@ -45,6 +56,7 @@ export function startRequirements(draft: StartDraft): StartRequirement[] {
 
 export function setupError(message: string): string {
   return ({
+    'stale-context': 'This draft changed in another view. Reopen it before making more changes.',
     'unsupported-semantics': 'Review the import limitations and confirm that you want to continue.',
     'invalid-character': 'Check the Narrator and player names. Each needs a nonempty name within the supported length.',
     'invalid-opening': 'Choose a nonempty opening or select “No starting message”.',

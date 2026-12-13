@@ -122,3 +122,10 @@
 .ai-preset-commands { display:grid; gap:2px; margin-bottom:4px; }
 .ai-preset-commands button { display:flex; align-items:center; gap:7px; padding:5px 10px; background:var(--rtw-raised); color:var(--rtw-text); font:inherit; font-size:12px; border:0; border-radius:4px; cursor:pointer; }
 .ai-preset-commands button:hover { background:var(--rtw-hover); }
+
+.ai-settings-content { animation:rtw-arrive .2s ease-out; }
+.ai-connection { transition:border-color .22s, box-shadow .22s; animation:rtw-arrive .25s ease-out; }
+.ai-connection[data-active=true] { box-shadow:inset var(--rtw-selection-inline-size,3px) 0 var(--rtw-selection-indicator,var(--rtw-accent)); }
+.ai-connection-name .ai-provider-logo { transition:rotate .2s ease-out; }
+@media (prefers-reduced-motion: no-preference) { .ai-connection:hover .ai-provider-logo { rotate:-8deg; } }
+.ai-preset-commands { animation:rtw-arrive .18s ease-out; }

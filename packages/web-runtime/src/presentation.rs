@@ -63,6 +63,7 @@ pub struct StoredView {
     pub component_id: String,
     pub title: String,
     pub launchable: bool,
+    pub pinned: bool,
     pub icon: Option<Value>,
 }
 
@@ -129,6 +130,7 @@ pub fn stored_views(
             component_id: component.id,
             title: descriptor.title,
             launchable: descriptor.launchable,
+            pinned: descriptor.pinned,
             icon,
         });
     }
@@ -148,7 +150,7 @@ mod tests {
             ("rtw.toml", b"format = 1\ncontent = 'rintawa.extension@1'\nentry = 'nested/manifest.toml'".as_slice()),
             ("nested/manifest.toml", b"[[components]]\nid = 'first'\nkind = 'ui'\ntarget = 'rintawa.runtime.web-bundle@2'\nentry = 'first.toml'\n[[components]]\nid = 'second'\nkind = 'ui'\ntarget = 'rintawa.runtime.web-bundle@2'\nentry = 'second.toml'\n[[components]]\nid = 'backend'\nkind = 'runtime'\ntarget = 'other'\nentry = 'first.toml'".as_slice()),
             ("nested/first.toml", b"entry = 'web/index.html'\ntitle = 'First'".as_slice()),
-            ("nested/second.toml", b"entry = 'web/index.html'\ntitle = 'Second'\nicon = {path = 'icons/second.png', rendering = 'pixelated'}".as_slice()),
+            ("nested/second.toml", b"entry = 'web/index.html'\ntitle = 'Second'\npinned = true\nicon = {path = 'icons/second.png', rendering = 'pixelated'}".as_slice()),
             ("package-presentation.json", br#"{"icon":{"path":"logo.png","rendering":"auto"}}"#.as_slice()),
             ("logo.png", package.as_slice()),
             ("icons/second.png", override_icon.as_slice()),
@@ -173,6 +175,8 @@ mod tests {
         assert_eq!(views[0].title, "First");
         assert_eq!(views[1].title, "Second");
         assert!(views.iter().all(|row| row.launchable));
+        assert!(!views[0].pinned);
+        assert!(views[1].pinned);
         assert_eq!(first["bytes"], wire::encode_bytes(package));
         assert_eq!(second["bytes"], wire::encode_bytes(override_icon));
         assert_eq!(first["rendering"], "auto");

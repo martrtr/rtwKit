@@ -42,3 +42,9 @@
 @media(max-width:560px){.character-heading h1{font-size:14px}.character-list .character-avatar{width:25px;height:25px}.character-list .character-portrait{width:25px;height:25px}.character-identity{padding:12px;gap:8px}.character-identity h2{font-size:18px}}
 
 .character-body{position:relative}.character-list-switch{position:absolute;top:5px;right:6px;z-index:1;border:0;background:var(--rtw-surface);color:var(--rtw-muted);border-radius:4px;cursor:pointer;width:26px;height:26px}.character-identity{padding:10px 38px 10px 12px;gap:10px}.character-identity .character-avatar,.character-identity .character-portrait{width:42px;height:42px}.character-identity h2{font-size:19px;overflow-wrap:anywhere}.character-tabs button{padding:8px}.character-heading{min-width:0}.character-sidebar .character-header{flex-wrap:wrap}.character-list{min-width:0}
+
+.profile-editor { animation:rtw-arrive .18s ease-out; }
+.character-identity .character-avatar { animation:rtw-arrive .36s ease-out; }
+.character-card-toggle.selected { box-shadow:inset var(--rtw-selection-inline-size,3px) 0 var(--rtw-selection-indicator,var(--rtw-accent)); }
+.character-avatar { transition:rotate .24s ease-out; }
+@media (prefers-reduced-motion: no-preference) { .character-card-toggle:hover .character-avatar { rotate:-6deg; } }

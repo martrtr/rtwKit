@@ -10,6 +10,23 @@ The stock template seeds an explicit `draft` setup marker. The setup UI offers c
 
 Setup retains an explicit dependency closure of its JSON draft assets in native property data, so portable exports include nested opening/lore text assets. AssetRefs use the existing `browser-v1` serialization declaration. The UI reads a bounded setup summary.
 
+The setup editor saves changes automatically after a short pause and flushes
+pending edits before advancing or starting the story. The opening selector is
+shown when an imported story has multiple usable greetings.
+
+In the Player step, **Copy from another World** lists player personas published
+by the shared Narrator library, including published personas from stopped
+Worlds. Identical profiles appear together. The new World gets its own Character
+with a copy of the selected name, description, personality and portrait.
+
+Like AI Provider, the library requires the matching Narrator artifact in the
+Host baseline. The stock launcher adds it in new profiles. Existing profiles
+can select the same Narrator RTW in the Host baseline and grant `background-task`
+to its UI component, which declines to display a tab at the Host level. The World Narrator
+requires the reviewed `world-session-read`, `published-preference-read` and
+`published-preference-write` grants. A prior World appears once its updated
+Narrator has published the player persona.
+
 Setup proceeds `draft -> finalizing -> ready`. Finalizing freezes a validated draft and reserves object/message/lore IDs once. Native owner ensure operations are exact and idempotent. Resume repeats those operations with the same IDs, verifies owner reads and publishes a chosen opening once. A partial failure keeps the World non-ready. New roleplay conversations seed the first usable non-group native opening; Chat can request another opening only until its initial greeting is followed by another message. This is recovery of the current format, not migration. Owner commits are separate; no cross-owner atomic snapshot is promised.
 
 Ready permanently closes source import and reapplication in the backend and UI. Native profiles, instructions and lore remain editable. Unknown old Worlds are unsupported; there are no converters, compatibility readers or automatic data deletion.

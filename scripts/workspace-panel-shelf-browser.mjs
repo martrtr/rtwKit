@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { eventually, pause } from './browser-driver.mjs';
 
 export async function verifyPanelShelf({cdp, shot, log}) {
-  const tabs=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .workspace-tab')].map(e=>e.title)`);
+  const tabs=()=>cdp.evaluate(`[...document.querySelectorAll('.dock-area .workspace-tab:not([data-world-tab])')].map(e=>e.title)`);
   const shelf=title=>cdp.evaluate(`[...document.querySelectorAll('.workspace-launcher-item')].some(e=>e.title===${JSON.stringify('Open '+title)})`);
   const has=async title=>eventually(async()=>(await tabs()).includes(title)&&!(await shelf(title)),`opened ${title} leaves shelf`);
   const closed=async title=>eventually(async()=>!(await tabs()).includes(title)&&await shelf(title),`closed ${title} returns to shelf`);
@@ -12,7 +12,7 @@ export async function verifyPanelShelf({cdp, shot, log}) {
   assert.equal(await cdp.evaluate('document.querySelectorAll(".dock-area .dv-default-tab-action").length'),0,'no permanent close buttons');
   assert.equal(await cdp.evaluate('!!document.querySelector(".world-topbar .workspace-launcher-item")'),false,'no launchers in World header');
   assert.equal(await cdp.evaluate('!!document.querySelector(".workspace-launcher-menu:popover-open")'),false,'launcher initially closed');
-  assert.ok(await cdp.evaluate(`(()=>{const group=document.querySelector('.dock-area .dv-groupview'),tab=group.querySelector('.dv-tab').getBoundingClientRect(),plus=group.querySelector('.workspace-add-tab').getBoundingClientRect();return plus.left>=tab.right&&plus.left-tab.right<=12&&Math.abs(plus.top-tab.top)<=1&&Math.abs(plus.bottom-tab.bottom)<=1})()`),'plus is immediately after tabs, vertically aligned with them');
+  assert.ok(await cdp.evaluate(`(()=>{const group=document.querySelector('.dock-area .dv-groupview'),tab=[...group.querySelectorAll('.dv-tab')].at(-1).getBoundingClientRect(),plus=group.querySelector('.workspace-add-tab').getBoundingClientRect();return plus.left>=tab.right&&plus.left-tab.right<=12&&Math.abs(plus.top-tab.top)<=1&&Math.abs(plus.bottom-tab.bottom)<=1})()`),'plus is immediately after tabs, vertically aligned with them');
   const plus=await cdp.evaluate(`(()=>{const r=document.querySelector('.dock-area .workspace-add-tab').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
   await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...plus,button:'right',clickCount:1});
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...plus,button:'right',clickCount:1});

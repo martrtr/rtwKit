@@ -9,3 +9,5 @@
 .discovery-card footer{justify-content:flex-end;flex-wrap:wrap}
 
 .discovery-card blockquote{margin:10px 0 0;padding:10px 12px;border-left:2px solid var(--rtw-accent);background:var(--rtw-background);border-radius:4px;max-height:240px;overflow:auto;white-space:pre-wrap}.discovery-card blockquote p{margin-top:4px}
+
+.discovery-card { animation:rtw-arrive .24s ease-out; transition:border-color .18s; }

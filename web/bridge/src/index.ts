@@ -1,3 +1,4 @@
+export { MAX_CSS_SNIPPET_BYTES, MAX_CSS_SNIPPET_NAME, type CssSnippet, type CssSnippetReply, type CssSnippetRequest } from './css-snippets.ts';
 import { applyTheme, isResolvedTheme, resolveTheme, type Theme, type Palette, type ResolvedTheme } from './theme.ts';
 import { clearPresentedLocale, getLocale, getLocalePreference, normalizeLocale, setPresentedLocale, subscribeLocale } from './locale.ts';
 export { applyTheme, resolveTheme, type Theme, type Palette, type DesignTokens, type ResolvedTheme } from './theme.ts';
@@ -13,7 +14,7 @@ export class BridgeError extends Error {
 }
 export type RestoreKey = { worldId: string | null; instanceId: string; componentId: string };
 /** Inert installed presentation, not a mountable view or activation. */
-export type WorkspaceView = { title: string; icon?: { media: "image/png" | "image/webp"; bytes: string; rendering: "auto" | "pixelated" } | null; launchable: boolean; worldId: string | null; restoreKey: RestoreKey };
+export type WorkspaceView = { title: string; icon?: { media: "image/png" | "image/webp"; bytes: string; rendering: "auto" | "pixelated" } | null; launchable: boolean; pinned?: boolean; worldId: string | null; restoreKey: RestoreKey };
 export type View = WorkspaceView & { id: string; activation: string; provides: { id: string; version: number; selected: boolean }[] };
 export type Caller = { instanceId: string; componentId: string; activation: string };
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
@@ -474,7 +475,7 @@ export class Client {
 
 function forgetSession(): void { try { sessionStorage.removeItem('rintawa.session'); } catch { /* Server rejects/revokes the credential independently. */ } }
 
-export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => void = () => {}): Promise<Client> {
+export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Palette) => void = () => {}): Promise<Client> {
   if (window.parent === window) throw new BridgeError('channel-closed', 'not-started');
   const params = new URLSearchParams(location.hash.slice(1)); const nonce = params.get('rtwBridge');
   if (!nonce || !/^[A-Za-z0-9_-]{43}$/.test(nonce)) throw new BridgeError('protocol-error');
@@ -830,7 +831,7 @@ export class RootBridge {
       return null;
     }
     if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.locale.set', 'ui.world-cover.set'].includes(method)) {
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set'].includes(method)) {
       const catalog = await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');

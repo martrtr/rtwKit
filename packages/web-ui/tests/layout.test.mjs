@@ -16,6 +16,21 @@ const layout = () => ({
 test('layout preserves stable identity and accepts the supported Dockview profile', () => {
   const saved = layout(); assert.deepEqual(readLayout(saved, worldId), saved);
 });
+test('only the two pinned World tabs can be restored without extension keys', () => {
+  const saved = layout();
+  const group = saved.dockview.grid.root.data[0].data;
+  for (const id of ['world-overview', 'world-settings']) {
+    group.views.unshift(id);
+    saved.dockview.panels[id] = { id, contentComponent: 'world', pinned: true };
+  }
+  group.activeView = 'world-overview';
+  assert.deepEqual(readLayout(saved, worldId), saved);
+  saved.dockview.panels['world-overview'].pinned = false;
+  assert.equal(readLayout(saved, worldId), null);
+  saved.dockview.panels['world-overview'].pinned = true;
+  saved.dockview.panels.panel.contentComponent = 'world';
+  assert.equal(readLayout(saved, worldId), null);
+});
 test('layout rejects executable panel parameters and popout URLs before restoration', () => {
   const params = layout(); params.dockview.panels.panel.params = { url: 'https://example.invalid' };
   assert.equal(readLayout(params, worldId), null);

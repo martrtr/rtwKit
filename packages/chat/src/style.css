@@ -123,3 +123,14 @@
 
 .attachment-status { flex-wrap: wrap; min-width: 0; }
 .attachment-status > span { min-width: 0; }
+
+.conversation.selected { box-shadow:inset var(--rtw-selection-inline-size,3px) 0 var(--rtw-selection-indicator,var(--rtw-accent)); }
+.message:last-child { animation:rtw-arrive .2s ease-out; }
+.reply-live-status { display:flex; align-items:center; gap:9px; }
+.signal { display:flex; align-items:center; gap:2px; height:20px; }
+.signal i { width:3px; height:14px; border-radius:4px; background:currentColor; animation:signal-level .74s infinite alternate ease-in-out; }
+.signal i:nth-child(2n) { animation-delay:-.34s; height:19px; }
+.signal i:nth-child(3n) { animation-delay:-.63s; height:13px; }
+.signal i:last-child { height:9px; animation-delay:-.17s; }
+@keyframes signal-level { from { scale:1 .24; } to { scale:1 1; } }
+::highlight(incoming) { color:var(--rtw-positive); }

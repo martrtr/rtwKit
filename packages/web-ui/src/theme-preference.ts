@@ -6,6 +6,9 @@ const designProperties: Record<string, string> = {
   'radius-small': 'border-radius', 'radius-input': 'border-radius', 'radius-control': 'border-radius',
   'radius-menu': 'border-radius', 'radius-card': 'border-radius', 'radius-dialog': 'border-radius', 'radius-rail': 'border-radius',
   'surface-filter': 'backdrop-filter', 'dialog-shadow': 'box-shadow', 'menu-shadow': 'box-shadow',
+  'border-width': 'border-top-width', 'focus-width': 'outline-width',
+  'selection-inline-size': 'border-top-width', 'selection-block-size': 'border-top-width',
+  'radius-rail-hover': 'border-radius', 'radius-rail-selected': 'border-radius', 'radius-round': 'border-radius',
 };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function overrides(value: unknown, defaults: Record<string, string>, property: (key: string) => string | undefined) {
@@ -13,11 +16,17 @@ function overrides(value: unknown, defaults: Record<string, string>, property: (
   if (!record(value)) return null;
   const tokens: Record<string, string> = {};
   for (const [key, token] of Object.entries(value)) {
+    if (key === 'tab-labels' && Object.hasOwn(defaults, key)) {
+      if (token !== 'title' && token !== 'icon') return null;
+      tokens[key] = token;
+      continue;
+    }
     const cssProperty = property(key);
     if (!Object.hasOwn(defaults, key) || !cssProperty || typeof token !== 'string' || !token.trim() || token.length > 256) return null;
     // Validate as the designated property and disallow CSS escapes and indirect
-    // values. The one default variable reference below resolves a color token.
+    // values. Theme defaults may refer to other tokens.
     if (token !== defaults[key] && (/[\\;]/.test(token) || /(?:url|var|attr|env)\s*\(/i.test(token) || !CSS.supports(cssProperty, token))) return null;
+    if ((key === 'selection-inline-size' || key === 'selection-block-size') && /^(thin|medium|thick)$/i.test(token.trim())) return null;
     tokens[key] = token;
   }
   return tokens;
