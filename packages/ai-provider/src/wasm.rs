@@ -153,6 +153,11 @@ struct Provider;
 )]
 enum Call {
     Describe,
+    ModelOptions {
+        connection_id: Option<Uuid>,
+        #[serde(default)]
+        refresh: bool,
+    },
     ActivePreset,
     GetPreset {
         id: Uuid,
@@ -582,6 +587,62 @@ impl State {
         }
         Ok(json!({"status":"pending","operation":token,"itemIds":ids}))
     }
+    fn check_model_probe_limit(&mut self, who: &Caller) -> Result<(), &'static str> {
+        if self.operations.len() >= 16 {
+            return Err("limit-exceeded");
+        }
+        for id in self.operations.pending_ids() {
+            if matches!(self.operations.work_mut(&id), Some(Work::Models(probe)) if &probe.owner == who)
+            {
+                return Err("probe-busy");
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_model_probe(
+        &mut self,
+        who: Caller,
+        config: &Config,
+        key: Option<String>,
+        cache: Option<model_cache::Target>,
+    ) -> Result<Value, &'static str> {
+        let mut headers = vec![http_request::Header {
+            name: "accept".into(),
+            value: "application/json".into(),
+        }];
+        if let Some(key) = key {
+            headers.push(http_request::Header {
+                name: "authorization".into(),
+                value: format!("Bearer {key}"),
+            });
+        }
+        let owner = who.clone();
+        self.begin(who, vec![], || {
+            let handle = http_request::start(&http_request::Request {
+                method: "GET".into(),
+                url: config
+                    .connection()
+                    .model_catalog_url()
+                    .map_err(|_| "invalid-configuration")?,
+                headers,
+                body: vec![],
+                max_response_bytes: MAX_MODEL_CATALOG_BYTES as u32,
+            })
+            .map_err(|e| match e {
+                http_request::Error::PermissionDenied
+                | http_request::Error::ForbiddenDestination => "http-permission-required",
+                _ => "http-unavailable",
+            })?;
+            Ok(Work::Models(Probe {
+                handle,
+                decoder: ModelProbe::new(),
+                owner,
+                cache,
+            }))
+        })
+    }
+
     fn dispatch(
         &mut self,
         context: &runtime_context::Context,
@@ -602,6 +663,41 @@ impl State {
         let settings =
             p.instance_id == context.principal.instance_id && p.component_id == "settings";
         match call {
+            Call::ModelOptions {
+                connection_id,
+                refresh,
+            } => {
+                if context.world_id.is_some()
+                    && !settings
+                    && !instance_policy::permits(&context.principal, p, "model-options")
+                {
+                    return Err("access-denied");
+                }
+                // Only shared connections can be referenced across scopes. Never return
+                // Config, credentials, private cache records or discovery input.
+                let visible = catalog()?;
+                let mut shared = visible.connections.iter().filter(|c| !c.local_only);
+                if let Some(id) = connection_id {
+                    let c = shared.find(|c| c.id == id).ok_or("unknown-connection")?;
+                    if refresh {
+                        self.check_model_probe_limit(&who)?;
+                        let key = c.config.requires_api_key.then(|| api_key(c)).transpose()?;
+                        let cache = model_cache::Context::new(c, key.as_deref())
+                            .map(model_cache::Target::Saved);
+                        return self.begin_model_probe(who, &c.config, key, cache);
+                    }
+                    let inventory = model_cache::read(&c.config, c)?;
+                    return Ok(
+                        json!({"models":inventory.get("models").cloned().unwrap_or(json!([]))}),
+                    );
+                }
+                if refresh {
+                    return Err("invalid-request");
+                }
+                Ok(
+                    json!({"connections":shared.map(|c|json!({"connectionId":c.id,"label":c.label,"model":c.config.model})).collect::<Vec<_>>() }),
+                )
+            }
             Call::Describe => {
                 let data = catalog();
                 if settings && let Ok(catalog) = &data {
@@ -941,15 +1037,7 @@ impl State {
                 if !settings {
                     return Err("access-denied");
                 }
-                if self.operations.len() >= 16 {
-                    return Err("limit-exceeded");
-                }
-                for id in self.operations.pending_ids() {
-                    if matches!(self.operations.work_mut(&id), Some(Work::Models(probe)) if probe.owner == who)
-                    {
-                        return Err("probe-busy");
-                    }
-                }
+                self.check_model_probe_limit(&who)?;
                 // Discovery needs a destination, not a model selection.
                 config.model = "discovery".into();
                 config.validate()?;
@@ -972,10 +1060,6 @@ impl State {
                 } else {
                     None
                 };
-                let mut headers = vec![http_request::Header {
-                    name: "accept".into(),
-                    value: "application/json".into(),
-                }];
                 let draft_context = |key: Option<&str>| {
                     let (Some(id), Some(local)) = (draft_id, draft_local_only) else {
                         return None;
@@ -986,8 +1070,7 @@ impl State {
                     model_cache::Context::for_config(id, local, &config, key)
                         .map(model_cache::Target::Draft)
                 };
-                let cache;
-                if config.requires_api_key {
+                let (key, cache) = if config.requires_api_key {
                     let is_bound = draft_key.is_none();
                     let key = match draft_key {
                         Some(key) => key,
@@ -1010,7 +1093,7 @@ impl State {
                             }
                         }
                     };
-                    cache = if is_bound && saved.is_some() {
+                    let cache = if is_bound && saved.is_some() {
                         saved
                             .as_ref()
                             .and_then(|connection| {
@@ -1020,41 +1103,16 @@ impl State {
                     } else {
                         draft_context(Some(&key))
                     };
-                    headers.push(http_request::Header {
-                        name: "authorization".into(),
-                        value: format!("Bearer {key}"),
-                    });
+                    (Some(key), cache)
                 } else {
-                    cache = saved
+                    let cache = saved
                         .as_ref()
                         .and_then(|connection| model_cache::Context::new(connection, None))
                         .map(model_cache::Target::Saved)
                         .or_else(|| draft_context(None));
-                }
-                let owner = who.clone();
-                self.begin(who, vec![], || {
-                    let handle = http_request::start(&http_request::Request {
-                        method: "GET".into(),
-                        url: config
-                            .connection()
-                            .model_catalog_url()
-                            .map_err(|_| "invalid-configuration")?,
-                        headers,
-                        body: vec![],
-                        max_response_bytes: MAX_MODEL_CATALOG_BYTES as u32,
-                    })
-                    .map_err(|e| match e {
-                        http_request::Error::PermissionDenied
-                        | http_request::Error::ForbiddenDestination => "http-permission-required",
-                        _ => "http-unavailable",
-                    })?;
-                    Ok(Work::Models(Probe {
-                        handle,
-                        decoder: ModelProbe::new(),
-                        owner,
-                        cache,
-                    }))
-                })
+                    (None, cache)
+                };
+                self.begin_model_probe(who, &config, key, cache)
             }
             Call::BeginSetInstanceDefault {
                 expected_revision,

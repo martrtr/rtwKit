@@ -11,5 +11,6 @@ mod extraction_schemas;
 pub mod model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod recall;
+pub mod setup;
 #[cfg(target_arch = "wasm32")]
 mod wasm;

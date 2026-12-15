@@ -1,0 +1,11 @@
+schema = 2
+[package]
+id = "rintawa.rtwkit.translator"
+name = "Translator"
+version = "0.1.0"
+description = "Translate text with cloud services, local servers or AI Provider"
+license = "GPL-3.0-only"
+authors = ["martrtr"]
+[build]
+artifact-root = "build/rtw"
+command = ["bash", "build.sh"]

@@ -10,6 +10,23 @@ The stock template seeds an explicit `draft` setup marker. The setup UI offers c
 
 Setup retains an explicit dependency closure of its JSON draft assets in native property data, so portable exports include nested opening/lore text assets. AssetRefs use the existing `browser-v1` serialization declaration. The UI reads a bounded setup summary.
 
+Use the die in the custom story, new Character or new location editor to generate an editable draft. Hover or focus to enter a prompt, then press Enter or click the die. Leave the prompt empty for a surprise.
+
+After importing a card, open **Analysis → Translate card**. Select languages and which sections to send. Use **Pause** and **Resume** to continue from the last completed passage. If a provider hits its quota, you can resume when it becomes available. Progress is kept while the story setup tab is open. Compare the original and translated passages before applying them. Applying replaces the selected draft text and clears the previous analysis. It keeps the original card, names, trigger keys, player and custom greeting intact. Run analysis after translation to use the translated source.
+
+In **General settings → Translator**, add a connection and choose a default shared across Worlds. When saving a new destination, you can approve access for this build across Worlds. Configured local servers without reusable access are included in the normal World creation review. **Check** sends “Hello” for translation into Russian, which can incur provider charges. Select a different connection in the card dialog without changing the default. API keys live in the host credential store. Changing server address requires a new key binding.
+
+- **Google Translate** and **Yandex Translate** are included and use public service endpoints without an account or API key. These endpoints can impose rate limits or change without notice.
+- **Yandex Cloud**, **Google Cloud Translation Basic**, **DeepL Free / Pro** and **Microsoft Translator** use API keys. Supply a Yandex folder ID or Azure region if your account requires it.
+- **LibreTranslate** accepts an optional key. The initial address is `http://127.0.0.1:5000`. Run the server separately.
+- **AI Provider** uses the current model by default. To select a dedicated translation model, add a shared connection in **Settings → AI Provider** (including Ollama or LM Studio), then edit the **AI Provider** row in Translator or select it through **Add connection**. Selecting a connection shows its cached models and refreshes the list. You can also refresh manually or enter a model ID. Saving this choice affects AI translation across Worlds. Models must return ordered JSON arrays and preserve placeholders. Requests already sent may incur charges.
+
+After importing a card, **Analysis** offers one optional request to the selected AI provider. Hover or focus the analysis button to specify which objects to include or how to adapt them. These instructions apply to the suggestions and their extension fields. The imported source text stays unchanged. Review the proposed objects, expand the source excerpts, edit descriptions and select which objects should exist in the opening scene. Starting the story creates the checked objects through their owning extensions. Repeating analysis replaces the suggestions. Importing another card clears them.
+
+Extensions can contribute editable fields to matching objects via [discovery enrichers](../../docs/extension-development.md#adding-fields-to-another-extensions-objects). Psychology uses this for the initial Character state.
+
+The request uses the card name, selected opening, description, personality, scenario and enabled lore texts in order, deduplicated by asset digest. It sends up to 24,000 bytes of source and requests up to 1,800 output tokens for 12 objects. Large books receive a partial analysis. All supported lore entries are imported separately through Atlas, even when analysis is skipped.
+
 The setup editor saves changes automatically after a short pause and flushes
 pending edits before advancing or starting the story. The opening selector is
 shown when an imported story has multiple usable greetings.

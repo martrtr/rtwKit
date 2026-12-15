@@ -119,6 +119,8 @@ pub struct Draft {
     pub opening_id: Option<String>,
     pub scene_description: String,
     pub accepted_limitations: bool,
+    #[serde(default)]
+    pub analysis: Option<crate::analysis::Review>,
 }
 impl Draft {
     /// Core scans property JSON for refs, not bytes inside opaque JSON assets.
@@ -178,6 +180,9 @@ impl Draft {
             || self.story.openings.len() > 1024
         {
             return Err("invalid-draft");
+        }
+        if let Some(review) = &self.analysis {
+            review.validate(self)?;
         }
         self.player.validate()?;
         self.story.narrator.character().validate()?;
@@ -315,10 +320,11 @@ pub struct Reserved {
     pub message: Uuid,
     pub entry: Uuid,
     pub lore: Vec<Uuid>,
+    pub entities: Vec<Uuid>,
 }
 impl Reserved {
     pub fn validate(&self) -> Result<()> {
-        if self.lore.len() > 1024 {
+        if self.lore.len() > 1024 || self.entities.len() > 12 {
             return Err("invalid-setup");
         }
         let mut ids = std::collections::BTreeSet::new();
@@ -330,7 +336,7 @@ impl Reserved {
             self.entry,
         ]
         .into_iter()
-        .chain(self.lore.iter().copied())
+        .chain(self.lore.iter().chain(&self.entities).copied())
         {
             if id.is_nil() || !ids.insert(id) {
                 return Err("invalid-setup");
@@ -498,7 +504,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
     let text = asset("text/plain");
     let json_asset = asset("application/json");
     let nullable = |schema: Value| json!({"anyOf":[schema,{"type":"null"}]});
-    let reserved = json!({"type":"object","properties":{"narrator":id,"player":id,"context":id,"message":id,"entry":id,"lore":{"type":"array","maxItems":1024,"items":id}},"required":["narrator","player","context","message","entry","lore"],"additionalProperties":false});
+    let reserved = json!({"type":"object","properties":{"narrator":id,"player":id,"context":id,"message":id,"entry":id,"entities":{"type":"array","maxItems":12,"items":id},"lore":{"type":"array","maxItems":1024,"items":id}},"required":["narrator","player","context","message","entry","lore","entities"],"additionalProperties":false});
     let profile = json!({"type":"object","properties":{"revision":rev,"promptName":{"type":["string","null"],"maxLength":512},"instructions":nullable(text.clone()),"postHistoryInstructions":nullable(text.clone()),"dialogueExamples":nullable(text.clone()),"openingsRef":nullable(json_asset.clone()),"source":{"anyOf":[{"type":"null"},{"type":"object","required":["format","version","original"]}]}},"required":["revision","promptName","instructions","postHistoryInstructions","dialogueExamples","openingsRef","source"],"additionalProperties":false});
     let world = json!({"type":"object","properties":{"revision":rev,"narratorId":id,"playerId":id,"initialContextId":id,"scenario":nullable(text)},"required":["revision","narratorId","playerId","initialContextId","scenario"],"additionalProperties":false});
     let setup = json!({"type":"object","properties":{"revision":rev,"phase":{"type":"string","enum":["draft","finalizing","ready"]},"setupId":id,"draftRef":nullable(json_asset.clone()),"frozenSnapshotRef":nullable(json_asset),"reservedIds":nullable(reserved),"receipts":{"type":"array","maxItems":1032,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["revision","phase","setupId","draftRef","frozenSnapshotRef","reservedIds","receipts"],"additionalProperties":false});
@@ -577,6 +583,7 @@ mod tests {
             context: Uuid::from_u128(4),
             message: Uuid::from_u128(5),
             entry: Uuid::from_u128(6),
+            entities: vec![],
             lore: vec![],
         });
         let mut new = old.clone();
@@ -612,6 +619,7 @@ mod tests {
             context: Uuid::from_u128(4),
             message: Uuid::from_u128(5),
             entry: Uuid::from_u128(6),
+            entities: vec![],
             lore: vec![Uuid::from_u128(7)],
         });
         assert!(setup_changes(&old, &next).is_ok());

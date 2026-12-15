@@ -1,4 +1,4 @@
-//! Owner-contributed discovery of named entities from committed public history.
+//! Owner-contributed discovery of named entities from story sources and committed history.
 //! No dependency on the stock observer or any particular domain owner.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,6 +14,31 @@ pub struct Descriptor {
     pub editor_label: String,
     pub guidance: String,
     pub attach_to_scene: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Setup>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub guidance: String,
+    pub fields: std::collections::BTreeMap<String, String>,
+}
+impl Setup {
+    pub fn valid(&self) -> bool {
+        bounded(&self.guidance, 512)
+            && self.fields.len() <= 8
+            && self.fields.iter().all(|(k, v)| {
+                bounded(k, 48)
+                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && bounded(v, 160)
+            })
+    }
+
+    pub fn accepts(&self, fields: &std::collections::BTreeMap<String, String>) -> bool {
+        fields
+            .iter()
+            .all(|(key, value)| self.fields.contains_key(key) && bounded(value, 512))
+    }
 }
 impl Descriptor {
     pub fn valid(&self) -> bool {
@@ -21,8 +46,32 @@ impl Descriptor {
             && bounded(&self.label, 64)
             && bounded(&self.editor_label, 64)
             && bounded(&self.guidance, 1024)
+            && self.setup.as_ref().is_none_or(Setup::valid)
     }
 }
+
+pub const ENRICHER: &str = "rintawa.discovery.enricher";
+pub const ENRICH_POINT: &str = "rintawa/discovery-enricher/v1";
+pub const ENRICH: &str = "begin-ensure-enrichment";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enricher {
+    pub id: String,
+    pub target: String,
+    pub label: String,
+    pub setup: Setup,
+}
+impl Enricher {
+    pub fn valid(&self) -> bool {
+        valid_kind(&self.id)
+            && valid_kind(&self.target)
+            && bounded(&self.label, 64)
+            && !self.setup.fields.is_empty()
+            && self.setup.valid()
+    }
+}
+
 pub fn valid_kind(kind: &str) -> bool {
     !kind.is_empty()
         && kind.len() <= 96
@@ -56,6 +105,8 @@ pub enum Request {
         item_id: Uuid,
         name: String,
         description: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        fields: std::collections::BTreeMap<String, String>,
     },
     Status {
         operation: String,
@@ -65,8 +116,10 @@ pub enum Request {
     },
 }
 pub fn valid_proposal(item_id: Uuid, name: &str, description: &str) -> bool {
-    !item_id.is_nil()
-        && bounded(name, 128)
+    !item_id.is_nil() && valid_content(name, description)
+}
+pub fn valid_content(name: &str, description: &str) -> bool {
+    bounded(name, 128)
         && description.len() <= 1024
         && !description
             .chars()
@@ -110,6 +163,7 @@ mod tests {
             editor_label: "Relics".into(),
             guidance: "Named relic.".into(),
             attach_to_scene: true,
+            setup: None,
         };
         assert!(d.valid());
         d.kind = "relic".into();

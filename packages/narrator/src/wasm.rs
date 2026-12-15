@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap};
 use uuid::Uuid;
+#[path = "card.rs"]
+mod card;
 #[path = "context.rs"]
 mod context;
 #[path = "openings.rs"]
@@ -550,6 +552,7 @@ fn save_draft_tick(
 }
 
 struct Freeze {
+    owners: card::Owners,
     base: Setup,
     document: Document,
     ticket: Option<u64>,
@@ -638,7 +641,11 @@ impl Freeze {
             }
             return Ok(None);
         }
-        let allocated = ids(d.story.lore.len() as u32 + 5)?;
+        if !self.owners.check(d)? {
+            return Ok(None);
+        }
+        let split = 5 + d.story.lore.len();
+        let allocated = ids((split + d.selected_entities().count()) as u32)?;
         let mut frozen = self.base.clone();
         frozen.phase = "finalizing".into();
         frozen.frozen_snapshot_ref = Some(a.clone());
@@ -648,7 +655,8 @@ impl Freeze {
             context: allocated[2],
             message: allocated[3],
             entry: allocated[4],
-            lore: allocated[5..].to_vec(),
+            lore: allocated[5..split].to_vec(),
+            entities: allocated[split..].to_vec(),
         });
         frozen.revision = revision(&self.base.revision)?
             .checked_add(1)
@@ -696,6 +704,7 @@ impl Drop for AssetUpload {
 }
 
 struct Finalize {
+    entities: card::Apply,
     setup: Setup,
     draft: Option<Draft>,
     read: Document,
@@ -723,12 +732,10 @@ impl Finalize {
             };
             let d: Draft = serde_json::from_slice(&b).map_err(|_| "invalid-draft")?;
             d.validate()?;
-            if self
-                .setup
-                .reserved_ids
-                .as_ref()
-                .is_none_or(|r| r.lore.len() != d.story.lore.len())
-            {
+            if self.setup.reserved_ids.as_ref().is_none_or(|r| {
+                r.lore.len() != d.story.lore.len()
+                    || r.entities.len() != d.selected_entities().count()
+            }) {
                 return Err("invalid-setup");
             }
             self.draft = Some(d);
@@ -768,6 +775,19 @@ impl Finalize {
             self.stage = 1;
             return Ok(None);
         }
+        if self.stage == 4 && !self.entities.advance(d, ids)? {
+            return Ok(None);
+        }
+        let members = || {
+            [ids.narrator, ids.player]
+                .into_iter()
+                .chain(
+                    d.selected_entities()
+                        .zip(&ids.entities)
+                        .filter_map(|(e, id)| e.present.then_some(*id)),
+                )
+                .collect::<std::collections::BTreeSet<_>>()
+        };
         let finished=match self.stage {
             1=>self.rpc.advance("rintawa.character",2,"rintawa/character/v2",json!({"method":"begin-ensure-profile","itemId":ids.narrator,"profile":d.story.narrator.character()}))?.is_some(),
             2=>self.rpc.advance("rintawa.character",2,"rintawa/character/v2",json!({"method":"begin-ensure-profile","itemId":ids.player,"profile":d.player}))?.is_some(),
@@ -776,7 +796,7 @@ impl Finalize {
 if let Some(a)=self.openings_upload.as_mut().unwrap().advance()?{self.openings_asset=Some(a);self.openings_upload=None;}return Ok(None)}
                 if self.ticket.is_none(){let n=&d.story.narrator;let profile=Profile{revision:"0".into(),prompt_name:n.prompt_name.clone(),instructions:n.instructions.clone(),post_history_instructions:n.post_history_instructions.clone(),dialogue_examples:n.dialogue_examples.clone(),openings_ref:self.openings_asset.clone(),source:d.story.source.clone()};self.profile=Some(profile.clone());self.ticket=Some(submit(Write::EnsureNative{narrator_id:ids.narrator,profile,world:World{revision:"0".into(),narrator_id:ids.narrator,player_id:ids.player,initial_context_id:ids.context,scenario:d.story.scenario.clone()}})?);return Ok(None)}poll(&mut self.ticket)?
             }
-            4=>self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"begin-ensure-context","itemId":ids.context,"title":d.title,"description":d.scene_description,"members":[ids.narrator,ids.player],"copyFrom":null}))?.is_some(),
+            4=>self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"begin-ensure-context","itemId":ids.context,"title":d.title,"description":d.scene_description,"members":members(),"copyFrom":null}))?.is_some(),
             5=>self.rpc.advance("rintawa.chat",1,"rintawa/chat/v1",json!({"method":"begin-ensure-create","conversationId":ids.context,"title":d.title}))?.is_some(),
             n if n<6+d.story.lore.len()=>{
                 let i=n-6;self.rpc.advance("rintawa.world-atlas",1,"rintawa/world-atlas/v1",json!({"method":"begin-ensure-native-lore","itemId":ids.lore[i],"lore":({let mut lore=d.story.lore[i].clone();lore.as_object_mut().ok_or("invalid-lore")?.remove("id");lore["revision"]=json!("1");lore})}))?.is_some()
@@ -791,7 +811,7 @@ if let Some(a)=self.openings_upload.as_mut().unwrap().advance()?{self.openings_a
                 if let Some(v)=self.rpc.advance("rintawa.character",2,"rintawa/character/v2",json!({"method":"get","itemId":ids.player}))?{if v["profile"]!=json!(d.player){return Err("conflicting-initialization")}true}else{false}
             }
             n if n==9+d.story.lore.len()=>{
-                if let Some(v)=self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"get-context-members","itemId":ids.context}))?{let members:Vec<Uuid>=decode(&v["items"])?;if members.into_iter().collect::<std::collections::BTreeSet<_>>() !=[ids.narrator,ids.player].into(){return Err("conflicting-initialization")}true}else{false}
+                if let Some(v)=self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"get-context-members","itemId":ids.context}))?{let actual:Vec<Uuid>=decode(&v["items"])?;if actual.into_iter().collect::<std::collections::BTreeSet<_>>() !=members(){return Err("conflicting-initialization")}true}else{false}
             }
             n if n==10+d.story.lore.len()=>{
                 if let Some(v)=self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"get-scene","sceneId":ids.context}))?{if v["scene"]["title"]!=d.title||v["scene"]["description"]!=d.scene_description{return Err("conflicting-initialization")}true}else{false}
@@ -898,6 +918,7 @@ impl Lifecycle {
     }
 }
 enum Work {
+    Analyze(Box<card::Analyze>),
     Write {
         command: Write,
         ticket: Option<u64>,
@@ -975,8 +996,13 @@ impl State {
                 caller(p),
                 Pending {
                     item_ids: item_ids.clone(),
+                    deadline: now
+                        + if matches!(work, Work::Analyze(_)) {
+                            330000
+                        } else {
+                            120000
+                        },
                     work,
-                    deadline: now + 120000,
                 },
             )
             .map_err(|_| "limit-exceeded")?;
@@ -1021,12 +1047,20 @@ impl State {
             }
             "status" => {
                 let op = v["operation"].as_str().ok_or("invalid-operation")?;
-                Ok(self
+                if let Some(result) = self
                     .operations
                     .status(op, &caller(p))
                     .map_err(|_| "invalid-operation")?
-                    .map(|v| v.value.clone())
-                    .unwrap_or(json!({"status":"pending"})))
+                {
+                    return Ok(result.value.clone());
+                }
+                // Only expose progress after checking the operation's caller.
+                match self.operations.work_mut(op).map(|w| &w.work) {
+                    Some(Work::Analyze(a)) => {
+                        Ok(json!({"status":"pending","analysisProgress":a.progress()}))
+                    }
+                    _ => Ok(json!({"status":"pending"})),
+                }
             }
             "release" => {
                 self.operations
@@ -1050,6 +1084,27 @@ impl State {
                 match method {
                     "begin-store-document" => {
                         self.begin(p, Work::Store(ImportDoc::new(decode(&v["resource"])?)?))
+                    }
+                    "begin-analyze-card" => {
+                        let s = setup()?;
+                        if s.phase != "draft" {
+                            return Err("setup-closed");
+                        }
+                        if v["expectedRevision"].as_str() != Some(&s.revision) {
+                            return Err("stale-context");
+                        }
+                        let asset = s.draft_ref.ok_or("invalid-draft")?;
+                        let comment = match v.get("comment") {
+                            Some(Value::String(text)) if text.chars().count() <= 1024 => {
+                                text.trim().to_owned()
+                            }
+                            None => String::new(),
+                            _ => return Err("invalid-request"),
+                        };
+                        self.begin(
+                            p,
+                            Work::Analyze(Box::new(card::Analyze::new(asset, comment))),
+                        )
                     }
                     "begin-import" => {
                         if setup()?.phase != "draft" {
@@ -1115,6 +1170,7 @@ impl State {
                             return self.begin(
                                 p,
                                 Work::Freeze(Box::new(Freeze {
+                                    owners: Default::default(),
                                     base: s,
                                     document: Document::default(),
                                     ticket: None,
@@ -1128,6 +1184,7 @@ impl State {
                         self.begin(
                             p,
                             Work::Finalize(Box::new(Finalize {
+                                entities: Default::default(),
                                 setup: s,
                                 draft: None,
                                 read: Document::default(),
@@ -1279,8 +1336,17 @@ impl exports::rintawa::engine::task_handler::Guest for Narrator {
 // A transient unavailable clock is not a deadline. Leave all work and
         // terminal receipts intact, and reconsider on the next periodic tick.
         let Ok(now)=host::monotonic_millis() else{return};queries::flush();s.operations.retain_terminal(|t|t.expires>now);
-        for token in s.operations.pending_ids(){let w=s.operations.work_mut(&token).unwrap();let result=if now>=w.deadline{Err("outcome-unknown")}else{match &mut w.work{Work::Write{command,ticket}=>write_tick(command,ticket),Work::Freeze(f)=>f.advance(),Work::SaveDraft{base,asset,document,ticket}=>save_draft_tick(base,asset,document,ticket),Work::Store(d)=>d.advance(),Work::Finalize(f)=>f.advance(),Work::Lifecycle(l)=>l.advance(),Work::Opening(o)=>o.advance(),Work::Import{rpc,resource}=>{if setup().is_ok_and(|s|s.phase=="draft"){rpc.advance("rintawa.world-setup.source",1,"rintawa/world-setup/sources/v1",json!({"method":"begin-decode","resource":resource}))}else{Err("setup-closed")}}}};
-            let terminal=match result{Ok(None)=>continue,Ok(Some(v))=>v,Err(e)=>json!({"status":if e=="outcome-unknown"{"unknown"}else{"failed"},"reason":e,"itemIds":w.item_ids})};let _=s.operations.finish(&token,Terminal{value:terminal,expires:now+120000});}
+        for token in s.operations.pending_ids(){let w=s.operations.work_mut(&token).unwrap();let result=if now>=w.deadline{Err("outcome-unknown")}else{match &mut w.work{Work::Analyze(a)=>a.advance(),Work::Write{command,ticket}=>write_tick(command,ticket),Work::Freeze(f)=>f.advance(),Work::SaveDraft{base,asset,document,ticket}=>save_draft_tick(base,asset,document,ticket),Work::Store(d)=>d.advance(),Work::Finalize(f)=>f.advance(),Work::Lifecycle(l)=>l.advance(),Work::Opening(o)=>o.advance(),Work::Import{rpc,resource}=>{if setup().is_ok_and(|s|s.phase=="draft"){rpc.advance("rintawa.world-setup.source",1,"rintawa/world-setup/sources/v1",json!({"method":"begin-decode","resource":resource}))}else{Err("setup-closed")}}}};
+            let mut terminal=match result{Ok(None)=>continue,Ok(Some(v))=>v,Err(e)=>json!({"status":if e=="outcome-unknown"{"unknown"}else{"failed"},"reason":e,"itemIds":w.item_ids})};
+            if terminal["reason"] == "access-denied"
+                && let Work::Finalize(f) = &w.work
+                && f.stage == 4
+                && let Some(action) = f.draft.as_ref().and_then(|d| f.entities.denied_action(d))
+            {
+                host::log(host::LogLevel::Warn, &format!("Narrator setup access denied: {action}"));
+                terminal["deniedAction"] = action;
+            }
+            let _=s.operations.finish(&token,Terminal{value:terminal,expires:now+120000});}
         s.context.tick(now,s.operations.len());
         s.personas.tick(now);
         for point in [POINT,WORKFLOW]{let declaration=if point==POINT{&mut s.declaration}else{&mut s.workflow};let Some(d)=*declaration else{*declaration=transport::declare_polled(point).ok();continue};for _ in 0..4{if !s.replies.flush(){break}

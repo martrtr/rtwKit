@@ -2,7 +2,7 @@ import { t } from './i18n.ts';
 import { useEffect, useState } from 'react';
 import { type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { readTextAsset, Notice, FileInput, AssetImage, Button, Dialog, Status } from '@rintawa/ui';
+import { PromptAction, generateDraft, readTextAsset, Notice, FileInput, AssetImage, Button, Dialog, Status } from '@rintawa/ui';
 
 export type Profile = { revision: string; name: string; description: AssetRef | null; personality: AssetRef | null; portrait: AssetRef | null };
 export type Character = { id: string; profile: Profile };
@@ -81,7 +81,15 @@ export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, 
     finally{setBusy(false);}
   };
   return <section className="profile-editor" aria-label={t('Character editor')}>
-    {!selected&&<h2>{t('New Character')}</h2>}
+    {!selected && <div className="rtw-prompt-row"><h2>{t('New Character')}</h2>
+      <PromptAction label={t('Generate character')} disabled={busy} onBusyChange={setBusy} onError={setError}
+        run={async (prompt,signal)=>{
+          const profile = await generateDraft(client,signal,prompt,
+            'Invent a roleplay character. Give a proper name, a vivid appearance and background, and a distinct personality with a speaking style.',
+            {name:512,description:8192,personality:8192});
+          setDraft(previous=>({...previous,...profile}));
+        }}/>
+    </div>}
     {error && <Notice level="error" message={t(error)} />}
     {loading && !loadError && <Status>{t('Loading Character…')}</Status>}
     {loadError && <><Notice level="error" message={loadError} /><Button onClick={() => retryLoad(n => n + 1)}>{t('Retry')}</Button></>}

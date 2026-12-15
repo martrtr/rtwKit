@@ -18,6 +18,7 @@ pub struct Inference {
     query: Option<Exchange>,
     token: Option<String>,
     step: u8,
+    model_choice: Option<crate::ModelChoice>,
     messages: Value,
     response_schema: Option<Value>,
     max_output_bytes: usize,
@@ -102,6 +103,7 @@ impl Inference {
             .map_err(|_| "unavailable")?;
         Ok(Self {
             owner,
+            model_choice: None,
             finished: false,
             class,
             retry_at: 0,
@@ -121,6 +123,11 @@ impl Inference {
             observed: String::new(),
             cursor: None,
         })
+    }
+    /// Override the connection or model for this operation without changing defaults.
+    pub fn with_model_choice(mut self, choice: Option<crate::ModelChoice>) -> Self {
+        self.model_choice = choice;
+        self
     }
     fn query(&mut self, call: ProviderRequest) -> Result<Option<Value>> {
         let exchange = match self.query.as_mut() {
@@ -166,6 +173,11 @@ impl Inference {
         }
         Ok(Some(value))
     }
+    /// Size of the last verified streaming prefix, without exposing partial output.
+    pub fn received_bytes(&self) -> usize {
+        self.observed.len()
+    }
+
     /// Advance from a task callback until terminal. Continue polling after cancellation
     /// to reconcile and release the provider operation. A terminal result is
     /// emitted once; further polling is inert and never starts another request.
@@ -227,7 +239,7 @@ impl Inference {
                 call_id: "inference".into(),
                 operation: self.class.operation().into(),
                 input_schema: crate::execution::INFERENCE_INPUT.into(),
-                input: json!({"messages":self.messages,"modelChoice":null,"maxOutputTokens":self.max_output_tokens,"responseSchema":self.response_schema}),
+                input: json!({"messages":self.messages,"modelChoice":self.model_choice,"maxOutputTokens":self.max_output_tokens,"responseSchema":self.response_schema}),
             },
             1 | 3 => ProviderRequest::Status {
                 operation: self.token.clone().expect("pending operation"),

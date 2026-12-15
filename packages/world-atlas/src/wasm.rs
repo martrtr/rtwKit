@@ -455,7 +455,7 @@ impl State {
         use discovery::Request::*;
         let request: discovery::Request = rintawa_execution_contracts::decode(bytes)?;
         match request{
-            Describe=>Ok(json!(discovery::Descriptor{kind:"rintawa.world-atlas.location".into(),label:"Location".into(),editor_label:"World Atlas".into(),guidance:"A named concrete place that the scene actually entered or occupies. Do not infer a move from a merely mentioned, imagined, past or hypothetical destination.".into(),attach_to_scene:true})),
+            Describe=>Ok(json!(discovery::Descriptor{kind:"rintawa.world-atlas.location".into(),label:"Location".into(),editor_label:"World Atlas".into(),guidance:"A named concrete place that the scene actually entered or occupies. Do not infer a move from a merely mentioned, imagined, past or hypothetical destination.".into(),attach_to_scene:true,setup:Some(discovery::Setup{guidance:"Specific named places in the setting.".into(),fields:Default::default()})})),
             ListKnown{after}=>{
                 let v=list(LOCATION,after)?;
                 let items=v["items"].as_array().ok_or("invalid-response")?.iter().map(|r|json!({"itemId":r["id"],"name":r["name"]})).collect::<Vec<_>>();
@@ -464,10 +464,15 @@ impl State {
             GetDiscovered{item_id}=>{
                 let v=model::dto(&Live,item_id,false)?;Ok(json!({"itemId":item_id,"name":v["name"]}))
             }
-            BeginEnsureDiscovered{item_id,name,description}=>{
+            BeginEnsureDiscovered{item_id,name,description,fields}=>{
+                if !fields.is_empty(){return Err("invalid-request")}
                 if !admission::permits(CONTRACT,p,discovery::CREATE){return Err("access-denied")}
                 if !discovery::valid_proposal(item_id,&name,&description){return Err("invalid-request")}
                 let record=model::Record{revision:"1".into(),name,description,archived:false};
+                if Graph::item(&Live,item_id)?.is_some(){
+                    if model::record(&Live,item_id)?!=record{return Err("conflicting-initialization")}
+                    return Ok(json!({"itemId":item_id,"name":record.name}))
+                }
                 let mutation=Mutation::BeginCreateLocation{item_id,record};
                 let who=Caller{instance_id:p.instance_id.clone(),component_id:p.component_id.clone(),activation:p.activation};
                 self.begin_owner_mutation(who,AUTHOR,serde_json::to_string(&mutation).map_err(|_|"invalid-request")?,vec![item_id.to_string()])

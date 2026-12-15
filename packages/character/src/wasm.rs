@@ -246,6 +246,24 @@ fn list(after: Option<Uuid>) -> Result<Value, &'static str> {
     }
     Ok(json!({"items":items,"next":next}))
 }
+fn setup_descriptor() -> discovery::Setup {
+    discovery::Setup {
+        guidance: "Named non-player individuals with a defined role, including each member of an ensemble.".into(),
+        fields: [("personality".into(), "Temperament and voice in one sentence".into())].into(),
+    }
+}
+
+fn discovered_text(text: &str) -> Result<Option<model::Asset>, &'static str> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let a = asset_store::import_asset(text.as_bytes(), "text/plain").map_err(asset_error)?;
+    Ok(Some(model::Asset {
+        digest: a.digest,
+        size: a.size.to_string(),
+        media_type: a.media_type,
+    }))
+}
 impl State {
     fn discover(
         &mut self,
@@ -256,7 +274,7 @@ impl State {
             rintawa_execution_contracts::decode(bytes)?;
         use discovery::Request::*;
         match request{
-            Describe=>Ok(json!(discovery::Descriptor{kind:"rintawa.character.actor".into(),label:"Character".into(),editor_label:"Characters".into(),guidance:"A named non-player character physically present and able to act or speak. Exclude narrator labels, absent people, imagined visitors, quotations and hypothetical future actors; include only actual introductions in public story text.".into(),attach_to_scene:true})),
+            Describe=>Ok(json!(discovery::Descriptor{kind:"rintawa.character.actor".into(),label:"Character".into(),editor_label:"Characters".into(),guidance:"A named non-player character physically present and able to act or speak. Exclude narrator labels, absent people, imagined visitors, quotations and hypothetical future actors; include only actual introductions in public story text.".into(),attach_to_scene:true,setup:Some(setup_descriptor())})),
             ListKnown{after}=>{
                 let v=list(after)?;
                 let items=v["items"].as_array().ok_or("invalid-response")?.iter().map(|r|json!({"itemId":r["id"],"name":r["profile"]["name"]})).collect::<Vec<_>>();
@@ -265,14 +283,13 @@ impl State {
             GetDiscovered{item_id}=>{
                 let v=get(item_id)?;Ok(json!({"itemId":item_id,"name":v["profile"]["name"]}))
             }
-            BeginEnsureDiscovered{item_id,name,description}=>{
+            BeginEnsureDiscovered{item_id,name,description,fields}=>{
+                if !setup_descriptor().accepts(&fields){return Err("invalid-request")}
                 if !admission::permits(CONTRACT,p,discovery::CREATE){return Err("access-denied")}
                 if !discovery::valid_proposal(item_id,&name,&description){return Err("invalid-request")}
-                let description=if description.trim().is_empty(){None}else{
-                    let a=asset_store::import_asset(description.as_bytes(),"text/plain").map_err(asset_error)?;
-                    Some(model::Asset{digest:a.digest,size:a.size.to_string(),media_type:a.media_type})
-                };
-                self.begin(caller(p),Write::Ensure{item_id,profile:Profile{revision:"0".into(),name,description,personality:None,portrait:None}})
+                let description=discovered_text(&description)?;
+                let personality=discovered_text(fields.get("personality").map_or("",String::as_str))?;
+                self.begin(caller(p),Write::Ensure{item_id,profile:Profile{revision:"0".into(),name,description,personality,portrait:None}})
             }
             Status{..}|Release{..}=>self.dispatch(p,bytes),
         }

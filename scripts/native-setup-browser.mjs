@@ -2,6 +2,8 @@ import { eventually } from './browser-driver.mjs';
 
 /** Complete a synthetic source's preview through the real native setup UI. */
 export async function finishImportedSetup(cdp, context, { reviewLimitations = false } = {}) {
+  await cdp.waitText('Analyze card', context);
+  await cdp.click('Narrator', context);
   await cdp.waitText('Narrator instructions', context);
   await eventually(() => cdp.evaluate('[...document.querySelectorAll("nav button")].some(b=>b.textContent==="Opening"&&!b.disabled)', context), 'import preview ready');
   await cdp.click('Opening', context);

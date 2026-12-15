@@ -12,10 +12,10 @@ import { ConnectionState, probeDetail, needsAccess, useModels, type Probe, type 
 import { recognizeProvider, type Kind, type ProviderTemplate } from './provider-catalog';
 import { ProviderLogo } from './ProviderLogo';
 import { ProviderPicker } from './ProviderPicker';
-import { ModelField } from './ModelField';
+import { ModelField } from '@rintawa/ui';
 import { Presets } from './Presets';
 import type {PresetSummary} from './tavern-preset';
-import type {ModelChoice} from './model-search';
+import type {ModelChoice} from '@rintawa/ui';
 export type Config = { baseUrl: string; model: string; requiresApiKey: boolean; maxOutputTokens: number; temperature: number; thinking?: boolean; requestTimeoutSeconds?: number };
 export type Connection = { id: string; localOnly: boolean; label: string; template: Kind; config: Config };
 type Description = { presets?:PresetSummary[]|null; activePresetId?:string|null; worldId: string | null; instanceId: string; connections: Connection[] | null; catalogError: string | null; defaultConnectionId: string | null; instanceDefault?: {revision:string|null;modelChoice:{connectionId:string|null;model:string|null}|null} };

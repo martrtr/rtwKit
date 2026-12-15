@@ -1,9 +1,10 @@
 use crate::model::{
     self, COMMAND, Graph, Mutation, RECORD, Result, SUBSCRIPTION, SourceState, Subscription, Window,
 };
-use crate::{affect, automatic, cognition, cycles, enrollment, extraction};
+use crate::{affect, automatic, cognition, cycles, enrollment, extraction, setup};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{asset_store, registration, runtime_tasks};
+use rintawa_discovery_contracts as discovery;
 use rintawa_domain_operations::guest_read_query as owner_reads;
 use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations, ReadFailure, ReadQuery};
@@ -33,6 +34,10 @@ struct Memory;
     deny_unknown_fields
 )]
 enum Call {
+    BeginEnsureEnrichment {
+        item_id: Uuid,
+        fields: std::collections::BTreeMap<String, String>,
+    },
     GetEnrollmentPolicy {},
     BeginSetEnrollmentPolicy {
         expected_revision: Option<String>,
@@ -230,6 +235,7 @@ struct Terminal {
 struct State {
     replies: replies::Replies,
     execution_declaration: Option<u64>,
+    enrichment_declaration: Option<u64>,
     now: u64,
     auto_reports: std::collections::VecDeque<AutoReport>,
     enrollment: enrollment_runtime::Worker,
@@ -314,7 +320,7 @@ fn owner_query(
             "rintawa.roleplay.workflow",
             2,
             "rintawa/roleplay/v2",
-            Some("get-roles")
+            Some("get-roles" | "get-setup")
         ) | (
             "rintawa.scenes",
             2,
@@ -474,7 +480,20 @@ impl exports::rintawa::engine::guest::Guest for Memory {
         registration::define_contract(CONTRACT, 1, registration::ResolutionPolicy::Single)
             .expect("Memory contract");
         registration::provide_contract(CONTRACT, 1, &[]).expect("Memory provider");
+        registration::define_contract(
+            discovery::ENRICHER,
+            1,
+            registration::ResolutionPolicy::Multiple,
+        )
+        .expect("enrichment contract");
+        registration::provide_contract(discovery::ENRICHER, 1, &[]).expect("psychology enrichment");
+        let seed_schema = setup::schema().to_string();
         for (key, kind, schema) in [
+            (
+                setup::COMMAND,
+                world_registration::SchemaKind::Command,
+                seed_schema.as_str(),
+            ),
             (
                 extraction::STATE,
                 world_registration::SchemaKind::Property,
@@ -623,6 +642,12 @@ impl exports::rintawa::engine::world_system::Guest for Memory {
             if let Some(tx) = admission::evaluate("rintawa.memory", &e)? {
                 return Ok(tx);
             }
+            if e["schema"] == setup::COMMAND {
+                return setup::ensure(
+                    &Snapshot,
+                    model::decode(e["payload"].clone(), "invalid-command")?,
+                );
+            }
             if e["schema"] == enrollment::CONFIGURE {
                 return enrollment::configure(
                     &Snapshot,
@@ -730,26 +755,41 @@ impl exports::rintawa::engine::task_handler::Guest for Memory {
             s.schedule_automatic(&ctx);
             s.enrollment.tick(now);
             s.execution_tick();
-            let d = match s.declaration {
-                Some(d) => d,
-                None => match transport::declare_polled(POINT) {
-                    Ok(d) => {
-                        s.declaration = Some(d);
-                        d
-                    }
-                    Err(_) => return,
-                },
-            };
-            for _ in 0..4 {
-                if !s.replies.flush() {
-                    break;
-                }
-                let Ok(Some(q)) = transport::next_query(d) else {
-                    break;
+            for point in [POINT, discovery::ENRICH_POINT] {
+                let slot = if point == POINT {
+                    &mut s.declaration
+                } else {
+                    &mut s.enrichment_declaration
                 };
-                let result = s.dispatch(&ctx, &q.caller, &q.payload);
-                if !s.replies.send(q.handle, Some(&response(result))) {
-                    break;
+                let Some(d) = *slot else {
+                    *slot = transport::declare_polled(point).ok();
+                    continue;
+                };
+                for _ in 0..4 {
+                    if !s.replies.flush() {
+                        break;
+                    }
+                    let Ok(Some(q)) = transport::next_query(d) else {
+                        break;
+                    };
+                    let result = if point == discovery::ENRICH_POINT {
+                        match rintawa_execution_contracts::decode::<Value>(&q.payload)
+                            .ok()
+                            .and_then(|v| v["method"].as_str().map(str::to_owned))
+                            .as_deref()
+                        {
+                            Some("describe") => Ok(json!(setup::descriptor())),
+                            Some(discovery::ENRICH | "status" | "release") => {
+                                s.dispatch(&ctx, &q.caller, &q.payload)
+                            }
+                            _ => Err("invalid-request"),
+                        }
+                    } else {
+                        s.dispatch(&ctx, &q.caller, &q.payload)
+                    };
+                    if !s.replies.send(q.handle, Some(&response(result))) {
+                        break;
+                    }
                 }
             }
         });
@@ -879,6 +919,7 @@ impl State {
     }
     fn admit(&mut self, c: Call, who: Caller, execution: Option<execution::Mode>) -> Result<Value> {
         let ids = match &c {
+            Call::BeginEnsureEnrichment { item_id, .. } => vec![item_id.to_string()],
             Call::BeginSetEnrollmentPolicy { .. } => vec![enrollment::ROOT.to_string()],
             Call::BeginConfigureCognition { character_id, .. } => vec![character_id.to_string()],
             Call::BeginConfigureExtraction {
@@ -1708,6 +1749,46 @@ impl Work {
             return Err("processing-timeout");
         }
         match self.call.clone() {
+            Call::BeginEnsureEnrichment { item_id, fields } => {
+                // get-roles is deliberately closed during finalization. Only the reserved
+                // imported IDs are eligible, excluding both role IDs.
+                if self.roles.is_none() {
+                    let Some(v) = self.query(
+                        "rintawa.roleplay.workflow",
+                        2,
+                        "rintawa/roleplay/v2",
+                        json!({"method":"get-setup"}),
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let state = &v["setup"];
+                    let ids = &state["reservedIds"];
+                    if state["phase"] != "finalizing"
+                        || !ids["entities"]
+                            .as_array()
+                            .is_some_and(|items| items.contains(&json!(item_id)))
+                    {
+                        return Err("invalid-observer");
+                    }
+                    self.roles = Some((
+                        Some(model::decode(ids["player"].clone(), "invalid-roles")?),
+                        Some(model::decode(ids["narrator"].clone(), "invalid-roles")?),
+                    ));
+                }
+                if !self.validate_character(item_id)? {
+                    return Ok(None);
+                }
+                let seed = setup::Seed { item_id, fields };
+                self.ticket = Some(
+                    world_data::submit(
+                        setup::COMMAND,
+                        &serde_json::to_string(&seed).map_err(|_| "invalid-request")?,
+                    )
+                    .map_err(err)?,
+                );
+                Ok(None)
+            }
             Call::BeginSetEnrollmentPolicy {
                 expected_revision,
                 enabled,

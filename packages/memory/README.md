@@ -7,6 +7,18 @@ or the player-controlled character does not create a second psyche. Independent
 realities belong in separate Worlds. Chat branching currently creates another
 event source, not a psychological snapshot.
 
+## Initial card analysis
+
+During story creation, expand **Psychology** on a proposed Character to review
+and edit temperament, traits, values, motives, current goal and beliefs. Lists
+use commas or semicolons and keep up to eight entries. Clear all values to
+skip initialization. The same analysis request supplies these fields.
+
+Starting the story seeds affect settings and cognition on the imported
+Character's ID, including Characters outside the opening scene. Enrollment
+later adds source subscriptions according to World settings. Mood axes start
+at the default baseline. The player and Narrator are excluded.
+
 ## Character inspector
 
 - **Personality:** author temperament, traits, values, individual emotional

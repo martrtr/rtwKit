@@ -184,6 +184,19 @@ class LocalRunTests(unittest.TestCase):
         stored.write_bytes(path.read_bytes())
         return digest
 
+    def test_shared_catalog_owners_are_available_in_general_settings(self):
+        for slug in ('ai-provider', 'translator'):
+            with self.subTest(slug=slug):
+                manifest = tomllib.loads((local.ROOT / 'packages' / slug / 'manifest.toml').read_text())
+                components = {row['id']: row for row in manifest['components']}
+                self.assertIn('published-preference', components['backend'])
+                grants = local.BASELINE[slug]
+                for component, permission in [('backend', 'background-task'), ('backend', 'shared-credential-read'),
+                                               ('settings', 'background-task'), ('settings', 'credential-manage')]:
+                    self.assertIn(permission, grants[component])
+                    self.assertIn(permission, components[component]['permissions']['runtime'])
+                self.assertNotIn('http-request', grants['backend'])
+
     def test_existing_profile_does_not_reinstall_removed_baseline_packages(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

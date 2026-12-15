@@ -27,6 +27,7 @@ packages = {
     'web-ui': {'shell': ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write'], 'home': ['background-task', 'world-session-read']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
     'ai-provider': {'backend': ['background-task'], 'settings': ['background-task']},
+    'translator': {'backend': ['background-task', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], 'settings': ['background-task', 'credential-manage']},
 }
 for name in (*packages, 'TextRoleplay'):
     if not (artifacts / f'{name}.rtw').is_file():

@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='rtw-discovery-fixture-') as temporary:
     db=sqlite3.connect(seed)
     db.execute('PRAGMA journal_mode=DELETE')
     db.execute('INSERT INTO property_registry(name,version,schema) VALUES(?,?,?)',('example.relic.admission',1,encode(schema).decode().strip()))
-    db.execute('INSERT INTO properties(item,name,version,data) VALUES(?,?,?,?)',(uuid.UUID(ROOT).bytes,'example.relic.admission',1,encode(acl([rule('world-discovery',['begin-ensure-discovered'])])).decode().strip()))
+    db.execute('INSERT INTO properties(item,name,version,data) VALUES(?,?,?,?)',(uuid.UUID(ROOT).bytes,'example.relic.admission',1,encode(acl([rule('world-discovery',['begin-ensure-discovered']),rule('narrator',['begin-ensure-discovered'])])).decode().strip()))
     db.commit();assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
     files['seed.sqlite']=db.serialize();db.close()
 files['extensions/relic-fixture.rtw']=data;files['template.json']=encode(t)

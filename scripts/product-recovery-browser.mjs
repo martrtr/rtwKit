@@ -647,8 +647,8 @@ try{
     const characters=await panel('.characters');
     for(const name of pairActors){
       await cdp.click('Add Character',characters);
-      await eventually(()=>cdp.evaluate('!!document.querySelector(".profile-editor input:not(:disabled)")',characters),'profile editor');
-      await cdp.setInput('.profile-editor input',name,characters);
+      await eventually(()=>cdp.evaluate('!!document.querySelector(".profile-editor label input:not(:disabled)")',characters),'profile editor');
+      await cdp.setInput('.profile-editor label input',name,characters);
       // Description and Personality are labels around their own textarea.
       await cdp.setInput('.profile-editor label:nth-of-type(3) textarea',pairFixture.CARDS[name],characters);
       await cdp.click('Save Character',characters);
@@ -666,7 +666,7 @@ try{
       assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card.selected .profile-editor").length',characters),1);
       assert.equal(await cdp.evaluate('!!document.querySelector(".character-detail")',characters),false);
       await shot('character-inline-expanded');
-      await eventually(()=>cdp.evaluate(`document.querySelector('.profile-editor input')?.value===${JSON.stringify(pairActors[0])}`,characters),'expanded card opens correct editor');
+      await eventually(()=>cdp.evaluate(`document.querySelector('.profile-editor label input')?.value===${JSON.stringify(pairActors[0])}`,characters),'expanded card opens correct editor');
       await select(pairActors[0]);
       await eventually(()=>cdp.evaluate('!document.querySelector(".character-card.selected")',characters),'same card collapses');
       assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count);
@@ -892,7 +892,7 @@ try{
     const count=await cdp.evaluate('document.querySelectorAll(".character-card").length',characters);
     const select=async name=>cdp.evaluate(`[...document.querySelectorAll('.character-card')].find(c=>c.querySelector('strong').textContent===${JSON.stringify(name)}).querySelector('.character-card-toggle').click()`,characters,true);
     await cdp.click('Add Character',characters);
-    await cdp.setInput('.profile-editor input','Fixture Tall NPC',characters);
+    await cdp.setInput('.profile-editor label input','Fixture Tall NPC',characters);
     const portrait=join(root,'tall.png');
     const png=spawnSync('python3',['-c','import struct,zlib,sys; chunk=lambda t,d:struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d)); sys.stdout.buffer.write(bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",24,80,8,2,0,0,0))+chunk(b"IDAT",zlib.compress((bytes([0])+bytes([100,150,200])*24)*80))+chunk(b"IEND",b""))']);
     assert.equal(png.status,0);await writeFile(portrait,png.stdout);
@@ -903,7 +903,7 @@ try{
     await cdp.click('Save Character',characters);
     await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".character-card strong")].some(e=>e.textContent==="Fixture Tall NPC")&&!document.querySelector(".profile-editor")',characters),'NPC saved',90000);
     await select('Fixture Tall NPC');
-    await eventually(()=>cdp.evaluate('document.querySelector(".character-card.selected .profile-editor input")?.value==="Fixture Tall NPC"',characters),'inline editor');
+    await eventually(()=>cdp.evaluate('document.querySelector(".character-card.selected .profile-editor label input")?.value==="Fixture Tall NPC"',characters),'inline editor');
     assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count+1);
     assert.equal(await cdp.evaluate('[...document.querySelectorAll("button")].some(e=>e.textContent==="Edit")',characters),false);
     await eventually(()=>cdp.evaluate('(()=>{const i=document.querySelector(".selected .character-avatar img"),a=i?.parentElement;if(!i||i.naturalHeight!==80)return false;const r=i.getBoundingClientRect(),b=a.getBoundingClientRect();return r.bottom<=b.bottom+1&&r.right<=b.right+1&&getComputedStyle(i).objectFit==="cover"})()',characters),'portrait fits avatar');
@@ -911,7 +911,7 @@ try{
     await cdp.click('Delete Character',characters);await cdp.click('Delete',characters);
     await eventually(()=>cdp.evaluate('![...document.querySelectorAll(".character-card strong")].some(e=>e.textContent==="Fixture Tall NPC")',characters),'NPC deleted',90000);
     await select('Ada');
-    await eventually(()=>cdp.evaluate('document.querySelector(".character-card.selected .profile-editor input")?.value==="Ada"',characters),'narrator editor');
+    await eventually(()=>cdp.evaluate('document.querySelector(".character-card.selected .profile-editor label input")?.value==="Ada"',characters),'narrator editor');
     await cdp.click('Delete Character',characters);await cdp.click('Delete',characters);
     await waitText('The current Narrator and player cannot be deleted.',characters);
     assert.equal(await cdp.evaluate('document.querySelectorAll(".character-card").length',characters),count);
@@ -1002,7 +1002,7 @@ try{
     await cdp.openPanel('World Atlas');
     const atlas=await panel('.world-atlas');
     await cdp.click('New location',atlas);
-    await cdp.setInput('.editor input','Fixture North Hall',atlas);
+    await cdp.setInput('.editor label input','Fixture North Hall',atlas);
     await cdp.setInput('.editor textarea','A quiet fictional hall.',atlas);
     await cdp.click('Save',atlas);
     await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.atlas-card strong')].some(e=>e.textContent==="Fixture North Hall")`,atlas),'saved native Atlas location');
@@ -1012,7 +1012,7 @@ try{
     await cdp.click('Save',atlas);
     await eventually(()=>cdp.evaluate('!document.querySelector("#atlas-locations .atlas-card.selected")&&document.querySelectorAll("#atlas-locations .atlas-card").length>=1',atlas),'location saved and collapsed');
     await cdp.click('New location',atlas);
-    await cdp.setInput('#atlas-locations .editor input','Fixture South Garden',atlas);
+    await cdp.setInput('#atlas-locations .editor label input','Fixture South Garden',atlas);
     await cdp.click('Save',atlas);
     await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".atlas-card strong")].some(e=>e.textContent==="Fixture South Garden")',atlas),'second location card');
     await shot('atlas-location-cards');

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'rea
 import { DomainClient, DomainError } from '@rintawa/domain';
 import { BridgeError } from '@rintawa/bridge';
 import type { Config, Connection } from './main';
-import type { ModelChoice } from './model-search';
+import type { ModelChoice } from '@rintawa/ui';
 type Inventory = { status: 'completed'; models: ModelChoice[]; omitted: number };
 type Result = Inventory | { status: 'failed'; reason: string } | { status: 'pending' };
 export type ProbeQueue = MutableRefObject<Promise<void>>;

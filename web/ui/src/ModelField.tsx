@@ -1,6 +1,6 @@
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Icon } from '@rintawa/ui';
+import { Icon } from './index';
 import { searchModels, formatContext, type ModelChoice } from './model-search';
 
 const PAGE_SIZE = 100;

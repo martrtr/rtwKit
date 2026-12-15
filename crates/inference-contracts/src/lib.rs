@@ -286,3 +286,35 @@ pub mod guest_operation;
 
 /// Text inference operations over the generic execution-call protocol.
 pub mod execution;
+
+use uuid::Uuid;
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Per-request overrides. Omitted fields follow the selected provider.
+pub struct ModelChoice {
+    #[serde(default, deserialize_with = "canonical_optional_uuid")]
+    /// Stable connection identifier.
+    pub connection_id: Option<Uuid>,
+    /// Optional explicit model identifier.
+    pub model: Option<String>,
+}
+impl ModelChoice {
+    /// Whether the model identifier fits the inference wire contract.
+    pub fn valid(&self) -> bool {
+        self.model.as_ref().is_none_or(|model| {
+            !model.trim().is_empty() && model.len() <= 160 && !model.chars().any(char::is_control)
+        })
+    }
+}
+fn canonical_optional_uuid<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Uuid>, D::Error> {
+    let s = Option::<String>::deserialize(d)?;
+    s.map(|s| {
+        s.parse::<Uuid>()
+            .ok()
+            .filter(|u| u.to_string() == s)
+            .ok_or_else(|| serde::de::Error::custom("canonical UUID required"))
+    })
+    .transpose()
+}

@@ -46,6 +46,24 @@ Retain the operation in component state and call `poll(cancelled)` from a cooper
 
 Other providers can implement the same wire contract. [`guest_call::Exchange`](../crates/execution-contracts/src/guest_call.rs) is the lower-level client for arbitrary execution-call operations, including describe, invoke, status, cancel and release.
 
+### Per-component inference choices
+
+Use the controlled `InferencePicker` from `@rintawa/ui` with `client`, `value` and `onChange`. Store the returned `{connectionId, model}` in the consumer’s settings. A null choice follows the provider default. Pass the choice to `Inference::with_model_choice` on a newly prepared request or set `modelChoice` in the generation input. A deleted connection fails explicitly. Only the caller’s requests use the override.
+
+The picker and `inferenceOptions(client)` resolve the selected `rintawa.inference.text@2` owner. Its `model-options` method at `rintawa/ai-provider/v1` returns `{connections: [{connectionId, label, model}]}` for shared connections. With `connectionId` it returns `{models}` from that instance’s validated discovery cache. Add `refresh: true` to start discovery for that saved connection. Poll `status` and send `release` on the returned operation. The picker shows cached models immediately, refreshes once when a connection is selected and supports manual refresh and model IDs. In a World, grant the calling UI `model-options` on the provider. Discovery uses the AI Provider’s existing network and credential grants. Callers receive model metadata and cannot submit draft credentials or change the destination.
+
+## Translating text
+
+Resolve the selected `rintawa.translation` v1 provider and pin requests to that activation at `rintawa/translation/v1`. The owner admits callers through `rintawa.translation.admission@1` for `begin-translate`. The stock World grants this to Narrator UI. The Translator backend needs `generate` only for AI requests.
+
+Call `describe` for `{revision, primary, model, connections: [{id, label, endpoint}]}`. Each connection is a saved service. A `primary` of `"ai"` selects AI Provider by default. Display the destination before sending text. Use the returned ID, origin and revision for every batch. A changed catalog invalidates that selection. An inaccessible catalog fails the request. Never silently choose another service.
+
+```json
+{"method":"begin-translate","batch":{"source":"auto","target":"ru","engine":"connection","connection":"local","revision":"initial","endpoint":"http://127.0.0.1:5000","texts":["Hello","Goodbye"]}}
+```
+
+For the selected inference provider, specify `"engine":"ai"` with the same revision and omit connection and endpoint. Source and target are lowercase two- or three-letter language codes. Only the source can use `auto`. Send 1–12 nonempty strings, at most 12 KiB combined. For AI, keep batches short enough for the model’s output limit. The stock client targets 1,200 characters. Poll `status` with the returned `operation` until `committed` with ordered `texts` (24 KiB maximum) or `failed` with a reason. Always send `release` from the original caller. Releasing pending work requests cancellation. No automatic provider switching occurs. Consumers own segmentation, markup protection and applying the results.
+
 ## Web extensions
 
 The browser SDK and domain/UI libraries are ordinary TypeScript packages: `@rintawa/bridge`, `@rintawa/domain`, `@rintawa/ui`. They can be packed from a chosen revision and installed in a separate Vite or TypeScript project:
@@ -113,3 +131,70 @@ payload = '{"id":"set-background","label":"Set as background","order":100,"scope
 ```
 
 The scope is optional (`global`, `world` or `all`). Only the exact live UI component attested by the query reply is eligible. Contributions are discovered for asset-backed images when the context menu opens. Selecting an action opens that component with initial state `{digest, size, mediaType, action}` (all strings), where `action` is its declared ID. This is an untrusted contextual asset reference, not an asset grant: the recipient must validate it and use its own authorized operations. No external URL or image bytes are sent to contributors during discovery or invocation.
+
+## Contributing objects to story setup
+
+Implement the multiple-provider contract `rintawa.discovery.contributor@1` at
+`rintawa/discovery-contributor/v1` using [discovery-contracts](../crates/discovery-contracts/src/lib.rs).
+Opt in by including `setup` in the response to `describe`. For example, an
+inventory contributor can include this fragment alongside its normal descriptor.
+
+```json
+{
+  "kind": "example.inventory.item",
+  "label": "Item",
+  "editorLabel": "Inventory",
+  "guidance": "Named items acquired during play.",
+  "attachToScene": false,
+  "setup": {
+    "guidance": "Unique named possessions explicitly described in the story.",
+    "fields": { "material": "Stated material", "weight": "Weight with unit" }
+  }
+}
+```
+
+Each kind must be unique. Up to eight optional text fields can be declared.
+Keys use ASCII letters, digits and underscores (48 bytes maximum). Each field
+has a short instruction (160 bytes) and accepts values up to 512 bytes.
+Narrator passes only declared values in `fields` alongside `itemId`, `name`
+and `description` in `begin-ensure-discovered`. An empty map may be omitted.
+Validate all values and convert them into the owner's native types. Grant the
+Narrator backend this operation in the World composition. A repeated request
+for the same ID and data must succeed, and conflicting data must be rejected.
+Support `status`, `release` and `get-discovered` for verification. The model
+cannot choose IDs, owners or methods. Only selected objects with
+`attachToScene` may join the opening scene.
+
+### Adding fields to another extension's objects
+
+Provide the multiple-provider contract `rintawa.discovery.enricher@1` on
+`rintawa/discovery-enricher/v1`. Its `describe` response is an
+`Enricher` from discovery-contracts. Each provider declares one unique
+namespace and the exact discovery kind it extends.
+
+```json
+{
+  "id": "example.inventory.durability",
+  "target": "example.inventory.item",
+  "label": "Durability",
+  "setup": {
+    "guidance": "Use only explicitly described wear.",
+    "fields": { "condition": "Visible condition" }
+  }
+}
+```
+
+The same inference request asks for these fields under
+`item.enrichments["example.inventory.durability"]`. Only known, nonempty
+fields for a matching kind are retained. The draft pins the provider instance
+and component. Narrator verifies these bindings before freezing, creates and
+checks the selected objects, then sends each provider its own
+`begin-ensure-enrichment {itemId, fields}` by exact peer. Empty groups are
+skipped. A missing provider for saved fields blocks finalization.
+
+Grant this operation to Narrator's backend in the composition. Validate
+the target and fields, use owner-native storage, and return an operation
+supporting `status` and `release`. A successful status must report
+`{"status":"committed","itemIds":["<target UUID>"]}`. Resume reuses the
+target UUID. Identical writes must succeed and conflicting writes must fail.
+See [Psychology](../packages/memory/src/setup.rs) for an implementation.

@@ -25,6 +25,7 @@ BASELINE = {
     'package-manager': {'ui': ['background-task'], 'backend': ['background-task'], 'settings': ['background-task']},
     'narrator': {'ui': ['background-task']},
     'ai-provider': {'backend': ['background-task', 'shared-credential-read'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
+    'translator': {'backend': ['background-task', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], 'settings': ['background-task', 'credential-manage']},
 }
 
 
@@ -409,7 +410,7 @@ def stock_roleplay_template(path):
             return False
         slots = {row['slot'] for row in document['components']}
         return (len(slots) == len(document['components'])
-                and base <= slots <= base | {'world-atlas', 'memory', 'dice', 'package-manager', 'world-discovery'}
+                and base <= slots <= base | {'world-atlas', 'memory', 'dice', 'package-manager', 'world-discovery', 'translator'}
                 and all(row['packageId'] == 'rintawa.rtwkit.' + row['slot']
                         and row['enabled'] is True for row in document['components']))
     except (zipfile.BadZipFile, KeyError, ValueError, TypeError):

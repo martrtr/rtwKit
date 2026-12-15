@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError, type Operation } from '@rintawa/domain';
-import { NotificationProvider, Notice, Button, Status, Icon } from '@rintawa/ui';
+import { PromptAction, generateDraft, NotificationProvider, Notice, Button, Status, Icon } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { LoreWorkspace } from './LoreWorkspace';
@@ -123,7 +123,15 @@ function App() {
   // Exact reread of a known record can fall outside the current page window.
   if(editor?.item&&!visible.some(i=>i.id===editor.item!.id))visible.push(editor.item);
   const form=editor&&<section className="editor" aria-label={t('Location editor')}>
-    {!editor.item&&<h2>{t('New location')}</h2>}
+    {!editor.item && <div className="rtw-prompt-row"><h2>{t('New location')}</h2>
+      <PromptAction label={t('Generate location')} disabled={blocked} onBusyChange={setBusy} onError={setError}
+        run={async (prompt,signal)=>{
+          const place = await generateDraft(client.current!,signal,prompt,
+            'Invent a named roleplay location. Describe its layout, atmosphere and a distinctive detail that invites exploration.',
+            {name:512,description:8192});
+          setEditor({...editor,record:{...editor.record,...place}});
+        }}/>
+    </div>}
     <label>{t('Name')}<input value={editor.record.name} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,name:e.target.value}})}/></label>
     <label>{t('Description')}<textarea value={editor.record.description} disabled={blocked} placeholder={t('Describe this location…')} onChange={e=>setEditor({...editor,record:{...editor.record,description:e.target.value}})}/></label>
     <label className="atlas-check"><input type="checkbox" checked={editor.record.archived} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,archived:e.target.checked}})}/> {t('Archived')}</label>

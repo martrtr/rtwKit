@@ -1,0 +1,212 @@
+import {useEffect, useRef, useState} from 'react';
+import {getLocale, type Client} from '@rintawa/bridge';
+import {Button, Dialog, Icon, Status, readTextAsset} from '@rintawa/ui';
+import {checkpoint, translatePassages, type Field, type Passage, type Section} from './card-translation';
+import {t} from './i18n';
+import {translationProvider, type TranslationOptions} from './translation-engine';
+
+const translationErrors:Record<string,string>={
+  'invalid-translation':'Invalid translation response. Retry the unfinished part.',
+  'missing-translator':'Enable Translator in this World.',
+  ...Object.fromEntries(['translation-unavailable','catalog-unavailable','credentials-required','invalid-endpoint',
+    'configuration-changed','secret-read-permission-required'].map(code=>[code,'Check the connection in Settings → Translator.'])),
+  'quota-exceeded':'Translation quota exceeded.',
+  'translation-rejected':'Check the language pair and provider settings.',
+  'http-permission-required':'Allow access in Settings → Translator.',
+  'inference-unavailable':'Check your AI connection and model, then try again.',
+  'inference-denied':'Translator needs the AI provider’s “generate” permission.',
+  'access-denied':'Narrator needs the Translator permission “begin-translate”.',
+};
+const sections: Record<Section,string> = {
+  profile:'Narrator', scenario:'Story premise', instructions:'Instructions',
+  openings:'Openings', lore:'Lorebook',
+};
+const languages=['ar','zh','cs','nl','en','fi','fr','de','hi','hu','id','it','ja','ko','pl','pt','ru','es','sv','tr','uk','vi'];
+const describe=(field:Field)=>field.section==='openings' ? t('Opening')+' · '+field.label
+  : field.section==='lore' ? field.label : t(field.label);
+
+export type TranslationSession={
+  assets:string;
+  options:TranslationOptions;
+  revision:string;
+  selected:Set<Section>;
+  allGreetings:boolean;
+  cache:ReturnType<typeof checkpoint>;
+  done:number;
+  total:number;
+};
+
+type Props={
+  session:{current:TranslationSession|null};
+  client:Client;
+  fields:Field[];
+  openingId:string|null;
+  reviewed:boolean;
+  close:()=>void;
+  apply:(changes:Map<Field,string>)=>Promise<void>;
+};
+
+export function CardTranslation({session,client,fields,openingId,reviewed,close,apply}:Props) {
+  const locale=getLocale();
+  const names=new Intl.DisplayNames([locale],{type:'language'});
+  const assets=JSON.stringify([openingId,...fields.map(f=>[f.section,f.asset.digest])]);
+  const [previous]=useState(()=>session.current?.assets===assets?session.current:null);
+  const [options,setOptions]=useState<TranslationOptions>(previous?.options??{source:'auto',target:locale.split('-')[0],engine:'connection'});
+  const [selected,setSelected]=useState(()=>previous?.selected??new Set(fields.map(f=>f.section)));
+  const greetings=fields.filter(f=>f.section==='openings');
+  const [allGreetings,setAllGreetings]=useState(previous?.allGreetings??false);
+  const greeting=greetings.find(f=>f.label===openingId)??greetings[0];
+  const [preview,setPreview]=useState<(Passage & {field:Field})[]>([]);
+  const [index,setIndex]=useState(0);
+  const [progress,setProgress]=useState<{done:number;total:number}|null>(previous);
+  const [running,setRunning]=useState(false);
+  const [retrying,setRetrying]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const [error,setError]=useState('');
+  const [provider,setProvider]=useState<Awaited<ReturnType<typeof translationProvider>>>();
+  useEffect(()=>{
+    void translationProvider(client).then(catalog=>{
+      setProvider(catalog);
+      if(previous?.revision===catalog.revision)return;
+      if(previous){
+        setProgress(null);
+        setError('configuration-changed');
+      }
+      const connection=catalog.connections.find(row=>row.id===catalog.primary)??catalog.connections[0];
+      setOptions(previous=>({...previous,engine:catalog.primary==='ai'||!connection?'ai':'connection',connection:connection?.id}));
+
+    }).catch(e=>setError(translationErrors[e.message]?e.message:'missing-translator'));
+  },[client,previous]);
+  const destination=provider?.connections.find(row=>row.id===options.connection);
+  const active=useRef<AbortController|null>(null);
+  useEffect(()=>()=>active.current?.abort(),[]);
+  const chosen=fields.filter(f=>selected.has(f.section)&&(f.section!=='openings'||allGreetings||f===greeting));
+  const unique=[...new Map(chosen.map(f=>[f.asset.digest,f.asset])).values()];
+  const size=unique.reduce((sum,a)=>sum+Number(a.size),0);
+  const current=preview[index];
+  const stop=()=>{if(!saving){active.current?.abort();close();}};
+  async function start(){
+    if(active.current||!provider)return;
+    const controller=new AbortController();
+    active.current=controller;
+    const {signal}=controller;
+    const job=progress&&session.current?session.current:{
+      assets,options,selected,allGreetings,revision:provider.revision,cache:checkpoint(),done:0,total:0,
+    };
+    session.current=job;
+    setError('');setRunning(true);setProgress({done:job.done,total:job.total});
+    try{
+      const texts:string[]=[];
+      for(const asset of unique){
+        signal.throwIfAborted();
+        texts.push(await readTextAsset(client,asset,{signal,mediaTypes:['text/plain'],maximumBytes:4194304}));
+      }
+      const results=await translatePassages(texts,async(batch,abort)=>{
+        try{return await provider.translate(options,batch,abort);}
+        catch(e){
+          if(options.engine==='ai'||!(e instanceof Error)||e.message!=='translation-unavailable')throw e;
+          abort.throwIfAborted();
+          setRetrying(true);
+          await new Promise<void>(resolve=>{
+            const finish=()=>{clearTimeout(timer);abort.removeEventListener('abort',finish);resolve();};
+            const timer=setTimeout(finish,3000);
+            abort.addEventListener('abort',finish,{once:true});
+          });
+          setRetrying(false);
+          abort.throwIfAborted();
+          return provider.translate(options,batch,abort);
+        }
+      },signal,(done,total)=>{
+        job.done=done;job.total=total;
+        setProgress({done,total});
+      },options.engine==='ai'?'ai':'service',job.cache);
+      signal.throwIfAborted();
+      const byDigest=new Map(unique.map((a,i)=>[a.digest,results[i]]));
+      setIndex(0);
+      setPreview(chosen.map(field=>({field,...byDigest.get(field.asset.digest)!})));
+    }catch(e){
+      if(!signal.aborted)setError(e instanceof Error?e.message:String(e));
+    }finally{
+      active.current=null;setRunning(false);
+    }
+  }
+  async function save(){
+    setSaving(true);setError('');
+    try{
+      await apply(new Map(preview.filter(row=>row.original!==row.translated).map(row=>[row.field,row.translated])));
+      session.current=null;close();
+    }catch(e){setError(e instanceof Error?e.message:String(e));}
+    finally{setSaving(false);}
+  }
+  function discard(){
+    session.current=null;setProgress(null);setError('');
+  }
+  const language=(key:'source'|'target')=><select className="rtw-input" disabled={!!progress}
+    aria-label={t(key==='source'?'From':'To')} value={options[key]} onChange={e=>setOptions({...options,[key]:e.target.value})}>
+    {key==='source'&&<option value="auto">{t('Detect language')}</option>}
+    {languages.map(code=><option key={code} value={code}>{names.of(code)}</option>)}
+  </select>;
+  return <Dialog open title={t('Translate card')} onClose={stop}>
+    <div className="card-translation">
+      {current ? <>
+        <select className="rtw-input" aria-label={t('Preview')} value={index} onChange={e=>setIndex(Number(e.target.value))}>
+          {preview.map(({field},i)=><option value={i} key={i}>{i+1} / {preview.length} · {describe(field)}</option>)}
+        </select>
+        <div key={index} className="translation-comparison">
+          <section><strong>{t('Original')}</strong><p dir="auto">{current.original}</p></section>
+          <section><strong>{names.of(options.target)}</strong><p dir="auto">{current.translated}</p></section>
+        </div>
+        {reviewed && <p className="setup-warning">{t('Applying the translation clears the previous analysis.')}</p>}
+        <footer><Button disabled={saving} onClick={()=>{setPreview([]);setError('');}}>{t('Back')}</Button>
+          <Button className="primary" disabled={saving} onClick={()=>void save()}><Icon name="check"/>{t(saving?'Saving draft…':'Apply translation')}</Button></footer>
+      </> : <>
+        <div className="translation-languages">{language('source')}
+          <button className="icon-button" disabled={!!progress||options.source==='auto'} aria-label={t('Swap languages')}
+            onClick={()=>setOptions({...options,source:options.target,target:options.source})}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7h18l-4-4M21 17H3l4 4"/></svg>
+          </button>{language('target')}
+        </div>
+        {provider&&<select aria-label={t('Translator')} className="rtw-input" disabled={!!progress}
+          value={options.engine==='ai'?'ai':options.connection??''}
+          onChange={event=>{
+            const id=event.target.value;
+            setOptions({...options,engine:id==='ai'?'ai':'connection',connection:id==='ai'?undefined:id});
+          }}>
+          {provider.connections.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}
+          <option value="ai">{provider.model?'AI Provider · '+provider.model:'AI Provider'}</option>
+        </select>}
+        <small className="translation-origin">{options.engine==='ai'?t('Uses model tokens'):destination?.endpoint}</small>
+        <div className="translation-sections">
+          {Object.entries(sections).map(([key,label])=>{
+            const section=key as Section;
+            const count=fields.filter(f=>f.section===section).length;
+            return count>0&&<div key={section}><label>
+              <input type="checkbox" disabled={!!progress} checked={selected.has(section)} onChange={()=>{
+                const next=new Set(selected);if(!next.delete(section))next.add(section);setSelected(next);
+              }}/>{t(label)}</label>
+              {section==='openings'&&count>1?<select className="rtw-input" aria-label={t(label)}
+                value={allGreetings?'all':'one'} disabled={!!progress||!selected.has(section)}
+                onChange={e=>setAllGreetings(e.target.value==='all')}>
+                <option value="one">{t(greeting.label===openingId?'Selected opening':'First opening')}</option>
+                <option value="all">{t('All openings')} · {count}</option>
+              </select>:<small>{count}</small>}
+            </div>;
+          })}
+        </div>
+        {size>16777216&&<Status error>{t('Select fewer sections.')}</Status>}
+        {progress&&<div className="translation-meter" role="status">
+          {t(!running?'Paused':retrying?'Retrying…':progress.total?'Translating…':'Reading card…')}
+          <progress aria-label={t('Translating…')} max={progress.total||1} value={progress.total||!running?progress.done:undefined}/>
+          {progress.total>0&&<span>{progress.done} / {progress.total}</span>}
+        </div>}
+        <footer>
+          {progress&&!running?<Button onClick={discard}>{t('Start over')}</Button>:<small>{(size/1024).toFixed(1)} KiB</small>}
+          {running?<Button onClick={()=>active.current?.abort()}>{t('Pause')}</Button>:
+            <Button className="primary" disabled={!provider||options.engine==='connection'&&!destination||size>16777216||!chosen.length||options.source===options.target} onClick={()=>void start()}>
+              {t(progress?(progress.done===progress.total&&progress.total?'Preview':'Resume'):'Translate')}<Icon name="arrow"/></Button>}
+        </footer>
+      </>}
+      {error&&<Status error>{t(translationErrors[error]??error)}</Status>}
+    </div>
+  </Dialog>;
+}

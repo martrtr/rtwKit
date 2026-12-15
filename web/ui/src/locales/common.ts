@@ -1,6 +1,20 @@
 import { catalogFromRows } from './table.ts';
 
 export const commonMessages = catalogFromRows([
+  ["Refreshing models…","Обновляем список моделей…","Modelle werden aktualisiert…","Actualisation des modèles…","Actualizando modelos…","Atualizando modelos…","正在刷新模型…","モデルを更新しています…"],
+  ["Could not refresh models. Check the connection in AI Provider.","Не удалось обновить модели. Проверь подключение в ИИ-провайдере.","Modellliste konnte nicht aktualisiert werden. Verbindung beim KI-Anbieter prüfen.","Impossible d’actualiser les modèles. Vérifiez la connexion dans AI Provider.","No se pudieron actualizar los modelos. Revisa la conexión en AI Provider.","Não foi possível atualizar os modelos. Verifique a conexão em AI Provider.","无法刷新模型。请检查 AI 提供商中的连接。","モデルを更新できませんでした。AI プロバイダーの接続を確認してください。"],
+  ["Use the default AI model","Модель ИИ по умолчанию","Standard-KI-Modell","Modèle IA par défaut","Modelo de IA predeterminado","Modelo de IA padrão","默认 AI 模型","既定の AI モデル"],
+  ["Reload AI providers","Обновить список ИИ-провайдеров","KI-Anbieter neu laden","Actualiser les fournisseurs IA","Actualizar proveedores de IA","Atualizar provedores de IA","刷新 AI 提供商","AI プロバイダーを再読み込み"],
+  ["Add a shared connection in AI Provider.","Добавь общее подключение в настройках ИИ-провайдера.","Gemeinsame Verbindung beim KI-Anbieter hinzufügen.","Ajoutez une connexion partagée dans AI Provider.","Añade una conexión compartida en AI Provider.","Adicione uma conexão compartilhada em AI Provider.","请在 AI 提供商中添加共享连接。","AI プロバイダーで共有接続を追加してください。"],
+  ["Model","Модель","Modell","Modèle","Modelo","Modelo","模型","モデル"],
+  ["Generate character", "Сгенерировать персонажа", "Figur erstellen", "Générer un personnage", "Generar personaje", "Gerar personagem", "生成角色", "キャラクターを生成"],
+  ["Generate location", "Сгенерировать локацию", "Ort erstellen", "Générer un lieu", "Generar lugar", "Gerar local", "生成地点", "場所を生成"],
+  ["Generate story", "Сгенерировать историю", "Geschichte erstellen", "Générer une histoire", "Generar historia", "Gerar história", "生成故事", "物語を生成"],
+  ["Generation prompt", "Пожелания к генерации", "Generierungswunsch", "Consigne de génération", "Instrucciones para generar", "Instruções para gerar", "生成提示", "生成の指示"],
+  ["Analysis instructions", "Комментарий к анализу", "Hinweise zur Analyse", "Consignes d’analyse", "Instrucciones para el análisis", "Instruções de análise", "分析指令", "分析の指示"],
+  ["The model returned an invalid draft. Try again.", "Не удалось разобрать ответ модели. Повторите генерацию.", "Ungültiger Entwurf. Erneut versuchen.", "Réponse invalide. Réessayez.", "Respuesta inválida. Inténtalo de nuevo.", "Resposta inválida. Tente novamente.", "返回的草稿无效，请重试。", "生成結果が無効です。再試行してください。"],
+  ["This editor lacks the AI provider’s “generate” permission in this World.", "В этом мире у редактора нет разрешения «generate» на генерацию через ИИ-провайдер.", "Diesem Editor fehlt in dieser Welt die Berechtigung „generate“ des KI-Anbieters.", "Dans ce monde, cet éditeur n’a pas l’autorisation « generate » du fournisseur d’IA.", "En este mundo, el editor no tiene el permiso «generate» del proveedor de IA.", "Neste mundo, o editor não tem a permissão “generate” do provedor de IA.", "此编辑器在当前世界中没有 AI 提供商的“generate”权限。", "このワールドでは、このエディターに AI プロバイダーの「generate」権限がありません。"],
+  ["Check your AI connection and model, then try again.", "Проверьте подключение и модель в настройках ИИ.", "KI-Verbindung und Modell prüfen.", "Vérifiez la connexion et le modèle.", "Revisa conexión y modelo.", "Verifique conexão e modelo.", "请检查连接和模型。", "接続とモデルを確認してください。"],
   ["Settings", "Настройки", "Einstellungen", "Paramètres", "Ajustes", "Configurações", "设置", "設定"],
   ["This file is invalid or could not be read.", "Файл повреждён или недоступен для чтения.", "Die Datei ist ungültig oder konnte nicht gelesen werden.", "Le fichier est invalide ou n’a pas pu être lu.", "El archivo no es válido o no se pudo leer.", "O arquivo é inválido ou não pôde ser lido.", "文件无效或无法读取。", "ファイルが無効か、読み込めませんでした。"],
   ["and", "и", "und", "et", "y", "e", "和", "と"],
@@ -49,4 +63,20 @@ export const commonMessages = catalogFromRows([
   ["Working…", "Выполняется…", "In Arbeit…", "En cours…", "En curso…", "Em andamento…", "处理中…", "処理中…"],
   ["World unavailable", "Мир недоступен", "Welt nicht verfügbar", "Monde indisponible", "Mundo no disponible", "Mundo indisponível", "世界不可用", "ワールドを利用できません"],
   ["{size} px", "{size} пкс", "{size} px", "{size} px", "{size} px", "{size} px", "{size} 像素", "{size} ピクセル"],
-]);
+  [" · scroll for more", " · прокрутите для продолжения", " · für mehr scrollen", " · faites défiler pour voir la suite", " · desplázate para ver más", " · role para ver mais", " · 滚动查看更多", " · スクロールして続きを表示"],
+  ["Available models", "Доступные модели", "Verfügbare Modelle", "Modèles disponibles", "Modelos disponibles", "Modelos disponíveis", "可用模型", "利用可能なモデル"],
+  ["Hide models", "Скрыть модели", "Modelle ausblenden", "Masquer les modèles", "Ocultar modelos", "Ocultar modelos", "隐藏模型", "モデルを隠す"],
+  ["No matching models. You can use the entered ID.", "Совпадений нет. Можно использовать введённый ID.", "Keine passenden Modelle. Die eingegebene ID kann verwendet werden.", "Aucun modèle correspondant. Vous pouvez utiliser l’ID saisi.", "No hay modelos coincidentes. Puedes usar el ID introducido.", "Nenhum modelo correspondente. Você pode usar o ID informado.", "没有匹配的模型。仍可使用输入的 ID。", "一致するモデルはありません。入力した ID は使用できます。"],
+  ["No models listed. You can enter an ID manually.", "Список моделей пуст. Можно ввести ID вручную.", "Keine Modelle aufgelistet. Eine ID kann manuell eingegeben werden.", "Aucun modèle répertorié. Vous pouvez saisir un ID manuellement.", "No hay modelos en la lista. Puedes introducir un ID manualmente.", "Nenhum modelo listado. Você pode informar um ID manualmente.", "模型列表为空。可以手动输入 ID。", "モデル一覧は空です。ID を手動で入力できます。"],
+  ["Search models or enter an ID", "Найти модель или ввести ID", "Modell suchen oder ID eingeben", "Rechercher un modèle ou saisir un ID", "Buscar modelo o introducir ID", "Buscar modelo ou digitar ID", "搜索模型或输入 ID", "モデルを検索または ID を入力"],
+  ["Show models", "Показать модели", "Modelle anzeigen", "Afficher les modèles", "Mostrar modelos", "Mostrar modelos", "显示模型", "モデルを表示"],
+  ["{count} models", "{count} моделей", "{count} Modelle", "{count} modèles", "{count} modelos", "{count} modelos", "{count} 个模型", "{count} モデル"],
+  ["{tokens} context", "{tokens} контекст", "{tokens} Kontext", "{tokens} de contexte", "{tokens} de contexto", "{tokens} de contexto", "{tokens} 上下文", "コンテキスト {tokens}"],
+], {
+  "ru": {"{count} models": {"one": "{count} модель", "few": "{count} модели", "many": "{count} моделей", "other": "{count} моделей"}},
+  "de": {"{count} models": {"one": "{count} Modell", "other": "{count} Modelle"}},
+  "fr": {"{count} models": {"one": "{count} modèle", "other": "{count} modèles"}},
+  "es": {"{count} models": {"one": "{count} modelo", "other": "{count} modelos"}},
+  "pt-BR": {"{count} models": {"one": "{count} modelo", "other": "{count} modelos"}},
+  "en": {"{count} models": {"one": "{count} model", "other": "{count} models"}},
+});

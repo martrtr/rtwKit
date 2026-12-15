@@ -28,7 +28,7 @@ class RoleplayTemplateTest(unittest.TestCase):
                 components = ["backend"] if slug != "settings-ui" else ["settings", "appearance"]
                 if slug in ("chat", "character", "narrator", "world-atlas", "memory", "scenes", "world-discovery"):
                     components.append("ui")
-                if slug in ("ai-provider", "execution"):
+                if slug in ("ai-provider", "execution", "translator"):
                     components.append("settings")
                 if slug == "web-runtime":
                     components = ["runtime"]
@@ -95,7 +95,22 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertEqual(profile["limits"]["deadlineMillis"], 900000)
         self.assertEqual(values["chat", ROOT, "rintawa.chat.execution@1"]["config"]["maxOutputs"], 3)
         self.assertEqual(values["memory", ROOT, "rintawa.memory.enrollment-policy@2"], {"revision":"1","enabled":True})
+        provider_acl = values["ai-provider", ROOT, "rintawa.ai-provider.admission@2"]["entries"]
+        self.assertEqual(points["rintawa/translation/v1"], "translator")
+        self.assertEqual(values["translator", ROOT, "rintawa.translation.admission@1"]["entries"],
+                         [{"subject": {"instanceId": "narrator", "componentId": "ui"}, "operations": ["begin-translate"]}])
+        self.assertIn({"target": {"instanceId": "ai-provider", "componentId": "backend"},
+                       "subject": {"instanceId": "translator", "componentId": "backend"},
+                       "operations": ["generate"]}, provider_acl)
+        self.assertIn({"target": {"instanceId": "ai-provider", "componentId": "backend"},
+                       "subject": {"instanceId": "translator", "componentId": "settings"},
+                       "operations": ["model-options"]}, provider_acl)
+        ui_access = {row["subject"]["instanceId"]: row["operations"] for row in provider_acl
+                     if row["subject"]["componentId"] == "ui"}
+        self.assertEqual(ui_access, {slot: ["generate"] for slot in ("character", "world-atlas", "narrator")})
         memory_acl=values["memory", ROOT, "rintawa.memory.admission@1"]["entries"]
+        self.assertIn({"subject": {"instanceId": "narrator", "componentId": "backend"},
+                       "operations": ["begin-ensure-enrichment"]}, memory_acl)
         self.assertTrue(any("get-enrollment-policy" in row["operations"] and "begin-set-enrollment-policy" in row["operations"] for row in memory_acl))
         atlas_acl = values["world-atlas", ROOT, "rintawa.world-atlas.admission@1"]["entries"]
         self.assertFalse(any("scene" in op for row in atlas_acl for op in row["operations"]))

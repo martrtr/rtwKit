@@ -1,6 +1,9 @@
 //! Captured connection choice and bounded stream observation. No network or keys.
 use crate::model::{Catalog, Connection};
-use serde::{Deserialize, Serialize};
+#[cfg(any(target_arch = "wasm32", test))]
+use serde::Deserialize;
+use serde::Serialize;
+#[cfg(any(target_arch = "wasm32", test))]
 use uuid::Uuid;
 
 /// Per-active-provider admission cooldown. This never schedules a retry and
@@ -100,13 +103,7 @@ pub(crate) fn retry_after_millis<'a>(headers: impl Iterator<Item = (&'a str, &'a
         .clamp(1, 300)
         * 1000
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Choice {
-    #[serde(default, deserialize_with = "canonical_optional_uuid")]
-    pub connection_id: Option<Uuid>,
-    pub model: Option<String>,
-}
+pub use rintawa_inference_contracts::ModelChoice as Choice;
 /// Current strict generic inference input (nullable fields must be present).
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Deserialize)]
@@ -149,25 +146,6 @@ pub(crate) fn effective_output_limit(
         return Err("invalid-output-token-limit");
     }
     Ok(configured.min(requested.unwrap_or(configured)))
-}
-impl Choice {
-    pub fn valid(&self) -> bool {
-        self.model.as_ref().is_none_or(|model| {
-            !model.trim().is_empty() && model.len() <= 160 && !model.chars().any(char::is_control)
-        })
-    }
-}
-fn canonical_optional_uuid<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Uuid>, D::Error> {
-    let s = Option::<String>::deserialize(d)?;
-    s.map(|s| {
-        s.parse::<Uuid>()
-            .ok()
-            .filter(|u| u.to_string() == s)
-            .ok_or_else(|| serde::de::Error::custom("canonical UUID required"))
-    })
-    .transpose()
 }
 pub fn resolve(
     catalog: &Catalog,

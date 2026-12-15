@@ -174,11 +174,20 @@ try{
   await admin('world-sessions.set-metadata',{worldId:world,title:'Import UI',description:null,cover:null});
   await cdp.openWorld('Import UI');const frame=await eventually(async()=>(await cdp.panelContexts('.narrator-app'))[0],'wizard frame',30000);
   await cdp.waitText('Tavern Character Card',frame);
+  assert.ok(await cdp.evaluate(`(()=>{
+    const dice=document.querySelector('.rtw-dice');
+    dice.scrollIntoView({block:'center',behavior:'instant'});
+    const {left,top,width,height}=dice.getBoundingClientRect();
+    const hit=x=>document.elementFromPoint(x,top+height/2);
+    return dice.contains(hit(left+width/2)) && !hit(left-16)?.closest('.rtw-prompt');
+  })()`,frame),'only the visible die receives pointer events before hover');
   if(process.env.RTWKIT_DROP_COVER)await cdp.evaluate(`(()=>{const send=MessagePort.prototype.postMessage;MessagePort.prototype.postMessage=function(message,...args){if(message?.method==='ui.world-cover.set')return;return send.call(this,message,...args);};})()`,frame);
   assert.equal(await cdp.evaluate(`document.querySelectorAll('input[type=file]').length`,frame),1,'Source exposes only the card picker');
   await cdp.waitText('Choose character card (.png or .json)',frame);
   const encoded=(await readFile(process.env.RTWKIT_IMPORT_UI)).toString('base64');
   await cdp.evaluate(`(()=>{const input=document.querySelector('input[type=file]');const bytes=Uint8Array.from(atob(${JSON.stringify(encoded)}),c=>c.charCodeAt(0));const transfer=new DataTransfer();transfer.items.add(new File([bytes],'your-wives.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,frame,true);
+  await cdp.waitText('Analyze card', frame);
+  await cdp.click('Narrator', frame);
   try{await eventually(()=>cdp.evaluate(`document.querySelector('#narrator-name')?.value==='Your Wives'`,frame),'UI card selected and editor populated',120000);}catch(e){console.error('WIZARD_BODY',await cdp.body(frame));throw e;}
   const saved=await nc('get-setup');assert.ok(saved.setup.draftRef,'imported UI draft persists');
   if(process.env.RTWKIT_DROP_COVER)await cdp.waitText('The cover update could not be confirmed. Your imported story is saved.',frame);
@@ -930,6 +939,8 @@ try{
  await cdp.waitText('Tavern Character Card',wizardFrame);
  const wizardCard=structuredClone(card);wizardCard.data.extensions={chub:{id:'synthetic-publisher-metadata'}};wizardCard.data.avatar='none';
  await cdp.evaluate(`(()=>{const input=document.querySelector('input[type=file][accept*=".json"]');if(!input)throw Error('Tavern file input unavailable');const file=new File([${JSON.stringify(JSON.stringify(wizardCard))}],'wizard.json',{type:'application/json'});const transfer=new DataTransfer();transfer.items.add(file);input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,wizardFrame,true);
+ await cdp.waitText('Analyze card', wizardFrame);
+ await cdp.click('Narrator', wizardFrame);
  await cdp.waitText('Narrator instructions',wizardFrame);
  await cdp.click('Opening',wizardFrame);
  await cdp.waitText('Review and confirm the import limitations below.',wizardFrame);

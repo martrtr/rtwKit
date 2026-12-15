@@ -707,6 +707,7 @@ name = "rintawa-memory"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
  "rintawa-guest-sdk",
@@ -750,9 +751,11 @@ name = "rintawa-narrator"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
  "rintawa-guest-sdk",
+ "rintawa-inference-contracts",
  "serde",
  "serde_json",
  "uuid",
@@ -820,6 +823,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "rintawa-translator"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "form_urlencoded",
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "rintawa-inference-contracts",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

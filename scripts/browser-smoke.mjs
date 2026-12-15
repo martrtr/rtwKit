@@ -382,6 +382,8 @@ try {
       const input = document.querySelector('#story-card-file');
       input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles:true }));
     })()`, setup);
+    await cdp.waitText('Analyze card', setup);
+    await cdp.click('Narrator', setup);
     await eventually(() => cdp.evaluate('document.querySelector("#narrator-name")?.value === "Librarian"', setup), 'card imported');
     await cdp.click('Opening', setup);
     assert.equal(await cdp.evaluate('Array.from(document.querySelector("#start-with").options).map(row=>row.value).join(",")', setup), ',primary,alternate:0');

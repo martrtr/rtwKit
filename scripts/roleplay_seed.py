@@ -87,7 +87,7 @@ def execution_properties(slots):
                'contract': {'id': 'rintawa.execution-policy', 'version': 1}},
                'bindings': bindings, 'limits': {'steps': 1024, 'batch': 8,
                'retainedBytes': 1048576, 'progressBytes': 262144, 'deadlineMillis': 900000}}
-    narrator_ui = ['begin-store-document', 'begin-import', 'begin-save-draft',
+    narrator_ui = ['begin-analyze-card', 'begin-store-document', 'begin-import', 'begin-save-draft',
                    'begin-finalize', 'begin-configure']
     character_ui = ['allocate', 'begin-store-asset', 'discard-resource',
                     'begin-ensure-profile', 'begin-update-profile']
@@ -105,7 +105,7 @@ def execution_properties(slots):
         ('character', ROOT, 'rintawa.character.admission@1', acl([
             rule('execution', ['collect', 'page', 'revalidate']),
             rule('character', character_ui, 'ui'),
-            rule('narrator', ['begin-ensure-profile']),
+            rule('narrator', ['begin-ensure-profile', 'begin-ensure-discovered']),
             rule('narrator', ['begin-store-asset', 'discard-resource', 'begin-update-profile'], 'ui')])),
         ('narrator', ROOT, 'rintawa.narrator.setup@1', {'revision': '0', 'phase': 'draft',
             'setupId': ROOT, 'draftRef': None, 'frozenSnapshotRef': None,
@@ -117,7 +117,10 @@ def execution_properties(slots):
         ('narrative-direction', ROOT, 'rintawa.direction.admission@1', acl([rule('execution', ['choose'])])),
         ('ai-provider', ROOT, 'rintawa.ai-provider.admission@2', acl([
             {'target': subject('ai-provider'), **rule('execution', ['generate'])},
+            {'target': subject('ai-provider'), **rule('narrator', ['generate'])},
             {'target': subject('ai-provider'), **rule('narrative-direction', ['generate'])}] +
+            [{'target': subject('ai-provider'), **rule(slot, ['generate'], 'ui')}
+             for slot in ('character', 'world-atlas', 'narrator') if slot in slots] +
             ([{'target': subject('ai-provider'), **rule('memory', ['generate', 'generate-background'])}] if 'memory' in slots else []))),
         ('scenes', ROOT, 'rintawa.scenes.admission@1', acl([
             rule('execution', ['collect', 'page', 'revalidate']),
@@ -125,10 +128,16 @@ def execution_properties(slots):
             rule('scenes', ['allocate', 'begin-create-scene', 'begin-update-scene', 'begin-add-member',
                             'begin-remove-member', 'begin-set-selection'], 'ui')])),
     ]
+    if 'translator' in slots:
+        values.append(('translator', ROOT, 'rintawa.translation.admission@1', acl([
+            rule('narrator', ['begin-translate'], 'ui')])))
+        provider = next(value for _, _, key, value in values if key == 'rintawa.ai-provider.admission@2')
+        provider['entries'].append({'target': subject('ai-provider'), **rule('translator', ['generate'])})
+        provider['entries'].append({'target': subject('ai-provider'), **rule('translator', ['model-options'], 'settings')})
     if 'world-atlas' in slots:
         values.append(('world-atlas', ROOT, 'rintawa.world-atlas.admission@1', acl([
             rule('execution', ['collect', 'revalidate']),
-            rule('narrator', ['begin-ensure-native-lore', 'get-lore', 'validate-native-lore']),
+            rule('narrator', ['begin-ensure-discovered', 'begin-ensure-native-lore', 'get-lore', 'validate-native-lore']),
             rule('world-atlas', ['allocate', 'list-lore', 'get-lore', 'select-lore',
                  'begin-store-asset', 'discard-resource',
                  'begin-create-lore', 'begin-update-lore', 'begin-create-location', 'begin-update-location'], 'ui')])))
@@ -142,7 +151,7 @@ def execution_properties(slots):
                      'begin-set-enabled', 'begin-process', 'begin-create-authored', 'begin-update-record']
         values.append(('memory', ROOT, 'rintawa.memory.enrollment-policy@2', {'revision':'1','enabled':True}))
         values.append(('memory', ROOT, 'rintawa.memory.admission@1', acl([
-            rule('execution', ['collect', 'revalidate']), rule('memory', memory_ui, 'ui')])))
+            rule('execution', ['collect', 'revalidate']), rule('narrator', ['begin-ensure-enrichment']), rule('memory', memory_ui, 'ui')])))
     if 'world-discovery' in slots:
         values.extend([
             ('world-discovery', ROOT, 'rintawa.discovery.policy@1', {'revision':'1','enabled':True}),

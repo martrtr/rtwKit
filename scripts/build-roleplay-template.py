@@ -23,15 +23,18 @@ SOURCES = (
     ("web-runtime", "rintawa.rtwkit.web-runtime"),
     ("narrator", "rintawa.rtwkit.narrator"),
     ("tavern", "rintawa.rtwkit.tavern"),
+    ("translator", "rintawa.rtwkit.translator"),
     ("execution", "rintawa.rtwkit.execution"),
     ("ai-provider", "rintawa.rtwkit.ai-provider"),
     ("settings-ui", "rintawa.rtwkit.settings-ui"),
     ("narrative-policy", "rintawa.rtwkit.narrative-policy"),
     ("narrative-direction", "rintawa.rtwkit.narrative-direction"),
 )
-DOMAIN = ("chat", "character", "narrator", "tavern", "execution", "ai-provider", "narrative-policy", "narrative-direction")
+DOMAIN = ("chat", "character", "narrator", "tavern", "translator", "execution", "ai-provider", "narrative-policy", "narrative-direction")
 CONTRACTS = {"chat":"rintawa.chat", "character":"rintawa.character", "narrator":"rintawa.narrator", "tavern":"rintawa.world-setup.source", "execution":"rintawa.execution", "ai-provider":"rintawa.inference.text"}
 POINTS = {"chat":"rintawa/chat/v1", "character":"rintawa/character/v2", "narrator":"rintawa/narrator/v1", "execution":"rintawa/execution/v3"}
+CONTRACTS["translator"] = "rintawa.translation"
+POINTS["translator"] = "rintawa/translation/v1"
 CONTRACTS["world-atlas"] = "rintawa.world-atlas"
 POINTS["world-atlas"] = "rintawa/world-atlas/v1"
 CONTRACTS.update({"narrative-policy":"rintawa.execution-policy","narrative-direction":"rintawa.direction","memory":"rintawa.memory","scenes":"rintawa.scenes","world-discovery":"rintawa.discovery"})

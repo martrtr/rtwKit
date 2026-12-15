@@ -25,7 +25,7 @@ impl State{
  fn dispatch(&mut self,p:&runtime_context::Principal,bytes:&[u8])->Result<Value,&'static str>{
   use d::Request::*;
   match x::decode::<d::Request>(bytes)?{
-    Describe=>Ok(json!(d::Descriptor{kind:"example.relic".into(),label:"Relic".into(),editor_label:"Relics".into(),guidance:"A named magical relic explicitly presented in the current story.".into(),attach_to_scene:true})),
+    Describe=>Ok(json!(d::Descriptor{kind:"example.relic".into(),label:"Relic".into(),editor_label:"Relics".into(),guidance:"A named magical relic explicitly presented in the current story.".into(),attach_to_scene:true,setup:Some(d::Setup{guidance:"Individually named magical relics.".into(),fields:Default::default()})})),
     ListKnown{after}=>{
       let rows=world_data::find_properties(KEY,after.map(|id|id.to_string()).as_deref(),16).map_err(|_|"unavailable")?;
       let mut items=vec![];let mut next=Value::Null;
@@ -36,7 +36,8 @@ impl State{
       let raw=world_data::load_property(&item_id.to_string(),KEY).map_err(|_|"unavailable")?.ok_or("not-found")?;
       Ok(json!({"itemId":item_id,"name":data(raw)?["name"]}))
     }
-    BeginEnsureDiscovered{item_id,name,description}=>{
+    BeginEnsureDiscovered{item_id,name,description,fields}=>{
+                if !fields.is_empty(){return Err("invalid-request")}
       if !admission::permits(OWNER,p,d::CREATE){return Err("access-denied")}
       if !d::valid_proposal(item_id,&name,&description)||self.ops.len()>=16{return Err("invalid-request")}
       let token=URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_|"unavailable")?);

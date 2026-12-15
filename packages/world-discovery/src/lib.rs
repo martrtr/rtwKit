@@ -233,6 +233,7 @@ mod tests {
                 editor_label: "Editor".into(),
                 guidance: "Identify a present named entity.".into(),
                 attach_to_scene: true,
+                setup: None,
             })
             .collect()
     }

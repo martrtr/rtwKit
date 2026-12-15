@@ -70,3 +70,9 @@ export { FileInput } from "./FileInput";
 export { Notice, NotificationProvider } from "./Notifications";
 
 export { readTextAsset } from './text-asset';
+export { PromptAction } from './PromptAction';
+export { generateDraft } from './generate';
+
+export {ModelField} from './ModelField';
+export type {ModelChoice} from './model-search';
+export {InferencePicker, inferenceOptions, type InferenceChoice} from './InferencePicker';

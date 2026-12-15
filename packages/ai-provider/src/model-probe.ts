@@ -1,5 +1,5 @@
 import { t } from './i18n.ts';
-import type { ModelChoice } from './model-search';
+import type { ModelChoice } from '@rintawa/ui';
 
 const probeLabels = {
   'checking': 'Checking',

@@ -56,6 +56,10 @@ export function startRequirements(draft: StartDraft, custom?: string): StartRequ
 
 export function setupError(message: string): string {
   return ({
+    'analysis-failed': 'Check your AI connection and model, then try again.',
+    'inference-unavailable': 'Check your AI connection and model, then try again.',
+    'invalid-analysis': 'The analysis could not be verified. Try again or skip it.',
+    'missing-contributor': 'No matching extension is available.',
     'stale-context': 'This draft changed in another view. Reopen it before making more changes.',
     'unsupported-semantics': 'Review the import limitations and confirm that you want to continue.',
     'invalid-character': 'Check the Narrator and player names. Each needs a nonempty name within the supported length.',

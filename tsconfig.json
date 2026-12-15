@@ -41,6 +41,8 @@
     "packages/scenes/**/*.tsx",
     "packages/narrator/**/*.ts",
     "packages/narrator/**/*.tsx",
+    "packages/translator/**/*.tsx",
+    "packages/translator/**/*.ts",
     "packages/execution/**/*.ts",
     "packages/execution/**/*.tsx",
     "packages/world-discovery/**/*.tsx",

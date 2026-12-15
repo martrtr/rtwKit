@@ -3,17 +3,20 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type AssetRef, type Client, type Caller } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { Icon, NotificationProvider, readTextAsset, Notice, FileInput, AssetImage, uploadImage, Button, Status } from '@rintawa/ui';
+import { PromptAction, generateDraft, Icon, NotificationProvider, readTextAsset, Notice, FileInput, AssetImage, uploadImage, Button, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { importNeedsReview, selectOpening, setupError, startRequirements, type StartRequirement } from './setup-validation';
 
+import { CardTranslation, type TranslationSession } from './CardTranslation';
+import { cardFields, type Field } from './card-translation';
+import { CardAnalysis, type AnalysisProgress, type Review } from './CardAnalysis';
 import { PersonaPicker, type PlayerProfile as Profile, type PersonaCopy } from './PersonaPicker';
 
 type Narrator=Omit<Profile,'revision'>&{promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null};
 type Lore=Record<string,unknown>&{id:string;name:string;content:AssetRef|null;enabled:boolean};
 type Story={narrator:Narrator;scenario:AssetRef|null;openings:{id:string;text:AssetRef|null;groupOnly:boolean}[];lore:Lore[];source:Record<string,unknown>|null;report:{unsupported?:string[];requiresReview?:boolean}};
-type Draft={title:string;story:Story;player:Profile;openingId:string|null;sceneDescription:string;acceptedLimitations:boolean};
+type Draft={analysis?:Review|null;title:string;story:Story;player:Profile;openingId:string|null;sceneDescription:string;acceptedLimitations:boolean};
 type Setup={revision:string;phase:'draft'|'finalizing'|'ready';draftRef:AssetRef|null;frozenSnapshotRef:AssetRef|null;reservedIds:{context:string}|null};
 type Source={provider:Caller;name:string;extensions:string[]};
 type NativeProfile={revision:string;promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null;openingsRef:AssetRef|null;source:unknown};
@@ -25,9 +28,34 @@ const narratorTexts = ['instructions', 'postHistoryInstructions', 'dialogueExamp
 const player=():Profile=>({revision:'0',name:'You',description:null,personality:null,portrait:null});
 const blank=():Draft=>({title:'New story',story:{narrator:{name:'Narrator',description:null,personality:null,portrait:null,promptName:null,instructions:null,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[],lore:[],source:null,report:{unsupported:[]}},player:player(),openingId:null,sceneDescription:'',acceptedLimitations:false});
 const labels:Record<string,string>={name:'Name',description:'Description',personality:'Personality',portrait:'Portrait',instructions:'Narrator instructions',postHistoryInstructions:'Instructions after the conversation',dialogueExamples:'Example dialogue',scenario:'Story premise'};
-async function execute(domain:DomainClient,method:string,args:Record<string,unknown>,signal:AbortSignal):Promise<Record<string,unknown>>{
-  const op=await domain.request<{operation:string}>(method,args,signal);if(typeof op.operation!=='string')throw Error('Invalid operation.');
-  try{for(;;){if(signal.aborted)throw new DOMException('View closed','AbortError');const s=await domain.request<Record<string,unknown>>('status',{operation:op.operation},signal);if(s.status==='committed')return s;if(s.status==='failed')throw Error(String(s.reason));if(s.status==='unknown')throw Error('Outcome unknown. Read the World before continuing.');if(s.status!=='pending')throw Error('Invalid operation status.');await new Promise(resolve=>setTimeout(resolve,40));}}finally{await domain.request('release',{operation:op.operation}).catch(()=>{});}
+async function execute(domain:DomainClient,method:string,args:Record<string,unknown>,signal:AbortSignal,
+  onProgress?: (progress:AnalysisProgress)=>void):Promise<Record<string,unknown>> {
+  const op=await domain.request<{operation:string}>(method,args,signal);
+  if(typeof op.operation!=='string')throw Error('Invalid operation.');
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const s=await domain.request<Record<string,unknown> & {
+        analysisProgress?: AnalysisProgress;
+        deniedAction?: { label:string; method:string };
+      }>('status',{operation:op.operation},signal);
+      if(s.status==='committed')return s;
+      if(s.status==='failed'){
+        if(s.reason==='access-denied' && s.deniedAction) {
+          throw Error(t('Narrator cannot save {extension} data. Allow {method} in this World and resume setup.', {
+            extension:t(s.deniedAction.label),method:s.deniedAction.method,
+          }));
+        }
+        throw Error(String(s.reason));
+      }
+      if(s.status==='unknown')throw Error('Outcome unknown. Read the World before continuing.');
+      if(s.status!=='pending')throw Error('Invalid operation status.');
+      if(s.analysisProgress)onProgress?.(s.analysisProgress);
+      await new Promise(resolve=>setTimeout(resolve,onProgress ? 150 : 40));
+    }
+  } finally {
+    await domain.request('release',{operation:op.operation}).catch(()=>{});
+  }
 }
 function App(){
   useLocale();
@@ -35,6 +63,7 @@ function App(){
   const [setup,setSetup]=useState<Setup|null>(null),[draft,setDraft]=useState<Draft>(blank),[texts,setTexts]=useState<Record<string,string>>({});
   const [sources,setSources]=useState<Source[]>([]),[source,setSource]=useState(0),[step,setStep]=useState(0),[busy,setBusy]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [native,setNative]=useState<Native|null>(null),[openingPreview,setOpeningPreview]=useState('');
+  const [analysisProgress,setAnalysisProgress]=useState<AnalysisProgress|null>(null);
   const [pickingPersona, setPickingPersona] = useState(false);
   const [narratorCharacter,setNarratorCharacter]=useState<Profile|null>(null);
   const [loreTexts,setLoreTexts]=useState<Record<number,string>>({});
@@ -101,6 +130,18 @@ function App(){
   };
   const material = async ({ draft: input, texts, loreTexts }: Edit): Promise<Draft> => {
     const d = structuredClone(input);
+    for (const entity of d.analysis?.items ?? []) {
+      const filled = (fields: Record<string,string>) => Object.fromEntries(
+        Object.entries(fields).filter(([, value]) => value.trim())
+      );
+      entity.fields = filled(entity.fields);
+      if (entity.enrichments) {
+        for (const [id,extra] of Object.entries(entity.enrichments)) {
+          extra.fields = filled(extra.fields);
+          if (!Object.keys(extra.fields).length) delete entity.enrichments[id];
+        }
+      }
+    }
     for (const key of profileTexts) {
       d.story.narrator[key] = await storeText(`narrator.${key}`, texts[`narrator.${key}`] ?? '');
       d.player[key] = await storeText(`player.${key}`, texts[`player.${key}`] ?? '');
@@ -180,6 +221,7 @@ function App(){
       await openChat(result.conversationId as string);
     }
   };
+  const translationSession=useRef<TranslationSession|null>(null);
   const importSource=async(file:File)=>{
     const selected=sources[source];if(!selected)throw Error('Choose an available source.');
     const previous = await flushDraft();
@@ -187,11 +229,12 @@ function App(){
     const resource=await client.current!.upload(new Blob([await file.arrayBuffer()],{type}),file.name);
     const result=await execute(domain.current!,'begin-import',{resource,provider:selected.provider},abort.current.signal);
     const story=JSON.parse(await readDocument(client.current!,result.draft as AssetRef))as Story;
-    const next={...previous,story,title:story.narrator.name,openingId:story.openings.find(o=>o.text&&!o.groupOnly)?.id??null,acceptedLimitations:false};
+    const next={...previous,analysis:null,story,title:story.narrator.name,openingId:story.openings.find(o=>o.text&&!o.groupOnly)?.id??null,acceptedLimitations:false};
     await persistDraft(next);
+    translationSession.current=null;
     storedTexts.current.clear();
     applyDraft(next, await readTexts(next));
-    setSaveState('saved');setStep(1);
+    setSaveState('saved');setStep(5);
     const confirmation=t('Imported “{name}” from {file}. {count} openings saved.',{name:story.narrator.name,file:file.name,count:story.openings.length});
     setNotice(confirmation);
     if(story.narrator.portrait){
@@ -199,6 +242,37 @@ function App(){
       catch{if(live())setNotice(t('{confirmation} The cover update could not be confirmed. Your imported story is saved.',{confirmation}));}
     }
   };
+  const [translation,setTranslation]=useState<{draft:Draft;fields:Field[]}|null>(null);
+  const openTranslation=()=>run(async()=>{
+    const copy=structuredClone(await flushDraft(true));
+    setTranslation({draft:copy,fields:cardFields(copy.story)});
+  });
+  const applyTranslation=async(changes:Map<Field,string>)=>{
+    if(!translation||!changes.size)return;
+    const assets=new Map<string,AssetRef>();
+    for(const text of new Set(changes.values())){
+      const asset=await store(text);
+      if(!asset)throw Error('invalid-translation');
+      assets.set(text,asset);
+    }
+    for(const [field,text] of changes)field.replace(assets.get(text)!);
+    const next={...translation.draft,analysis:null};
+    const loaded=await readTexts(next);
+    await persistDraft(next);
+    applyDraft(next,loaded);
+    setSaveState('saved');
+    setNotice('Translation applied.');
+  };
+  const analyze = (comment:string) => run(async () => {
+    setAnalysisProgress({stage:'saving'});
+    try {
+      await flushDraft(true);
+      const result = await execute(domain.current!, 'begin-analyze-card', { comment, expectedRevision: setupRef.current!.revision }, abort.current.signal, setAnalysisProgress);
+      setDraft(previous => ({...previous, analysis: result.analysis as Review}));
+    } finally {
+      setAnalysisProgress(null);
+    }
+  });
   const setProfile=(prefix:'narrator'|'player',patch:Partial<Profile>)=>setDraft(d=>prefix==='narrator'?{...d,story:{...d.story,narrator:{...d.story.narrator,...patch}}}:{...d,player:{...d.player,...patch}});
   const copyPersona = ({ profile, description, personality }: PersonaCopy) => {
     storedTexts.current.set('player.description', { text: description, asset: profile.description });
@@ -258,9 +332,19 @@ function App(){
   const preview = (opening.id === 'custom' ? customOpening : openingPreview)
     .replace(/\{\{(narrator\.name|player\.name|defaults)\}\}/g, (_, token) =>
       token === 'narrator.name' ? draft.story.narrator.promptName || draft.story.narrator.name : token === 'player.name' ? draft.player.name : '');
+  const storyDice = !ready && !draft.story.source && <PromptAction label={t('Generate story')} disabled={busy}
+    onBusyChange={setBusy} onError={setError} run={async (prompt,signal)=>{
+      const result = await generateDraft(client.current!,signal,prompt,
+        'Invent an interactive story. Provide a short title, scenario with setting and stakes, initial scene description and a vivid opening message inviting a player decision. Never decide the player’s actions.',
+        {title:256,scenario:8192,sceneDescription:8192,opening:16384});
+      setDraft(previous=>({...previous,title:result.title,sceneDescription:result.sceneDescription,openingId:'custom'}));
+      setTexts(previous=>({...previous,scenario:result.scenario,customOpening:result.opening}));
+      setStep(2);
+    }}/>;
+  const tabs = ready ? [1,2,3] : draft.story.source ? [0,5,1,2,3,4] : [0,1,2,3,4];
   const draftState = saveState === 'saving' || saveState === 'failed' || sameEdit(saved.current, edit) ? saveState : 'pending';
-  return <main className="narrator-app" data-draft-state={draftState}><h1>{ready? t('Narrator') : t('Create your story')}</h1><Notice level="error" message={error ? t(setupError(error)) : ''} />{notice&&<Status>{t(notice)}</Status>}{busy&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
-    <nav className="setup-tabs">{(ready?['Narrator','Story','Player']:['Source','Narrator','Story','Player','Opening']).map((name,i)=>{const value=ready?i+1:i;return <Button key={name} disabled={busy} aria-current={step===value?'step':undefined} className={step===value?'primary':''} onClick={()=>setStep(value)}>{!ready && <span data-number={i+1} aria-hidden="true"/>}{t(name)}</Button>;})}</nav>
+  return <main className="narrator-app" data-draft-state={draftState}><h1>{ready? t('Narrator') : t('Create your story')}</h1><Notice level="error" message={error ? t(setupError(error)) : ''} />{notice&&<Status>{t(notice)}</Status>}{busy&&!analysisProgress&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
+    <nav className="setup-tabs">{tabs.map((value,i)=>{const name=['Source','Narrator','Story','Player','Opening','Analysis'][value];return <Button key={name} disabled={busy} aria-current={step===value?'step':undefined} className={step===value?'primary':''} onClick={()=>setStep(value)}>{!ready && <span data-number={i+1} aria-hidden="true"/>}{t(name)}</Button>;})}</nav>
     <section className="setup-section" data-step={step}>
       {step===0&&<>
         <h2>{t('Choose how to start your story')}</h2>
@@ -273,11 +357,13 @@ function App(){
           <input id="story-card-file" aria-label={t('Import character card')} type="file" accept={sources[source]?.extensions.map(e=>'.'+e).join(',')} disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void run(()=>importSource(file));}}/>
           <Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{busy? t('Importing…') : t('Choose character card (.png or .json)')}</Button>
         </section>}
-        <section className="source-choice"><Icon name="book" size={26}/><h3>{t('Create your own story')}</h3><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
+        <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyDice}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
       </>}
 
+      {step===5&&<CardAnalysis review={draft.analysis} busy={busy} progress={analysisProgress} analyze={analyze} translate={openTranslation}
+        change={analysis=>setDraft(previous=>({...previous,analysis}))}/>}
       {step===1&&<><h2>{t('Narrator')}</h2><p className="setup-note">{t('Your storyteller is a full Character, whether a story guide or a virtual companion.')}</p>{characterFields('narrator')}<label>{t('Name in story text')}<input id="narrator-prompt-name" disabled={busy} placeholder={draft.story.narrator.name} value={draft.story.narrator.promptName??''} onChange={e=>setDraft(d=>({...d,story:{...d.story,narrator:{...d.story.narrator,promptName:e.target.value||null}}}))}/></label>{['instructions','postHistoryInstructions','dialogueExamples'].map(textField)}</>}
-      {step===2&&<><h2>{t('Story')}</h2>{!ready&&<label>{t('Story title')}<input id="story-title" required disabled={busy} value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>}{textField('scenario')}{!ready&&<label>{t('Initial scene')}<textarea id="initial-scene" disabled={busy} value={draft.sceneDescription} onChange={e=>setDraft({...draft,sceneDescription:e.target.value})}/></label>}{!ready&&<><p>{draft.story.lore.length} {t('lore entries imported.')}</p>{draft.story.lore.map((entry,index)=><details key={entry.id} onToggle={e=>{if(e.currentTarget.open&&loreTexts[index]===undefined)void run(async()=>{const text=await loadText(`lore.${entry.id}`,entry.content);setLoreTexts(t=>({...t,[index]:text}));});}}><summary>{entry.name||t('Lore {count}',{count:index+1})}</summary><label className="checkbox-label"><input type="checkbox" disabled={busy} checked={entry.enabled} onChange={e=>setDraft(d=>({...d,story:{...d.story,lore:d.story.lore.map((v,i)=>i===index?{...v,enabled:e.target.checked}:v)}}))}/>{t('Enabled')}</label>{loreTexts[index]!==undefined&&<textarea disabled={busy} value={loreTexts[index]} onChange={e=>setLoreTexts(t=>({...t,[index]:e.target.value}))}/>}</details>)}</>}{!ready&&draft.story.source&&<details><summary>{t('About this story')}</summary>{typeof draft.story.source.creator==='string'&&<p>{draft.story.source.creator}</p>}{typeof draft.story.source.creatorNotes==='string'&&<p className="opening-preview">{draft.story.source.creatorNotes}</p>}</details>}{importReview()}</>}
+      {step===2&&<><div className="rtw-prompt-row"><h2>{t('Story')}</h2>{storyDice}</div>{!ready&&<label>{t('Story title')}<input id="story-title" required disabled={busy} value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>}{textField('scenario')}{!ready&&<label>{t('Initial scene')}<textarea id="initial-scene" disabled={busy} value={draft.sceneDescription} onChange={e=>setDraft({...draft,sceneDescription:e.target.value})}/></label>}{!ready&&<><p>{draft.story.lore.length} {t('lore entries imported.')}</p>{draft.story.lore.map((entry,index)=><details key={entry.id} onToggle={e=>{if(e.currentTarget.open&&loreTexts[index]===undefined)void run(async()=>{const text=await loadText(`lore.${entry.id}`,entry.content);setLoreTexts(t=>({...t,[index]:text}));});}}><summary>{entry.name||t('Lore {count}',{count:index+1})}</summary><label className="checkbox-label"><input type="checkbox" disabled={busy} checked={entry.enabled} onChange={e=>setDraft(d=>({...d,story:{...d.story,lore:d.story.lore.map((v,i)=>i===index?{...v,enabled:e.target.checked}:v)}}))}/>{t('Enabled')}</label>{loreTexts[index]!==undefined&&<textarea disabled={busy} value={loreTexts[index]} onChange={e=>setLoreTexts(t=>({...t,[index]:e.target.value}))}/>}</details>)}</>}{!ready&&draft.story.source&&<details><summary>{t('About this story')}</summary>{typeof draft.story.source.creator==='string'&&<p>{draft.story.source.creator}</p>}{typeof draft.story.source.creatorNotes==='string'&&<p className="opening-preview">{draft.story.source.creatorNotes}</p>}</details>}{importReview()}</>}
       {step===3&&<><div className="player-heading"><h2>{t('Your Character')}</h2>
         {!ready && <Button disabled={busy} onClick={()=>setPickingPersona(true)}>{t('Copy from another World')}</Button>}
       </div>{characterFields('player')}</>}
@@ -291,7 +377,7 @@ function App(){
       }}><option value="">{t('No starting message')}</option>
         {!!customOpening.trim() && <option value="custom">{t('Your own opening')}</option>}
         {opening.greetings.map(greeting => <option key={greeting.id} value={greeting.id}>{greeting.id}</option>)}
-      </select></label>}{opening.id !== 'custom' && preview && <div className="opening-preview">{preview}</div>}<p className="setup-note">{t('The first scene contains {narrator} and {player}. You can add other Characters later.', {narrator:draft.story.narrator.name, player:draft.player.name})}</p><section className="setup-start" aria-label={t('Start story')}>
+      </select></label>}{opening.id !== 'custom' && preview && <div className="opening-preview">{preview}</div>}<p className="setup-note">{draft.analysis ? [draft.story.narrator.name,draft.player.name,...draft.analysis.items.filter(e=>e.selected&&e.present).map(e=>e.name)].join(' · ') : t('The first scene contains {narrator} and {player}. You can add other Characters later.', {narrator:draft.story.narrator.name, player:draft.player.name})}</p><section className="setup-start" aria-label={t('Start story')}>
         <div id="start-story-requirements" aria-live="polite">
           {!!requirements.length&&<><strong>{t('Before you start')}</strong><ul className="setup-requirements">{requirements.map(item=><li key={item.id}><span>{item.message}</span>{item.action&&<Button disabled={busy} onClick={()=>correct(item)}>{item.action}</Button>}</li>)}</ul></>}
           {busy&&<Status>{t('Please wait for the current operation to finish.')}</Status>}
@@ -303,9 +389,11 @@ function App(){
     </section><div className="setup-actions">{ready?<><Button disabled={busy} className="primary" onClick={()=>void run(saveNative)}>{t('Save changes')}</Button><Button disabled={busy} onClick={()=>void run(()=>openChat(native!.world.initialContextId))}>{t('Return to chat')}</Button></>:<>
       {saveState === 'saving' && <Status>{t('Saving draft…')}</Status>}
       {saveState === 'failed' && <Status error>{t('Draft could not be saved. Edits are still here.')}</Status>}
-      {step < 4 && <Button disabled={busy} onClick={()=>void run(async()=>{await flushDraft();setStep(s=>s+1);})}>{t('Next')}</Button>}
+      {step !== 4 && <Button disabled={busy} onClick={()=>void run(async()=>{await flushDraft();setStep(tabs[tabs.indexOf(step)+1]);})}>{t('Next')}</Button>}
     </>}</div>
-  </>}{pickingPersona && client.current && domain.current && <PersonaPicker
+  </>}{translation&&client.current&&<CardTranslation session={translationSession} client={client.current} fields={translation.fields} openingId={translation.draft.openingId}
+    reviewed={!!translation.draft.analysis} close={()=>setTranslation(null)} apply={applyTranslation}/>}
+  {pickingPersona && client.current && domain.current && <PersonaPicker
     client={client.current} domain={domain.current} close={()=>setPickingPersona(false)} copy={copyPersona}/>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);
