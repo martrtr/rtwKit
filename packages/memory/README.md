@@ -21,6 +21,9 @@ at the default baseline. The player and Narrator are excluded.
 
 ## Character inspector
 
+The player sees **Overview** with incoming relationships. The Narrator has no
+Psychology tab. NPCs have the full inspector.
+
 - **Personality:** author temperament, traits, values, individual emotional
   baseline, reaction strength and recovery speeds.
 - **Affect:** valence and dominance −100…100; arousal (the stored field is
@@ -35,8 +38,7 @@ at the default baseline. The player and Narrator are excluded.
   total) are retained. The local and World graphs use the same damped, distance-based simulation during layout and dragging, with node repulsion, centering and release settling. They support
   search, drag, zoom, portraits where available, and generic object markers.
   Local shows only incoming and outgoing links incident to the selected character;
-  links between other nodes appear in World. The player can view incoming attitudes
-without owning simulated psychology or editing outgoing relationships.
+  links between other nodes appear in World.
   The World network reads up to 128 character perspectives, displays up to 256
   nodes, and explicitly marks incomplete results. Filtering exposes additional
   connections from the loaded graph.

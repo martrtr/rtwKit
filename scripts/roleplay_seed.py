@@ -155,7 +155,7 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
         values.append(('events', ROOT, 'rintawa.events.admission@1', acl(readers)))
     if 'translator' in slots:
         values.append(('translator', ROOT, 'rintawa.translation.admission@1', acl([
-            rule('narrator', ['begin-translate'], 'ui')])))
+            rule(slot, ['begin-translate'], 'ui') for slot in ('narrator', 'world-atlas') if slot in slots])))
         provider = next(value for _, _, key, value in values if key == 'rintawa.ai-provider.admission@2')
         provider['entries'].append({'target': subject('ai-provider'), **rule('translator', ['generate'])})
         provider['entries'].append({'target': subject('ai-provider'), **rule('translator', ['model-options'], 'settings')})
@@ -165,7 +165,7 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
             rule('narrator', ['begin-ensure-discovered', 'begin-ensure-native-lore', 'get-lore', 'validate-native-lore']),
             rule('world-atlas', ['allocate', 'list-lore', 'get-lore', 'select-lore',
                  'begin-store-asset', 'discard-resource',
-                 'begin-create-lore', 'begin-update-lore', 'begin-create-location', 'begin-update-location'], 'ui')])))
+                 'begin-create-lore', 'begin-update-lore', 'begin-remove-lore', 'begin-create-location', 'begin-update-location'], 'ui')])))
     if 'memory' in slots:
         memory_ui = ['get-enrollment-policy', 'begin-set-enrollment-policy', 'get-cognition', 'list-cognition', 'begin-configure-cognition', 'get-extraction', 'begin-configure-extraction', 'begin-update-recollection',
                      'begin-set-automatic-policy', 'automatic-status', 'begin-set-automatic',

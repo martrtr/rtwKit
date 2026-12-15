@@ -194,9 +194,27 @@ try{
   })()`,frame),'only the visible die receives pointer events before hover');
   if(process.env.RTWKIT_DROP_COVER)await cdp.evaluate(`(()=>{const send=MessagePort.prototype.postMessage;MessagePort.prototype.postMessage=function(message,...args){if(message?.method==='ui.world-cover.set')return;return send.call(this,message,...args);};})()`,frame);
   assert.equal(await cdp.evaluate(`document.querySelectorAll('input[type=file]').length`,frame),1,'Source exposes only the card picker');
-  await cdp.waitText('Choose character card (.png or .json)',frame);
-  const encoded=(await readFile(process.env.RTWKIT_IMPORT_UI)).toString('base64');
-  await cdp.evaluate(`(()=>{const input=document.querySelector('input[type=file]');const bytes=Uint8Array.from(atob(${JSON.stringify(encoded)}),c=>c.charCodeAt(0));const transfer=new DataTransfer();transfer.items.add(new File([bytes],'your-wives.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,frame,true);
+  await cdp.waitText('Choose file (.json, .png)',frame);
+  const {backendNodeId}=await cdp.call('DOM.getFrameOwner',{frameId:frame.auxData.frameId});
+  const dragCard=async (files,action='drop')=>{
+    const {model}=await cdp.call('DOM.getBoxModel',{backendNodeId});
+    const point=await cdp.evaluate(`(()=>{
+      const zone=document.querySelector('[data-file-drop]');
+      zone.scrollIntoView({block:'center',behavior:'instant'});
+      const {left,top,width,height}=zone.getBoundingClientRect();
+      return {x:left+width/2,y:top+height/2,border:getComputedStyle(zone).borderStyle};
+    })()`,frame);
+    assert.equal(point.border,'dashed');
+    const dispatch=type=>cdp.call('Input.dispatchDragEvent',{type,x:model.content[0]+point.x,y:model.content[1]+point.y,
+      data:{items:[],files,dragOperationsMask:1}});
+    await dispatch('dragEnter');
+    await dispatch('dragOver');
+    await eventually(()=>cdp.evaluate(`!!document.querySelector('[data-file-drop="active"]')`,frame),'card drop highlight');
+    await dispatch(action);
+  };
+  await dragCard([process.env.RTWKIT_IMPORT_UI],'dragCancel');
+  await eventually(()=>cdp.evaluate(`!!document.querySelector('[data-file-drop="idle"]')`,frame),'cancelled drag clears highlight');
+  await dragCard([process.env.RTWKIT_IMPORT_UI]);
   await cdp.waitText('Analyze card', frame);
   await cdp.click('Narrator', frame);
   try{await eventually(()=>cdp.evaluate(`document.querySelector('#narrator-name')?.value==='Your Wives'`,frame),'UI card selected and editor populated',120000);}catch(e){console.error('WIZARD_BODY',await cdp.body(frame));throw e;}
@@ -204,11 +222,19 @@ try{
   if(process.env.RTWKIT_DROP_COVER)await cdp.waitText('The cover update could not be confirmed. Your imported story is saved.',frame);
   else await eventually(async()=>!!(await admin('world-sessions.list-worlds')).find(w=>w.worldId===world).cover,'import cover',30000);
   await cdp.click('Source',frame);await cdp.waitText('Selected story: Your Wives',frame);
+  const unsupported=join(root,'invalid.txt');
+  await writeFile(unsupported,'not a card');
+  for(const files of [[unsupported],[process.env.RTWKIT_IMPORT_UI,process.env.RTWKIT_IMPORT_UI]]){
+    await dragCard(files);
+    await cdp.waitText('Choose one file in a supported format',frame);
+    assert.ok(await cdp.evaluate(`!!document.querySelector('[data-file-drop="idle"]')`,frame));
+    await cdp.click('Dismiss notification',frame);
+  }
   await pause(500);await cdp.call('Page.reload');await cdp.waitShell();rpc=await connect();
   await cdp.openWorld('Import UI');
   const reopened=await eventually(async()=>(await cdp.panelContexts('.narrator-app'))[0],'reopened imported story',30000);
   await eventually(()=>cdp.evaluate(`document.querySelector('#narrator-name')?.value==='Your Wives'`,reopened),'saved import restores its editor after reload',30000);
-  checks.push('File chooser persists PNG selection through cover acknowledgement loss and browser reload');
+  checks.push('Dropped PNG persists through invalid drops and browser reload');
  } else if(process.env.RTWKIT_IMPORT_CARD){
   const providers=await sources(narrator);const provider=providers.find(row=>JSON.parse(Buffer.from(row.payload,'base64').toString()).value.id==='tavern-v2-v3').provider;
   const bytes=await readFile(process.env.RTWKIT_IMPORT_CARD);const resource=await upload(narrator,bytes,'card.png','image/png');

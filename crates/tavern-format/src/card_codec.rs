@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, io::Read};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{
+    Engine as _, alphabet,
+    engine::{DecodePaddingMode, GeneralPurpose, general_purpose::GeneralPurposeConfig},
+};
 use flate2::read::ZlibDecoder;
 use rintawa_artifacts::{AssetDigest, AssetRef};
 use serde_json::{Map, Value};
@@ -17,11 +20,16 @@ use crate::{
 pub const MAX_TAVERN_CARD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PNG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PORTRAIT_SIDE: u32 = 4096;
-const MAX_PORTRAIT_PIXELS: u64 = 4_000_000;
+// Keep the decoded browser cover within 64 MiB even for 16-bit RGBA.
+const MAX_PORTRAIT_PIXELS: u64 = 8 * 1024 * 1024;
+const CARD_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const TAVERN_PNG_MEDIA_TYPE: &str = "image/png";
 
-/// Tavern V2 import/export failure.
+/// Tavern V2/V3 import/export failure.
 #[derive(Debug, Error)]
 pub enum TavernCardError {
     /// Input exceeds the bounded JSON/PNG limits.
@@ -103,6 +111,7 @@ impl TavernCardArtwork {
 pub struct TavernCardDecodedSource {
     json: Vec<u8>,
     portrait: Option<TavernCardArtwork>,
+    fallback: Option<Vec<u8>>,
 }
 
 impl TavernCardDecodedSource {
@@ -115,6 +124,11 @@ impl TavernCardDecodedSource {
     /// full JSON normalization path. Original transport bytes stay untouched.
     pub fn take_alternate_greetings(&mut self) -> TavernCardResult<Vec<u8>> {
         use serde_json::value::RawValue;
+        if let Some(fallback) = self.fallback.take()
+            && import_tavern_card_json(&self.json).is_err()
+        {
+            self.json = fallback;
+        }
         let mut root: BTreeMap<String, &RawValue> = serde_json::from_slice(&self.json)?;
         let data = root.get("data").ok_or(TavernCardError::InvalidFieldType {
             field: "data",
@@ -123,6 +137,7 @@ impl TavernCardDecodedSource {
         let mut data: BTreeMap<String, &RawValue> = serde_json::from_str(data.get())?;
         let alternatives = data
             .remove("alternate_greetings")
+            .filter(|raw| raw.get() != "null")
             .map_or_else(|| b"[]".to_vec(), |raw| raw.get().as_bytes().to_vec());
         let data = RawValue::from_string(serde_json::to_string(&data)?)?;
         root.insert("data".into(), &data);
@@ -169,11 +184,10 @@ impl TavernCardImport {
     }
 }
 
-/// Imports Tavern V2 content and preserves PNG artwork for generic asset publication.
+/// Imports Tavern V2/V3 content and preserves bounded PNG artwork for generic asset publication.
 ///
-/// PNG `chara` metadata is removed from the returned artwork bytes so the immutable
-/// portrait asset contains image data and unrelated PNG metadata, not a stale embedded
-/// copy of the Character card. Every scanned chunk is CRC-validated first.
+/// The portrait uses the static image and omits both embedded card payloads.
+/// Every scanned chunk is CRC-validated first.
 ///
 /// # Errors
 ///
@@ -194,13 +208,15 @@ pub fn import_tavern_card_with_artwork(bytes: &[u8]) -> TavernCardResult<TavernC
 /// Returns [`TavernCardError`] for malformed/oversized JSON or PNG transport, invalid
 /// PNG CRCs, or unsupported metadata carriage.
 pub fn decode_tavern_card_source(bytes: &[u8]) -> TavernCardResult<TavernCardDecodedSource> {
-    let (json, portrait) = if bytes.starts_with(PNG_SIGNATURE) {
-        let (json, artwork) = extract_png_chara_and_artwork(bytes)?;
-        (json, Some(TavernCardArtwork { bytes: artwork }))
+    if bytes.starts_with(PNG_SIGNATURE) {
+        extract_png_card(bytes)
     } else {
-        (bounded_json(bytes)?, None)
-    };
-    Ok(TavernCardDecodedSource { json, portrait })
+        Ok(TavernCardDecodedSource {
+            json: bounded_json(bytes)?,
+            portrait: None,
+            fallback: None,
+        })
+    }
 }
 
 /// Normalizes one bounded transport-decoded Tavern source into reusable Character content.
@@ -212,14 +228,19 @@ pub fn decode_tavern_card_source(bytes: &[u8]) -> TavernCardResult<TavernCardDec
 pub fn normalize_tavern_card_source(
     source: TavernCardDecodedSource,
 ) -> TavernCardResult<TavernCardImport> {
-    let template = import_tavern_card_json(&source.json)?;
+    let template = import_tavern_card_json(&source.json).or_else(|error| {
+        source
+            .fallback
+            .as_deref()
+            .map_or(Err(error), import_tavern_card_json)
+    })?;
     Ok(TavernCardImport {
         template,
         portrait: source.portrait,
     })
 }
 
-/// Imports either a raw Character Card V2 JSON document or a PNG carrying `chara` metadata.
+/// Imports a Character Card V2/V3 JSON document or a PNG carrying `chara` or `ccv3` metadata.
 ///
 /// PNG reads are bounded and verify every scanned chunk CRC. `tEXt`, `zTXt`, and
 /// `iTXt` carriage are accepted. Metadata payloads may be raw JSON, base64(JSON),
@@ -243,7 +264,11 @@ fn import_tavern_card_json(json: &[u8]) -> TavernCardResult<CharacterTemplate> {
         expected: "an object",
     })?;
     let spec = string_required(root, "spec", "spec")?;
-    let spec_version = string_required(root, "spec_version", "spec_version")?;
+    let spec_version = match root.get("spec_version") {
+        Some(Value::Number(n)) if spec == "chara_card_v2" && n.as_f64() == Some(2.0) => "2.0",
+        Some(Value::Number(n)) if spec == "chara_card_v3" && n.as_f64() == Some(3.0) => "3.0",
+        _ => string_required(root, "spec_version", "spec_version")?,
+    };
     match spec {
         "chara_card_v2" if spec_version == "2.0" => {}
         "chara_card_v3" if is_supported_v3_version(spec_version) => {}
@@ -266,7 +291,10 @@ fn import_tavern_card_json(json: &[u8]) -> TavernCardResult<CharacterTemplate> {
     let alternate_greetings =
         string_array_default(data, "alternate_greetings", "data.alternate_greetings")?;
     let tags = string_array_default(data, "tags", "data.tags")?;
-    let character_book = data.get("character_book").cloned();
+    let character_book = data
+        .get("character_book")
+        .filter(|value| !value.is_null())
+        .cloned();
 
     let template = CharacterTemplate {
         name: string_default(data, "name", "data.name")?,
@@ -342,7 +370,7 @@ enum PngCardMetadataKind {
     CharacterCardV3,
 }
 
-fn extract_png_chara_and_artwork(bytes: &[u8]) -> TavernCardResult<(Vec<u8>, Vec<u8>)> {
+fn extract_png_card(bytes: &[u8]) -> TavernCardResult<TavernCardDecodedSource> {
     if bytes.len() > MAX_PNG_BYTES {
         return Err(TavernCardError::InputTooLarge);
     }
@@ -352,7 +380,9 @@ fn extract_png_chara_and_artwork(bytes: &[u8]) -> TavernCardResult<(Vec<u8>, Vec
 
     let mut cursor = PNG_SIGNATURE.len();
     let mut chunk_index = 0_usize;
-    let mut card_payload: Option<(PngCardMetadataKind, Vec<u8>)> = None;
+    let mut v2 = None;
+    let mut v3 = None;
+    let mut portrait_fits = false;
     let mut saw_iend = false;
     let mut image_bytes = 0_usize;
     let mut saw_image = false;
@@ -399,11 +429,8 @@ fn extract_png_chara_and_artwork(bytes: &[u8]) -> TavernCardResult<(Vec<u8>, Vec
                 if chunk_index != 0 {
                     return Err(TavernCardError::InvalidPng("duplicate IHDR"));
                 }
-                validate_portrait_header(data)?;
+                portrait_fits = validate_portrait_header(data)?;
                 color_type = data[9];
-            }
-            b"acTL" | b"fcTL" | b"fdAT" => {
-                return Err(TavernCardError::InvalidPng("animated PNG is not supported"));
             }
             b"PLTE" => {
                 if saw_palette
@@ -436,13 +463,13 @@ fn extract_png_chara_and_artwork(bytes: &[u8]) -> TavernCardResult<(Vec<u8>, Vec
             image_ended = true;
         }
         verify_crc(chunk_type, data, &bytes[data_end..crc_end])?;
-        let card_chunk = text_chunk_payload(chunk_type, data)?;
-        if let Some((kind, payload)) = card_chunk {
-            match &card_payload {
-                Some((current_kind, _)) if *current_kind > kind => {}
-                _ => card_payload = Some((kind, payload)),
-            }
-        } else if portrait_chunk_allowed(chunk_type, data.len()) {
+        if let Some(kind) = text_chunk_kind(chunk_type, data)? {
+            let slot = match kind {
+                PngCardMetadataKind::TavernV2 => &mut v2,
+                PngCardMetadataKind::CharacterCardV3 => &mut v3,
+            };
+            *slot = Some((chunk_type, data));
+        } else if portrait_fits && portrait_chunk_allowed(chunk_type, data.len()) {
             artwork.extend_from_slice(&bytes[chunk_start..crc_end]);
         }
 
@@ -464,26 +491,29 @@ fn extract_png_chara_and_artwork(bytes: &[u8]) -> TavernCardResult<(Vec<u8>, Vec
     if image_bytes == 0 {
         return Err(TavernCardError::InvalidPng("PNG is missing image data"));
     }
-    let (_, payload) = card_payload.ok_or(TavernCardError::MissingPngCardPayload)?;
-    Ok((decode_metadata_payload(&payload)?, artwork))
+    let decode = |(kind, data)| decode_text_chunk(kind, data);
+    let (json, fallback) = match (v3.map(decode), v2.map(decode)) {
+        (Some(Ok(json)), fallback) => (json, fallback.and_then(Result::ok)),
+        (_, Some(Ok(json))) => (json, None),
+        (Some(Err(error)), _) | (_, Some(Err(error))) => return Err(error),
+        (None, None) => return Err(TavernCardError::MissingPngCardPayload),
+    };
+    Ok(TavernCardDecodedSource {
+        json,
+        portrait: portrait_fits.then_some(TavernCardArtwork { bytes: artwork }),
+        fallback,
+    })
 }
 
-/// Header/structure limits do not validate or decompress the pixel stream.
-fn validate_portrait_header(data: &[u8]) -> TavernCardResult<()> {
+/// Check the container header and whether the static portrait is safe to publish.
+fn validate_portrait_header(data: &[u8]) -> TavernCardResult<bool> {
     if data.len() != 13 {
         return Err(TavernCardError::InvalidPng("invalid IHDR length"));
     }
     let width = u32::from_be_bytes(data[..4].try_into().unwrap());
     let height = u32::from_be_bytes(data[4..8].try_into().unwrap());
-    if width == 0
-        || height == 0
-        || width > MAX_PORTRAIT_SIDE
-        || height > MAX_PORTRAIT_SIDE
-        || u64::from(width) * u64::from(height) > MAX_PORTRAIT_PIXELS
-    {
-        return Err(TavernCardError::InvalidPng(
-            "portrait dimensions exceed package bounds",
-        ));
+    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+        return Err(TavernCardError::InvalidPng("invalid portrait dimensions"));
     }
     let valid_depth = match data[9] {
         0 => matches!(data[8], 1 | 2 | 4 | 8 | 16),
@@ -494,7 +524,9 @@ fn validate_portrait_header(data: &[u8]) -> TavernCardResult<()> {
     if !valid_depth || data[10] != 0 || data[11] != 0 || data[12] > 1 {
         return Err(TavernCardError::InvalidPng("unsupported IHDR encoding"));
     }
-    Ok(())
+    Ok(width <= MAX_PORTRAIT_SIDE
+        && height <= MAX_PORTRAIT_SIDE
+        && u64::from(width) * u64::from(height) <= MAX_PORTRAIT_PIXELS)
 }
 
 fn portrait_chunk_allowed(kind: &[u8], length: usize) -> bool {
@@ -506,68 +538,51 @@ fn portrait_chunk_allowed(kind: &[u8], length: usize) -> bool {
             ))
 }
 
-fn metadata_kind(keyword: &[u8]) -> Option<PngCardMetadataKind> {
-    match keyword {
-        b"chara" => Some(PngCardMetadataKind::TavernV2),
-        b"ccv3" => Some(PngCardMetadataKind::CharacterCardV3),
-        _ => None,
+fn text_chunk_kind(
+    chunk_type: &[u8],
+    data: &[u8],
+) -> TavernCardResult<Option<PngCardMetadataKind>> {
+    if !matches!(chunk_type, b"tEXt" | b"zTXt" | b"iTXt") {
+        return Ok(None);
+    }
+    let keyword = &data[..data
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or(TavernCardError::InvalidPng("malformed PNG text keyword"))?];
+    if keyword.eq_ignore_ascii_case(b"chara") {
+        Ok(Some(PngCardMetadataKind::TavernV2))
+    } else if keyword.eq_ignore_ascii_case(b"ccv3") {
+        Ok(Some(PngCardMetadataKind::CharacterCardV3))
+    } else {
+        Ok(None)
     }
 }
 
-fn text_chunk_payload(
-    chunk_type: &[u8],
-    data: &[u8],
-) -> TavernCardResult<Option<(PngCardMetadataKind, Vec<u8>)>> {
+fn decode_text_chunk(chunk_type: &[u8], data: &[u8]) -> TavernCardResult<Vec<u8>> {
+    let text = after_nul(data)?;
     match chunk_type {
-        b"tEXt" => {
-            let Some(separator) = data.iter().position(|byte| *byte == 0) else {
-                return Err(TavernCardError::InvalidPng("malformed tEXt chunk"));
-            };
-            if let Some(kind) = metadata_kind(&data[..separator]) {
-                return Ok(Some((kind, data[separator + 1..].to_vec())));
-            }
-        }
+        b"tEXt" => decode_metadata_payload(text),
         b"zTXt" => {
-            let Some(separator) = data.iter().position(|byte| *byte == 0) else {
-                return Err(TavernCardError::InvalidPng("malformed zTXt chunk"));
-            };
-            if let Some(kind) = metadata_kind(&data[..separator]) {
-                if data.get(separator + 1) != Some(&0) {
-                    return Err(TavernCardError::InvalidPng(
-                        "unsupported zTXt compression method",
-                    ));
-                }
-                return Ok(Some((kind, decompress_bounded(&data[separator + 2..])?)));
-            }
+            let bytes = text
+                .strip_prefix(&[0])
+                .ok_or(TavernCardError::InvalidMetadataPayload)?;
+            decode_metadata_payload(&decompress_bounded(bytes, MAX_ENCODED_METADATA_BYTES)?)
         }
         b"iTXt" => {
-            let Some(keyword_end) = data.iter().position(|byte| *byte == 0) else {
-                return Err(TavernCardError::InvalidPng("malformed iTXt keyword"));
-            };
-            let Some(kind) = metadata_kind(&data[..keyword_end]) else {
-                return Ok(None);
-            };
-            let rest = data
-                .get(keyword_end + 1..)
-                .ok_or(TavernCardError::InvalidPng("truncated iTXt chunk"))?;
-            if rest.len() < 2 {
-                return Err(TavernCardError::InvalidPng("truncated iTXt flags"));
+            let (flags, rest) = text
+                .split_at_checked(2)
+                .ok_or(TavernCardError::InvalidMetadataPayload)?;
+            let bytes = after_nul(after_nul(rest)?)?;
+            match flags {
+                [0, 0] => decode_metadata_payload(bytes),
+                [1, 0] => {
+                    decode_metadata_payload(&decompress_bounded(bytes, MAX_ENCODED_METADATA_BYTES)?)
+                }
+                _ => Err(TavernCardError::InvalidMetadataPayload),
             }
-            let compressed = rest[0];
-            if rest[1] != 0 || compressed > 1 {
-                return Err(TavernCardError::InvalidPng("unsupported iTXt compression"));
-            }
-            let after_language = after_nul(&rest[2..])?;
-            let text = after_nul(after_language)?;
-            return if compressed == 1 {
-                Ok(Some((kind, decompress_bounded(text)?)))
-            } else {
-                Ok(Some((kind, text.to_vec())))
-            };
         }
-        _ => {}
+        _ => Err(TavernCardError::InvalidMetadataPayload),
     }
-    Ok(None)
 }
 
 fn after_nul(bytes: &[u8]) -> TavernCardResult<&[u8]> {
@@ -589,31 +604,38 @@ fn verify_crc(chunk_type: &[u8], data: &[u8], expected: &[u8]) -> TavernCardResu
     Ok(())
 }
 
+// Outer compressed PNG text can contain base64, whose size exceeds decoded JSON.
+const MAX_ENCODED_METADATA_BYTES: usize = MAX_TAVERN_CARD_BYTES.div_ceil(3) * 4 + 64 * 1024;
+
 fn decode_metadata_payload(payload: &[u8]) -> TavernCardResult<Vec<u8>> {
-    let payload = trim_ascii(payload);
+    let payload = trim_json_prefix(payload);
     if payload.starts_with(b"{") {
         return bounded_json(payload);
     }
-    let decoded = BASE64
-        .decode(payload)
+    if payload.len() > MAX_ENCODED_METADATA_BYTES {
+        return Err(TavernCardError::InputTooLarge);
+    }
+    let compact: Vec<u8> = payload
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let decoded = CARD_BASE64
+        .decode(compact)
         .map_err(|_| TavernCardError::InvalidMetadataPayload)?;
-    if trim_ascii(&decoded).starts_with(b"{") {
+    if trim_json_prefix(&decoded).starts_with(b"{") {
         return bounded_json(&decoded);
     }
-    let decompressed = decompress_bounded(&decoded)?;
-    bounded_json(&decompressed)
+    bounded_json(&decompress_bounded(&decoded, MAX_TAVERN_CARD_BYTES)?)
 }
 
-fn decompress_bounded(bytes: &[u8]) -> TavernCardResult<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(bytes);
-    let maximum = u64::try_from(MAX_TAVERN_CARD_BYTES).unwrap_or(u64::MAX);
+fn decompress_bounded(bytes: &[u8], maximum: usize) -> TavernCardResult<Vec<u8>> {
     let mut output = Vec::new();
-    decoder
-        .by_ref()
-        .take(maximum.saturating_add(1))
+    ZlibDecoder::new(bytes)
+        .take(maximum as u64 + 1)
         .read_to_end(&mut output)
         .map_err(|_| TavernCardError::InvalidMetadataPayload)?;
-    if output.len() > MAX_TAVERN_CARD_BYTES {
+    if output.len() > maximum {
         return Err(TavernCardError::InputTooLarge);
     }
     Ok(output)
@@ -623,17 +645,15 @@ fn bounded_json(bytes: &[u8]) -> TavernCardResult<Vec<u8>> {
     if bytes.len() > MAX_TAVERN_CARD_BYTES {
         return Err(TavernCardError::InputTooLarge);
     }
-    Ok(bytes.to_vec())
+    Ok(trim_json_prefix(bytes).to_vec())
 }
 
-fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
-    while bytes.first().is_some_and(u8::is_ascii_whitespace) {
-        bytes = &bytes[1..];
-    }
-    while bytes.last().is_some_and(u8::is_ascii_whitespace) {
-        bytes = &bytes[..bytes.len() - 1];
-    }
-    bytes
+fn trim_json_prefix(bytes: &[u8]) -> &[u8] {
+    let start = bytes.trim_ascii_start();
+    start
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(start)
+        .trim_ascii_start()
 }
 
 fn string_required<'a>(
@@ -656,7 +676,7 @@ fn string_default(
     field: &'static str,
 ) -> TavernCardResult<String> {
     match object.get(key) {
-        None => Ok(String::new()),
+        None | Some(Value::Null) => Ok(String::new()),
         Some(Value::String(value)) => Ok(value.clone()),
         Some(_) => Err(TavernCardError::InvalidFieldType {
             field,
@@ -670,7 +690,7 @@ fn string_array_default(
     key: &str,
     field: &'static str,
 ) -> TavernCardResult<Vec<String>> {
-    let Some(value) = object.get(key) else {
+    let Some(value) = object.get(key).filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
     let array = value.as_array().ok_or(TavernCardError::InvalidFieldType {
@@ -697,7 +717,7 @@ fn object_default(
     field: &'static str,
 ) -> TavernCardResult<Map<String, Value>> {
     match object.get(key) {
-        None => Ok(Map::new()),
+        None | Some(Value::Null) => Ok(Map::new()),
         Some(Value::Object(value)) => Ok(value.clone()),
         Some(_) => Err(TavernCardError::InvalidFieldType {
             field,

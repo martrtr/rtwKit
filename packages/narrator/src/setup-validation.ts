@@ -65,6 +65,11 @@ export function setupError(message: string): string {
     'invalid-character': 'Check the Narrator and player names. Each needs a nonempty name within the supported length.',
     'invalid-opening': 'Choose a nonempty opening or select “No starting message”.',
     'opening-too-large': 'The opening is too long after inserting the names. Shorten it or choose another opening.',
+    'invalid-card': 'The file contains invalid character card data.',
+    'invalid-card-image': 'The PNG is damaged or has an invalid image structure.',
+    'missing-card-metadata': 'This PNG does not contain an embedded character card.',
+    'unsupported-card-version': 'Choose a Character Card V2 or V3 in PNG or JSON format.',
+    'source-too-large': 'The card is too large. The limit is 4 MiB for JSON and 16 MiB for PNG.',
     'invalid-lore': 'Check the imported lore. Enabled entries need text and valid settings.',
     'invalid-draft': 'Check the story title, names, opening and lore before starting.',
   } as Record<string, string>)[message] ?? message;

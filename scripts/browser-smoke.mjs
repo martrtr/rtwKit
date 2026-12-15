@@ -42,7 +42,8 @@ cli('world-default','rintawa.rtwkit.settings-ui');
 install('panel-probe', 'probe', ['background-task']);
 cli('world-default', 'rintawa.test.panel-probe');
 if (narratorTest) {
-  install('narrator', 'ui', ['background-task']);
+  const translator=install('translator', 'backend', ['background-task', 'published-preference-read', 'published-preference-write']);
+  cli('grant-runtime',translator,'settings','background-task');
   cli('package-install', join(artifacts, 'TextRoleplay.rtw'));
 }
 let host, chrome, cdp; let hostOutput = ''; let chromeOutput = ''; let launch;
@@ -347,8 +348,51 @@ try {
     await eventually(() => cdp.evaluate(`![...document.querySelectorAll('.workspace-tab')].some(tab => tab.title === 'Narrator')`), 'entry closes after handoff');
     checks.push('Narrator autosaves across a World restart and hides the greeting chooser for a custom story');
 
+    await cdp.openPanel('Characters');
+    const characters = await eventually(async () => (await cdp.panelContexts('.characters'))[0], 'Characters panel');
+    await eventually(() => cdp.evaluate(`(() => {
+      const badges = [...document.querySelectorAll('.character-card-toggle .character-role')];
+      return badges.length === 2 && badges.every(badge =>
+        badge.parentElement.querySelector('strong').textContent === (badge.textContent === 'Player' ? 'Visitor' : 'Narrator'))
+        && badges.some(badge => badge.textContent === 'Narrator')
+        && getComputedStyle(badges[0]).color !== getComputedStyle(badges[1]).color;
+    })()`, characters), 'distinct player and narrator badges');
+    checks.push('Character list identifies the player and Narrator by role');
+    const selectRole = role => cdp.evaluate(`document.querySelector('.character-role[data-role=${JSON.stringify(role)}]').closest('button').click()`, characters, true);
+    const detailTabs = () => cdp.evaluate(`[...document.querySelectorAll('.character-tabs button')].map(tab => tab.textContent)`, characters);
+    await selectRole('player');
+    await eventually(async () => (await detailTabs()).includes('Psychology'), 'Psychology available for the player');
+    await cdp.click('Psychology', characters);
+    const psychology = await eventually(async () => (await cdp.panelContexts('.psychology-dashboard'))[0], 'player overview');
+    assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".psy-navigation button")].map(tab => tab.textContent)', psychology), ['Overview']);
+    assert.equal(await cdp.evaluate('!!document.querySelector(".emotion-map,.graph-scope")', psychology), false);
+    const narratorTabs = await cdp.evaluate(`new Promise(resolve => {
+      const seen = new Set();
+      const read = () => {
+        if (document.querySelector('.character-identity h2')?.textContent !== 'Narrator') return;
+        for (const tab of document.querySelectorAll('.character-tabs button')) seen.add(tab.textContent);
+      };
+      const observer = new MutationObserver(read);
+      observer.observe(document.body, {subtree:true,childList:true});
+      document.querySelector('.character-role[data-role=narrator]').closest('button').click();
+      setTimeout(() => { read(); observer.disconnect(); resolve([...seen]); }, 500);
+    })`, characters, true);
+    assert.deepEqual(narratorTabs, ['Profile']);
+    checks.push('Psychology has only Overview for Player and never mounts for Narrator');
+    await cdp.click('Add Character', characters);
+    const characterName = '.profile-editor label input[maxlength="512"]:not(:disabled)';
+    await eventually(() => cdp.evaluate(`!!document.querySelector(${JSON.stringify(characterName)})`, characters), 'NPC editor ready');
+    await cdp.setInput(characterName, 'Harbor Keeper', characters);
+    await cdp.click('Save Character', characters);
+    await eventually(() => cdp.evaluate('document.querySelector(".character-identity h2")?.textContent === "Harbor Keeper"', characters), 'NPC selected');
+    await cdp.click('Psychology', characters);
+    const npcPsychology = await eventually(async () => (await cdp.panelContexts('.psychology-dashboard .emotion-map'))[0], 'NPC overview');
+    assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".psy-navigation button")].map(tab => tab.textContent)', npcPsychology),
+      ['Overview', 'Personality', 'Mind', 'Memory']);
+    checks.push('NPC Psychology keeps all four sections');
     await cdp.click('Stop World'); await cdp.waitText('Start World');
     const copyVisitor = async (target, worlds) => {
+      await cdp.openPanel('Narrator');
       await cdp.click('Player', target);
       await cdp.click('Copy from another World', target);
       await eventually(() => cdp.evaluate(`(() => {
@@ -374,7 +418,12 @@ try {
     await createWorld('Persona Copy World');
     setup = await narrator();
     const card = { spec:'chara_card_v2', spec_version:'2.0',
-      data:{name:'Librarian', first_mes:'Welcome to the library.', alternate_greetings:['The library is closed.']} };
+      data:{name:'Librarian', first_mes:'Welcome to the library.', alternate_greetings:['The library is closed.'],
+        character_book:{entries:Array.from({length:69},(_,i)=>({
+          name:'Archive '+(i+1), keys:['archive-'+(i+1)], secondary_keys:['coast-'+(i+1)],
+          content:'The lighthouse register, volume '+(i+1)+'.', enabled:true, insertion_order:i,
+          ...(i===34?{keys:[],selective:true}:{}),
+        }))}} };
     await eventually(() => cdp.evaluate('!!document.querySelector("#story-card-file:not(:disabled)")', setup), 'Tavern importer ready');
     await cdp.evaluate(`(() => {
       const transfer = new DataTransfer();
@@ -398,7 +447,129 @@ try {
         && [...dialog.querySelectorAll('.persona-avatar img')].filter(image => image.naturalWidth > 0).length === 2;
     })()`, setup), 'finished persona preview ready for capture');
     await writeFile(join(root, 'persona-picker.png'), Buffer.from((await cdp.call('Page.captureScreenshot', { format:'png' })).data, 'base64'));
-    checks.push('Tavern alternatives appear only for a choice; personas deduplicate, keep their portraits, and remain independent after copying');
+    checks.push('Without baseline Narrator, stopped Worlds share deduplicated personas with portraits and independent copies');
+    await cdp.click('Close dialog',setup);
+    await cdp.click('Story',setup);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".book-summary:not(:disabled)")',setup), 'setup lorebook');
+    await cdp.evaluate('document.querySelector(".book-summary").click()',setup);
+    await cdp.waitText('All entries',setup);
+    await cdp.setInput('.book-search input','coast-35',setup);
+    await eventually(()=>cdp.evaluate('document.querySelector(".book-open small")?.textContent==="coast-35"',setup),'setup displays secondary keywords without primary keys');
+    await cdp.evaluate('document.querySelector(".book-filter input").click()',setup);
+    await cdp.click('Keywords',setup);
+    await cdp.setInput('.book-bulk textarea','northern archive',setup);
+    await cdp.click('Apply · 1',setup);
+    await cdp.click('Clear selection',setup);
+    await cdp.click('New note',setup);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".book-options input[aria-label=Name]")',setup),'new draft note');
+    await cdp.setInput('.book-options input[aria-label=Name]','Temporary draft note',setup);
+    await cdp.setInput('.book-layout textarea','Temporary body',setup);
+    await cdp.setInput('.book-search input','Temporary draft note',setup);
+    await cdp.evaluate('document.querySelector(".book-cycle").click()',setup);
+    await eventually(()=>cdp.evaluate('document.querySelector(".book-cycle .book-dot").dataset.mode==="keyword"',setup),'setup uses the same three-mode control');
+    await cdp.evaluate('document.querySelector(".book-filter input").click()',setup);
+    await cdp.click('Delete',setup);
+    await cdp.click('Delete · 1',setup);
+    await cdp.waitText('No matching entries.',setup);
+    checks.push('Setup shares the Atlas editor, applies keyword batches and removes temporary draft notes');
+    await cdp.click('Close dialog',setup);
+    await cdp.click('Opening',setup);
+    await cdp.click('Start story',setup);
+    await cdp.waitText('Welcome to the library.',await chat());
+    await cdp.openPanel('World Atlas');
+    const atlas=await eventually(async()=>(await cdp.panelContexts('.world-atlas'))[0], 'Atlas panel');
+    await cdp.click('Lorebook',atlas);
+    await cdp.waitText('69 of 69 enabled',atlas);
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".book-list .book-open").length',atlas),20);
+    await cdp.setInput('.book-search input','coast-35',atlas);
+    await eventually(()=>cdp.evaluate('document.querySelector(".book-list .book-open:enabled strong")?.textContent==="Archive 35"',atlas),'secondary key lookup');
+    assert.equal(await cdp.evaluate('document.querySelector(".book-open small").textContent',atlas),'northern archive · coast-35');
+    await cdp.evaluate('document.querySelector(".book-list .book-open").click()',atlas);
+    const text='.book-layout textarea:not(:disabled)';
+    await eventually(()=>cdp.evaluate(`document.querySelector("${text}")?.value==="The lighthouse register, volume 35."`,atlas),'load selected lore');
+    await cdp.click('Translate',atlas);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".card-translation [aria-label=Translator]")',atlas),'Translator admits World Atlas');
+    await cdp.click('Close dialog',atlas);
+    await cdp.setInput(text,'The lighthouse is closed.',atlas);
+    await cdp.click('New note',atlas);
+    await cdp.waitText('Discard unsaved changes?',atlas);
+    await cdp.click('Cancel',atlas);
+    await cdp.click('Save',atlas);
+    await cdp.click('Reload',atlas);
+    await eventually(()=>cdp.evaluate(`document.querySelector("${text}")?.value==="The lighthouse is closed."`,atlas),'saved lore after reload');
+    await cdp.setInput('.book-search input','',atlas);
+    await eventually(()=>cdp.evaluate('document.querySelector(".book-list [aria-current=true] strong")?.textContent==="Archive 35"',atlas),'clear search returns to the open note');
+    await writeFile(join(root,'atlas.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await cdp.click('New note',atlas);
+    await cdp.setInput('.book-options input[aria-label=Name]','Harbor schedule',atlas);
+    await cdp.setInput(text,'The ferry leaves at dawn.',atlas);
+    await cdp.setInput('.book-add input','ferry',atlas);
+    await cdp.click('Add keyword',atlas);
+    const setMode=async(selector,mode)=>cdp.evaluate(`(() => {
+      const input=document.querySelector(${JSON.stringify(selector)});
+      input.value=${JSON.stringify(mode)};
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`,atlas);
+    await setMode('.book-title select','keyword');
+    await cdp.click('Save',atlas);
+    await cdp.waitText('70 of 70 enabled',atlas);
+    await cdp.click('Preview',atlas);
+    await cdp.setInput('.lore-preview textarea','When does the ferry leave?',atlas);
+    await cdp.click('Preview selection',atlas);
+    await cdp.waitText('The ferry leaves at dawn.',atlas);
+    await cdp.click('Close dialog',atlas);
+    for(const mode of ['always','disabled','keyword']) {
+      await cdp.evaluate('document.querySelector(".book-cycle:enabled").click()',atlas);
+      await eventually(()=>cdp.evaluate(`document.querySelector('.book-cycle:enabled .book-dot')?.dataset.mode==='${mode}' && document.querySelector('.book-title select')?.value==='${mode}'`,atlas),'toggle lore '+mode);
+    }
+    await cdp.evaluate('document.querySelector(".book-row:nth-child(2) input").click()',atlas);
+    await cdp.evaluate('document.querySelector(".book-row:nth-child(5) input").dispatchEvent(new MouseEvent("click",{shiftKey:true,bubbles:true}))',atlas);
+    await cdp.waitText('Selected: 4',atlas);
+    await setMode('.book-actions select','always');
+    await eventually(()=>cdp.evaluate('document.querySelectorAll(".book-cycle:enabled [data-mode=always]").length===4',atlas),'batch always mode');
+    await cdp.click('Keywords',atlas);
+    await cdp.setInput('.book-bulk textarea','harbour registry',atlas);
+    await eventually(()=>cdp.evaluate(`(() => {
+      const dialog=document.querySelector('dialog[open]:has(.book-bulk)');
+      return dialog && dialog.scrollWidth<=dialog.clientWidth+1 &&
+        dialog.getAnimations().every(animation=>animation.playState!=='running');
+    })()`,atlas),'bulk editor fits the dialog');
+    await writeFile(join(root,'atlas-keywords.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await cdp.click('Apply · 4',atlas);
+    await cdp.click('Clear selection',atlas);
+    await cdp.click('Reload',atlas);
+    await cdp.setInput('.book-search input','harbour registry',atlas);
+    await eventually(()=>cdp.evaluate('document.querySelectorAll(".book-cycle:enabled [data-mode=always]").length===4',atlas),'batch changes persisted');
+    await cdp.evaluate('document.querySelector(".book-filter input").click()',atlas);
+    await cdp.click('Delete',atlas);
+    await cdp.waitText('Delete selected notes?',atlas);
+    await cdp.click('Cancel',atlas);
+    await cdp.click('Delete',atlas);
+    await cdp.click('Delete · 4',atlas);
+    await cdp.waitText('66 of 66 enabled',atlas);
+    await cdp.click('Reload',atlas);
+    await eventually(()=>cdp.evaluate('document.querySelector(".book-layout[aria-busy=false] .book-list")?.textContent.includes("No matching entries.")',atlas),'deleted notes absent after reload');
+    await cdp.setInput('.book-search input','',atlas);
+    await cdp.evaluate('document.querySelector(".book-filter input").click()',atlas);
+    await cdp.waitText('Selected: 66',atlas);
+    await writeFile(join(root,'atlas-selected.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await setMode('.book-actions select','disabled');
+    await cdp.click('Clear selection',atlas);
+    await cdp.click('Reload',atlas);
+    await eventually(()=>cdp.evaluate(`document.querySelector('.atlas-lore-tools .atlas-count')?.textContent==='0 of 66 enabled'
+      && !!document.querySelector('.book-layout[aria-busy=false] .book-open')`,atlas),'multi-batch edits survive reload');
+    await cdp.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',atlas);
+    checks.push('Lore activation cycles, range selection, select all across pages, bulk keywords, modes and confirmed removal persist');
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:540,height:780,deviceScaleFactor:1,mobile:false});
+    await eventually(()=>cdp.evaluate(`(() => {
+      const panel=document.querySelector('.atlas-lore .book-layout > article');
+      return document.querySelector('.book-back').offsetWidth>0 && panel.scrollWidth<=panel.clientWidth+1;
+    })()`,atlas),'narrow lore editor fits the panel');
+    await writeFile(join(root,'atlas-narrow.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await cdp.evaluate('document.querySelector(".book-back").click()',atlas);
+    await eventually(()=>cdp.evaluate('document.querySelector(".book-list").offsetWidth>0 && !document.querySelector(".book-layout > article").offsetWidth',atlas),'narrow lore list');
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+    checks.push('Setup and Atlas share lore search. Atlas supports translation access, draft protection, saves, selection preview and narrow navigation');
     checks.push('Narrator has the restored wizard, survives close attempts and reload, and gives way to Chat on completion');
   }
   const screenshot = await cdp.call('Page.captureScreenshot', { format: 'png' });
@@ -408,7 +579,7 @@ try {
   console.log(JSON.stringify({ status: 'passed', checks, artifacts: root }));
 } catch (error) {
   const state = cdp ? await cdp.body().catch(() => '<unavailable>') : '<no browser>';
-  await writeFile(join(root, 'failure.json'), JSON.stringify({ error: redact(String(error)), checks, body: state, panelBodies: cdp ? await Promise.all((await cdp.panelContexts()).map(context => cdp.body(context).catch(() => '<gone>'))) : [], browserErrors: cdp?.errors ?? [], worldCalls: cdp?.worldCalls ?? [] }, null, 2));
+  await writeFile(join(root, 'failure.json'), JSON.stringify({ error: redact(String(error)), checks, body: state, panelBodies: cdp ? await Promise.all((await cdp.panelContexts("canvas,.world-atlas,.narrator-app")).map(context => cdp.body(context).catch(() => '<gone>'))) : [], browserErrors: cdp?.errors ?? [], worldCalls: cdp?.worldCalls ?? [] }, null, 2));
   console.error(`Browser smoke failed: ${redact(String(error))}; evidence ${root}`); process.exitCode = 1;
 } finally {
   cdp?.socket.close(); cdp?.socket.unref?.();

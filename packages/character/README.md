@@ -8,4 +8,18 @@ The Character context provider answers `collect`, `page`, and `revalidate` on `r
 
 Tavern parsing and World setup are owned by separate extensions. The Character catalog offers manual creation and editing. `describe-editor` describes the four native profile fields. World setup edits those fields through the native profile write API. Use contributed detail views for additional data owned by another extension.
 
-The catalog selects a Character in a persistent sidebar and displays the profile and contributed detail views. Extensions contribute a world-scoped view at `rintawa/character/detail-views/v1` with descriptor `{id,label,order,scope:"world"}`. The selected view receives inert initial state `{characterId}`; it remains responsible for validating identity and using its own owner contracts. A mounted detail view can request selection in its own catalog through `ui.slot.notify` with `{state:{action:"select-character",characterId}}`. Characters resolves the requested identity and keeps the active detail tab. Switching character or tab closes the mounted view. Its own UI may remove a profile through revision-guarded `begin-delete-profile {itemId,expectedRevision}`. Current Narrator and player are protected; removal preserves the generic item, historical attribution and other owners’ records.
+Extensions contribute Character tabs at `rintawa/character/detail-views/v1`.
+The descriptor contains `{id,label,order,scope:"world"}` and optional `characterRoles`.
+When present, the tab needs at least one listed role. Built-in roles are
+`player`, `narrator` and `npc`, resolved through the selected roleplay workflow.
+
+Extensions can answer `{method:"list",characterId}` at `rintawa/character/roles/v1`
+with `{roles:["example.guild.member"]}`. Use namespaced IDs and return at most
+32 roles. Characters merges these roles for the selected character. Filters
+control presentation. Each extension still enforces its own permissions.
+
+Tabs receive `{characterId}` on mount and can select another character with
+`ui.slot.notify` and `{state:{action:"select-character",characterId}}`.
+Switching character or tab closes the mounted view. Profile deletion uses
+`begin-delete-profile {itemId,expectedRevision}`. Player and Narrator profiles
+are protected. Deletion preserves the item, history and other owners’ records.

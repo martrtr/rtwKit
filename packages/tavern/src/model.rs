@@ -13,7 +13,30 @@ pub struct Prepared {
     pub uploads: Vec<Upload>,
 }
 
-fn native_text(value: &str, path: &str, unsupported: &mut Vec<String>) -> String {
+#[derive(Default)]
+struct ImportReport {
+    entries: Vec<String>,
+    seen: std::collections::HashSet<String>,
+}
+impl ImportReport {
+    fn push(&mut self, mut item: String) {
+        if self.entries.len() >= 1024 {
+            return;
+        }
+        item.truncate(item.floor_char_boundary(item.len().min(512)));
+        if self.seen.insert(item.clone()) {
+            if self.entries.len() == 1023 {
+                self.entries.push(
+                    "Additional import limitations are recorded in the original card.".into(),
+                );
+            } else {
+                self.entries.push(item);
+            }
+        }
+    }
+}
+
+fn native_text(value: &str, path: &str, unsupported: &mut ImportReport) -> String {
     let mut out = String::with_capacity(value.len());
     let mut remaining = value;
     while let Some(start) = remaining.find("{{") {
@@ -25,12 +48,12 @@ fn native_text(value: &str, path: &str, unsupported: &mut Vec<String>) -> String
             return out;
         };
         let token = &after[..end];
-        match token.to_ascii_lowercase().as_str() {
+        match token.trim().to_ascii_lowercase().as_str() {
             "char" => out.push_str("{{narrator.name}}"),
             "user" => out.push_str("{{player.name}}"),
             "original" => out.push_str("{{defaults}}"),
             _ => {
-                unsupported.push(format!("{path}:{{{{{token}}}}}"));
+                unsupported.push(format!("{path}:{{{{{}}}}}", truncate_utf8(token, 400)));
                 out.push_str(&remaining[start..start + 2 + end + 2]);
             }
         }
@@ -41,7 +64,7 @@ fn native_text(value: &str, path: &str, unsupported: &mut Vec<String>) -> String
 }
 fn text(
     uploads: &mut Vec<Upload>,
-    unsupported: &mut Vec<String>,
+    unsupported: &mut ImportReport,
     path: &[&str],
     value: &str,
 ) -> Value {
@@ -59,51 +82,95 @@ fn text(
     }
 }
 
-fn typed<'a>(v: &'a Value, key: &str) -> Result<&'a Value, &'static str> {
-    v.get(key).ok_or("invalid-lore")
+fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.get(key).filter(|value| !value.is_null())
 }
-fn as_strings(v: &Value, key: &str) -> Result<Vec<String>, &'static str> {
-    typed(v, key)?
-        .as_array()
-        .ok_or("invalid-lore")?
-        .iter()
-        .map(|e| e.as_str().map(str::to_owned).ok_or("invalid-lore"))
-        .collect()
-}
-fn optional_i64(v: &Value, key: &str, default: i64) -> Result<i64, &'static str> {
-    match v.get(key) {
-        Some(value) => value.as_i64().ok_or("invalid-lore"),
-        None => Ok(default),
-    }
-}
+
 fn optional_bool(v: &Value, key: &str, default: bool) -> Result<bool, &'static str> {
-    match v.get(key) {
-        Some(value) => value.as_bool().ok_or("invalid-lore"),
-        None => Ok(default),
-    }
+    field(v, key).map_or(Ok(default), |value| value.as_bool().ok_or("invalid-lore"))
 }
-fn optional_strings(v: &Value, key: &str) -> Result<Vec<String>, &'static str> {
-    if v.get(key).is_some() {
-        as_strings(v, key)
-    } else {
-        Ok(vec![])
-    }
-}
-fn optional_str<'a>(v: &'a Value, key: &str) -> Result<Option<&'a str>, &'static str> {
-    match v.get(key) {
-        Some(value) => value.as_str().map(Some).ok_or("invalid-lore"),
-        None => Ok(None),
-    }
-}
+
 fn optional_object(v: &Value, key: &str) -> Result<bool, &'static str> {
-    match v.get(key) {
-        Some(value) => value
+    field(v, key).map_or(Ok(false), |value| {
+        value
             .as_object()
-            .map(|m| !m.is_empty())
-            .ok_or("invalid-lore"),
-        None => Ok(false),
+            .map(|map| !map.is_empty())
+            .ok_or("invalid-lore")
+    })
+}
+
+fn lore_keys(
+    row: &Value,
+    key: &str,
+    path: &str,
+    unsupported: &mut ImportReport,
+) -> Result<Vec<String>, &'static str> {
+    let Some(value) = field(row, key) else {
+        return Ok(vec![]);
+    };
+    let mut keys = Vec::new();
+    let mut limited = false;
+    for value in value.as_array().ok_or("invalid-lore")? {
+        let term = value.as_str().ok_or("invalid-lore")?;
+        if term.trim().is_empty() {
+            continue;
+        }
+        if keys.len() == 32 || term.len() > 256 {
+            limited = true;
+        } else {
+            keys.push(term.to_owned());
+        }
+    }
+    if limited {
+        unsupported.push(format!("{path}.{key}:limit"));
+    }
+    Ok(keys)
+}
+
+fn lore_number(
+    object: &Value,
+    key: &str,
+    default: i64,
+    min: i64,
+    max: i64,
+    path: &str,
+    unsupported: &mut ImportReport,
+) -> Result<i64, &'static str> {
+    let Some(value) = field(object, key) else {
+        return Ok(default);
+    };
+    let value = value.as_f64().ok_or("invalid-lore")?;
+    let fitted = value.trunc().clamp(min as f64, max as f64);
+    if fitted != value {
+        unsupported.push(format!("{path}.{key}:adjusted"));
+    }
+    Ok(fitted as i64)
+}
+
+fn lore_position(row: &Value, path: &str, unsupported: &mut ImportReport) -> &'static str {
+    let position = field(row, "position");
+    let portable = match position {
+        Some(v) if v == "before_char" || v == "0" || v.as_f64() == Some(0.0) => "before-character",
+        Some(v) if v == "after_char" || v == "1" || v.as_f64() == Some(1.0) || v == "" => {
+            "after-character"
+        }
+        None => "after-character",
+        _ => {
+            unsupported.push(format!("{path}.position"));
+            "after-character"
+        }
+    };
+    match field(&row["extensions"], "position") {
+        Some(v) if v == "0" || v.as_f64() == Some(0.0) => "before-character",
+        Some(v) if v == "1" || v.as_f64() == Some(1.0) => "after-character",
+        _ => portable,
     }
 }
+
+fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
+    &value[..value.floor_char_boundary(value.len().min(max_bytes))]
+}
+
 fn v3_unknown(template: &CharacterTemplate, field: &str) -> Option<Value> {
     template
         .compatibility
@@ -116,7 +183,7 @@ fn v3_unknown(template: &CharacterTemplate, field: &str) -> Option<Value> {
 fn lore(
     template: &CharacterTemplate,
     uploads: &mut Vec<Upload>,
-    unsupported: &mut Vec<String>,
+    unsupported: &mut ImportReport,
 ) -> Result<Vec<Value>, &'static str> {
     let Some(book) = template.narration.character_book.as_ref() else {
         return Ok(vec![]);
@@ -125,16 +192,12 @@ fn lore(
         .get("entries")
         .and_then(Value::as_array)
         .ok_or("invalid-lore")?;
+    let path = "character_book";
     if rows.len() > 1024 {
-        return Err("lore-limit-exceeded");
+        unsupported.push(format!("{path}.entries:limit"));
     }
-    let _ = optional_str(book, "name")?;
-    let _ = optional_str(book, "description")?;
-    let scan = optional_i64(book, "scan_depth", 2)?;
-    let budget = optional_i64(book, "token_budget", 2048)?;
-    if !(0..=256).contains(&scan) || !(0..=65536).contains(&budget) {
-        return Err("invalid-lore");
-    }
+    let scan = lore_number(book, "scan_depth", 2, 0, 256, path, unsupported)?;
+    let budget = lore_number(book, "token_budget", 2048, 0, 65536, path, unsupported)?;
     if budget == 0 {
         unsupported.push("character_book.zero-token-budget".into());
     }
@@ -144,76 +207,69 @@ fn lore(
     if optional_object(book, "extensions")? {
         unsupported.push("character_book.extensions".into());
     }
-    let mut result = Vec::with_capacity(rows.len());
-    for (index, row) in rows.iter().enumerate() {
-        // Native source-local identity follows the stable source ordinal. V2's
-        // optional numeric id remains intact in the immutable original card.
-        if row.get("id").is_some_and(|value| !value.is_number()) {
+    let mut result = Vec::with_capacity(rows.len().min(1024));
+    for (index, row) in rows.iter().take(1024).enumerate() {
+        if !row.is_object() {
             return Err("invalid-lore");
         }
-        let _ = optional_str(row, "comment")?;
-        let content = typed(row, "content")?.as_str().ok_or("invalid-lore")?;
-        let keys = as_strings(row, "keys")?;
-        let secondary = optional_strings(row, "secondary_keys")?;
-        if keys.len() > 32
-            || secondary.len() > 32
-            || keys
-                .iter()
-                .chain(secondary.iter())
-                .any(|s| s.is_empty() || s.len() > 256)
-        {
-            return Err("invalid-lore");
-        }
+        // The native identity is positional. Source IDs (numeric or textual)
+        // stay in the original and never decide whether a lore entry can load.
+        let path = format!("character_book.entries[{index}]");
+        let content = field(row, "content").map_or(Ok(""), |v| v.as_str().ok_or("invalid-lore"))?;
+        let keys = lore_keys(row, "keys", &path, unsupported)?;
+        let secondary = lore_keys(row, "secondary_keys", &path, unsupported)?;
         let default_name = format!("Entry {}", index + 1);
-        let name = optional_str(row, "name")?.unwrap_or(&default_name);
-        let priority = optional_i64(row, "priority", 0)?;
-        let order = optional_i64(row, "insertion_order", index as i64)?;
-        if name.len() > 256
-            || !(-10000..=10000).contains(&priority)
-            || !(-1000000..=1000000).contains(&order)
-        {
-            return Err("invalid-lore");
+        let name = ["name", "comment"]
+            .into_iter()
+            .find_map(|key| row[key].as_str().filter(|name| !name.trim().is_empty()))
+            .unwrap_or(&default_name);
+        let short_name = truncate_utf8(name, 256);
+        if short_name != name {
+            unsupported.push(format!("{path}.name:limit"));
         }
-        let enabled = optional_bool(row, "enabled", true)?;
-        if content.is_empty() && enabled {
-            return Err("invalid-lore");
+        let priority = lore_number(row, "priority", 0, -10000, 10000, &path, unsupported)?;
+        let order = lore_number(
+            row,
+            "insertion_order",
+            index as i64,
+            -1000000,
+            1000000,
+            &path,
+            unsupported,
+        )?;
+        let position = lore_position(row, &path, unsupported);
+        let native = native_text(content, &format!("{path}.content"), unsupported);
+        let fits = native.len() <= 65536;
+        if !fits {
+            unsupported.push(format!("{path}.content:limit"));
         }
-        let position = match optional_str(row, "position")?.unwrap_or("after_char") {
-            "before_char" => "before-character",
-            "after_char" => "after-character",
-            _ => return Err("unsupported-lore-position"),
-        };
+        let enabled = optional_bool(row, "enabled", true)? && !native.is_empty() && fits;
         let entry = json!({
-            "id":index.to_string(),"name":name,
+            "id":index.to_string(),"name":short_name,
             "content":null,"keys":keys,"secondaryKeys":secondary,
             "enabled":enabled,"constant":optional_bool(row,"constant",false)?,
             "selective":optional_bool(row,"selective",false)?,"caseSensitive":optional_bool(row,"case_sensitive",false)?,
             "priority":priority,"order":order,
             "position":position,"scanDepth":scan,"tokenBudget":budget
         });
-        let path = vec!["lore".to_owned(), index.to_string(), "content".to_owned()];
-        if !content.is_empty() {
-            let native = native_text(content, &format!("lore[{index}].content"), unsupported);
-            if native.len() > 65536 {
-                return Err("invalid-lore");
-            }
+        if fits && !native.is_empty() {
             if content
                 .lines()
                 .any(|line| line.trim_start().starts_with("@@"))
             {
-                unsupported.push(format!("character_book.entries[{index}].decorators"));
+                unsupported.push(format!("{path}.decorators"));
             }
             uploads.push(Upload {
-                path,
+                path: vec!["lore".to_owned(), index.to_string(), "content".to_owned()],
                 bytes: native.into_bytes(),
                 media_type: "text/plain",
             });
         }
         if optional_object(row, "extensions")? {
-            unsupported.push(format!("character_book.entries[{index}].extensions"));
+            unsupported.push(format!("{path}.extensions"));
         }
         if optional_bool(row, "use_regex", false)? {
-            unsupported.push(format!("character_book.entries[{index}].use_regex"));
+            unsupported.push(format!("{path}.use_regex"));
         }
         result.push(entry);
     }
@@ -223,7 +279,7 @@ fn lore(
 pub fn prepare(imported: TavernCardImport, original: Vec<u8>) -> Result<Prepared, &'static str> {
     let t = &imported.template;
     let mut uploads = vec![];
-    let mut unsupported = vec![];
+    let mut unsupported = ImportReport::default();
     let description = text(
         &mut uploads,
         &mut unsupported,
@@ -262,29 +318,32 @@ pub fn prepare(imported: TavernCardImport, original: Vec<u8>) -> Result<Prepared
     );
     let mut openings = vec![];
     openings.push(json!({"id":"primary","text":text(&mut uploads,&mut unsupported,&["openings","0","text"],&t.session.greeting),"groupOnly":false}));
-    for (i, g) in t.session.alternate_greetings.iter().enumerate() {
+    if t.session.alternate_greetings.len() >= 1024 {
+        unsupported.push("alternate_greetings:limit".into());
+    }
+    for (i, g) in t.session.alternate_greetings.iter().take(1023).enumerate() {
         openings.push(json!({"id":format!("alternate:{i}"),"text":text(&mut uploads,&mut unsupported,&["openings",&(i+1).to_string(),"text"],g),"groupOnly":false}));
     }
-    if let Some(group) = v3_unknown(t, "group_only_greetings") {
+    if let Some(group) = v3_unknown(t, "group_only_greetings").filter(|value| !value.is_null()) {
         let arr = group.as_array().ok_or("invalid-card")?;
-        for (i, g) in arr.iter().enumerate() {
+        let available = 1024 - openings.len();
+        if arr.len() > available {
+            unsupported.push("group_only_greetings:limit".into());
+        }
+        for (i, g) in arr.iter().take(available).enumerate() {
             let s = g.as_str().ok_or("invalid-card")?;
             let idx = openings.len();
             openings.push(json!({"id":format!("group:{i}"),"text":text(&mut uploads,&mut unsupported,&["openings",&idx.to_string(),"text"],s),"groupOnly":true}));
         }
     }
-    if openings.len() > 1024
-        || uploads.iter().any(|upload| {
-            upload.path.first().is_some_and(|part| part == "openings")
-                && upload.bytes.len() > 4 * 1024 * 1024
-        })
-    {
-        return Err("invalid-opening");
-    }
     let book = lore(t, &mut uploads, &mut unsupported)?;
-    let prompt_name = v3_unknown(t, "nickname")
+    let nickname = v3_unknown(t, "nickname")
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
+    let prompt_name = truncate_utf8(&nickname, 512);
+    if prompt_name != nickname {
+        unsupported.push("nickname:limit".into());
+    }
     if let Some(assets) = v3_unknown(t, "assets")
         && !assets.as_array().is_some_and(Vec::is_empty)
     {
@@ -316,17 +375,16 @@ pub fn prepare(imported: TavernCardImport, original: Vec<u8>) -> Result<Prepared
             }
         }
     }
-    if unsupported.len() > 1024
-        || unsupported.iter().any(|entry| entry.len() > 512)
-        || uploads.iter().any(|upload| {
-            upload.media_type == "text/plain"
-                && upload.path.first().is_none_or(|part| part != "lore")
-                && upload.bytes.len() > 4 * 1024 * 1024
-        })
+    if uploads
+        .iter()
+        .any(|upload| upload.media_type == "text/plain" && upload.bytes.len() > 4 * 1024 * 1024)
     {
-        return Err("invalid-card");
+        return Err("source-too-large");
     }
     let media_type = if original.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if imported.portrait.is_none() {
+            unsupported.push("portrait:dimensions".into());
+        }
         "image/png"
     } else {
         "application/json"
@@ -354,17 +412,57 @@ pub fn prepare(imported: TavernCardImport, original: Vec<u8>) -> Result<Prepared
     } else {
         "chara_card_v2"
     };
-    let multilingual_notes = v3_unknown(t, "creator_notes_multilingual");
-    let source_lines = v3_unknown(t, "source");
-    let creation_date = v3_unknown(t, "creation_date");
-    let modification_date = v3_unknown(t, "modification_date");
+    let mut source = json!({"format":format,"version":version,"original":null});
+    // Reserve space for the final original asset reference and only project
+    // display metadata that fits the Narrator source property. Full values
+    // are always available in the immutable original.
+    let mut metadata_bytes = 0;
+    for (key, value) in [
+        ("creator", json!(t.metadata.creator)),
+        ("creatorNotes", json!(t.metadata.creator_notes)),
+        (
+            "creatorNotesMultilingual",
+            v3_unknown(t, "creator_notes_multilingual")
+                .filter(|v| {
+                    v.as_object()
+                        .is_some_and(|m| m.values().all(Value::is_string))
+                })
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "sourceLines",
+            v3_unknown(t, "source")
+                .filter(|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "creationDate",
+            v3_unknown(t, "creation_date")
+                .filter(Value::is_number)
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "modificationDate",
+            v3_unknown(t, "modification_date")
+                .filter(Value::is_number)
+                .unwrap_or(Value::Null),
+        ),
+        ("tags", json!(t.metadata.tags)),
+        ("characterVersion", json!(t.metadata.character_version)),
+    ] {
+        let cost = value.to_string().len() + key.len() + 4;
+        if metadata_bytes + cost <= 31 * 1024 {
+            source[key] = value;
+            metadata_bytes += cost;
+        } else {
+            unsupported.push(format!("source.{key}:limit"));
+        }
+    }
+    let unsupported = unsupported.entries;
     let draft = json!({
         "narrator":{"name":t.name,"description":description,"personality":personality,"portrait":null,"promptName":prompt_name,
             "instructions":instructions,"postHistoryInstructions":post,"dialogueExamples":examples},
-        "scenario":scenario,"openings":openings,"lore":book,
-        "source":{"format":format,"version":version,"original":null,"creator":t.metadata.creator,"creatorNotes":t.metadata.creator_notes,
-            "creatorNotesMultilingual":multilingual_notes,"sourceLines":source_lines,"creationDate":creation_date,"modificationDate":modification_date,
-            "tags":t.metadata.tags,"characterVersion":t.metadata.character_version},
+        "scenario":scenario,"openings":openings,"lore":book,"source":source,
         "report":{"unsupported":unsupported,"requiresReview":!unsupported.is_empty()}
     });
     Ok(Prepared { draft, uploads })
@@ -473,11 +571,10 @@ mod tests {
         assert_eq!(p.draft["report"]["requiresReview"], false);
     }
     #[test]
-    fn supplied_wrong_types_and_out_of_native_bounds_fail_during_decode() {
+    fn supplied_wrong_lore_types_fail_during_decode() {
         for book in [
             json!({"entries":[{"keys":["a"],"content":"A","case_sensitive":"false"}]}),
             json!({"scan_depth":"2","entries":[{"keys":["a"],"content":"A"}]}),
-            json!({"scan_depth":257,"entries":[{"keys":["a"],"content":"A"}]}),
             json!({"entries":[{"keys":["a"],"content":"A","extensions":[]}]}),
         ] {
             let bytes = serde_json::to_vec(&json!({"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"A","character_book":book}})).unwrap();
@@ -487,6 +584,62 @@ mod tests {
         let bytes = serde_json::to_vec(&json!({"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"A","first_mes":"x".repeat(16385)}})).unwrap();
         let import = import_tavern_card_with_artwork(&bytes).unwrap();
         assert!(prepare(import, bytes).is_ok());
+    }
+    #[test]
+    fn legacy_lore_positions_and_empty_entries_are_importable() {
+        let entries = [json!(0), json!("0"), json!(1), json!("1"), json!(""), Value::Null]
+            .into_iter().map(|position|json!({"position":position,"id":"external-id","comment":"Label","keys":["", "term", " "],"content":""})).collect::<Vec<_>>();
+        for version in ["2.0", "3.0"] {
+            let p = card(
+                json!({"name":"A","character_book":{"entries":entries,"scan_depth":300}}),
+                version,
+            );
+            let rows = p.draft["lore"].as_array().unwrap();
+            for (index, row) in rows.iter().enumerate() {
+                assert_eq!(row["name"], "Label");
+                assert_eq!(row["enabled"], false);
+                assert_eq!(row["scanDepth"], 256);
+                assert_eq!(row["keys"], json!(["term"]));
+                assert_eq!(
+                    row["position"],
+                    if index < 2 {
+                        "before-character"
+                    } else {
+                        "after-character"
+                    }
+                );
+            }
+            assert_eq!(
+                p.draft["report"]["unsupported"],
+                json!(["character_book.scan_depth:adjusted"])
+            );
+        }
+    }
+
+    #[test]
+    fn report_and_source_metadata_keep_the_draft_within_native_bounds() {
+        let description = (0..2000)
+            .map(|i| format!("{{{{unknown-{i}}}}}"))
+            .collect::<String>();
+        let p = card(
+            json!({"name":"A","description":description,"creator_notes":"a".repeat(40*1024)}),
+            "2.0",
+        );
+        assert_eq!(
+            p.draft["report"]["unsupported"].as_array().unwrap().len(),
+            1024
+        );
+        assert!(p.draft["source"].to_string().len() < 32 * 1024);
+        let original = p
+            .uploads
+            .iter()
+            .find(|u| u.path == ["source", "original"])
+            .unwrap();
+        let original: Value = serde_json::from_slice(&original.bytes).unwrap();
+        assert_eq!(
+            original["data"]["creator_notes"].as_str().unwrap().len(),
+            40 * 1024
+        );
     }
     #[test]
     fn macro_conversion_is_single_pass_and_reports_unknown_syntax() {

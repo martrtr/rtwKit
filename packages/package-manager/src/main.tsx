@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
 import { DomainClient, DomainError, observeResource, type Observation } from '@rintawa/domain';
-import { NotificationProvider, Notice, AssetImage, Button, Dialog, Icon, Status, formatError } from '@rintawa/ui';
+import { NotificationProvider, Notice, AssetImage, Button, Dialog, Icon, Status, formatError, useFileDrop } from '@rintawa/ui';
 import { Markdown, type Components } from '@rintawa/ui/markdown';
 import logo from '@rintawa/ui/brand-logo.png';
 import { ThreePane } from './ThreePane';
@@ -81,7 +81,7 @@ function Packages(){
  const [worldCopy,setWorldCopy]=useState<boolean|null>(null),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(''),[readError,setReadError]=useState(''),[notice,setNotice]=useState(''),[unknown,setUnknown]=useState(false),[review,setReview]=useState<Review|null>(null);
  const [scopePending,setScopePending]=useState(true),[libraryReady,setLibraryReady]=useState(false),[libraryError,setLibraryError]=useState(''),[warning,setWarning]=useState<Warning|null>(null);
  const [baselineStatus,setBaselineStatus]=useState<BaselineStatus|null>(null);
- const [tab,setTab]=useState<Tab>('installed'),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[selectedKey,setSelectedKey]=useState<string|null>(null),[chosenVersion,setChosenVersion]=useState<string|null>(null),[dragging,setDragging]=useState(false);
+ const [tab,setTab]=useState<Tab>('installed'),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[selectedKey,setSelectedKey]=useState<string|null>(null),[chosenVersion,setChosenVersion]=useState<string|null>(null);
  const selectedWorld=worlds.find(world=>'world:'+world.worldId===scope);
  const scopeTitle=worldCopy?t('Current World'):scope==='host'?t('General'):selectedWorld?.title??t('World');
  const locked=worldCopy===true||!!selectedWorld&&(selectedWorld.active||selectedWorld.pendingActive!==null);
@@ -243,7 +243,8 @@ function Packages(){
  const browse=()=>{changeTab('library');setFilter('Extension');};
 
  const status=unknown?t('Checking configuration…'):busy?t('Working…'):scopePending?t('Loading configuration…'):scope==='host'&&baselineStatus?'':t(notice);
- return <main className={'packages'+(dragging?' is-dragging':'')} onDragOver={event=>{if(!worldCopy&&event.dataTransfer.types.includes('Files')){event.preventDefault();setDragging(true);}}} onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setDragging(false);}} onDrop={event=>{event.preventDefault();setDragging(false);void importFiles([...event.dataTransfer.files]);}}>
+ const {dragging,dropProps}=useFileDrop(importFiles,worldCopy!==false||busy||!ready);
+ return <main className={'packages'+(dragging?' is-dragging':'')} {...dropProps}>
   <header className="packages-toolbar"><h1>{t('Packages')}</h1>{worldCopy===false&&<div className="toolbar-actions"><Button className="primary" disabled={busy||!ready} onClick={()=>fileInput.current?.click()}><Icon name="plus" size={16}/>{t('Import')}</Button><input ref={fileInput} type="file" hidden multiple accept=".rtw" aria-label={t('Import RTW')} disabled={busy||!ready} onChange={event=>{const files=[...(event.currentTarget.files??[])];event.currentTarget.value='';void importFiles(files);}}/></div>}</header>
   {error&&<Notice level="error" message={t(error)} />}{readError&&<div className="packages-error" role="alert"><span>{formatError(readError, undefined, t)}</span><button aria-label={t('Dismiss error')} onClick={()=>setReadError('')}><Icon name="close" size={15}/></button></div>}
   {worldCopy===null?<div className="packages-empty packages-loading"><p>{scopePending||busy? t('Loading packages…') : t('Package configuration unavailable')}</p></div>:<ThreePane key={worldCopy?'world':'host'} left={worldCopy?null:<aside className="scope-panel" aria-label={t('Installation targets')}><button data-scope="host" className={scope==='host'?'active':''} aria-current={scope==='host'?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('host')}><img className="scope-icon" src={logo} alt=""/><span>{t('General')}</span></button><div className="scope-worlds">{worlds.map(world=><button key={world.worldId} data-scope={'world:'+world.worldId} title={world.title} className={scope==='world:'+world.worldId?'active':''} aria-current={scope==='world:'+world.worldId?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('world:'+world.worldId)}>{bridge.current?<AssetImage client={bridge.current} reference={world.cover} alt="" className="scope-icon" viewable={false} fallback={<Icon name="world" size={20}/>}/>:<Icon name="world" size={20}/>}<span>{world.title}</span></button>)}{!worlds.length&&<p>{t('No Worlds yet')}</p>}</div></aside>} center={<section className="package-browser">{!worldCopy&&<select className="mobile-scope" aria-label={t('Package scope')} value={scope} disabled={busy||unknown} onChange={event=>chooseScope(event.target.value)}><option value="host">{t('General')}</option>{worlds.map(world=><option key={world.worldId} value={'world:'+world.worldId}>{world.title}</option>)}</select>}

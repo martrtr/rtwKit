@@ -59,6 +59,11 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertFalse(facts["required"])
         self.assertTrue(facts["projection"]["subjects"])
 
+    def test_translation_without_atlas(self):
+        values = {key: data for _, _, key, data in execution_properties({"chat", "scenes", "translator", "narrator"})}
+        self.assertEqual(values["rintawa.translation.admission@1"]["entries"], [
+            {"subject": {"instanceId": "narrator", "componentId": "ui"}, "operations": ["begin-translate"]}])
+
     def test_native_composition_and_seed(self):
         names = template.SOURCES + tuple(
             (slug, f"rintawa.rtwkit.{slug}")
@@ -140,7 +145,8 @@ class RoleplayTemplateTest(unittest.TestCase):
         provider_acl = values["ai-provider", ROOT, "rintawa.ai-provider.admission@2"]["entries"]
         self.assertEqual(points["rintawa/translation/v1"], "translator")
         self.assertEqual(values["translator", ROOT, "rintawa.translation.admission@1"]["entries"],
-                         [{"subject": {"instanceId": "narrator", "componentId": "ui"}, "operations": ["begin-translate"]}])
+                         [{"subject": {"instanceId": slot, "componentId": "ui"}, "operations": ["begin-translate"]}
+                          for slot in ("narrator", "world-atlas")])
         self.assertIn({"target": {"instanceId": "ai-provider", "componentId": "backend"},
                        "subject": {"instanceId": "translator", "componentId": "backend"},
                        "operations": ["generate"]}, provider_acl)
@@ -155,6 +161,8 @@ class RoleplayTemplateTest(unittest.TestCase):
                        "operations": ["begin-ensure-enrichment"]}, memory_acl)
         self.assertTrue(any("get-enrollment-policy" in row["operations"] and "begin-set-enrollment-policy" in row["operations"] for row in memory_acl))
         atlas_acl = values["world-atlas", ROOT, "rintawa.world-atlas.admission@1"]["entries"]
+        self.assertEqual([row["subject"] for row in atlas_acl if "begin-remove-lore" in row["operations"]],
+                         [{"instanceId":"world-atlas","componentId":"ui"}])
         self.assertFalse(any("scene" in op for row in atlas_acl for op in row["operations"]))
         chat_acl = values["chat", ROOT, "rintawa.chat.admission@1"]["entries"]
         narrator = next(row for row in chat_acl if row["subject"]["instanceId"] == "narrator")

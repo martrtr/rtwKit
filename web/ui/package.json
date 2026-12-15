@@ -4,6 +4,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.tsx",
+    "./lore-index": "./src/lore-index.ts",
+    "./lorebook": "./src/Lorebook.tsx",
+    "./translation": "./src/TranslationDialog.tsx",
+    "./editor-messages": "./src/locales/editor.ts",
     "./style.css": "./src/style.css",
     "./i18n": "./src/i18n.ts",
     "./packages": "./src/packages.ts",

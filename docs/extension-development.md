@@ -54,7 +54,7 @@ The picker and `inferenceOptions(client)` resolve the selected `rintawa.inferenc
 
 ## Translating text
 
-Resolve the selected `rintawa.translation` v1 provider and pin requests to that activation at `rintawa/translation/v1`. The owner admits callers through `rintawa.translation.admission@1` for `begin-translate`. The stock World grants this to Narrator UI. The Translator backend needs `generate` only for AI requests.
+Resolve the selected `rintawa.translation` v1 provider and pin requests to that activation at `rintawa/translation/v1`. The owner admits callers through `rintawa.translation.admission@1` for `begin-translate`. The stock World grants this to the Narrator and World Atlas UIs. The Translator backend needs `generate` only for AI requests.
 
 Call `describe` for `{revision, primary, model, connections: [{id, label, endpoint}]}`. Each connection is a saved service. A `primary` of `"ai"` selects AI Provider by default. Display the destination before sending text. Use the returned ID, origin and revision for every batch. A changed catalog invalidates that selection. An inaccessible catalog fails the request. Never silently choose another service.
 
@@ -75,6 +75,12 @@ npm pack --workspace @rintawa/bridge --workspace @rintawa/domain --workspace @ri
 Install the resulting tarballs together; `@rintawa/ui` also needs its declared React and React DOM peer dependencies. A JavaScript-only panel can import `@rintawa/bridge/browser` or bundle the generated `dist/index.js`. Contribution, action and draft helpers have public `@rintawa/ui/contributions`, `/actions` and `/drafts` entry points.
 
 The libraries are distributed by Git revision and npm tarball until registry releases are published. The [examples](../examples) demonstrate independent service owners.
+
+### File drops in web panels
+
+Call `const {dragging, dropProps} = useFileDrop(onFiles, disabled)` from `@rintawa/ui`.
+Spread `{...dropProps}` on the target and highlight it while `dragging`.
+Share one `onFiles(files: File[])` validator with the keyboard-accessible picker.
 
 ### Notifications in web panels
 

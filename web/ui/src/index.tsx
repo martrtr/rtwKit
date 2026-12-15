@@ -66,6 +66,7 @@ export { MAX_ASSET_BYTES, MAX_PREVIEW_BYTES } from "./asset-image-cache";
 export { previewImageProps, rasterIcon } from './image-preview';
 
 export { FileInput } from "./FileInput";
+export { useFileDrop } from './useFileDrop';
 
 export { Notice, NotificationProvider } from "./Notifications";
 

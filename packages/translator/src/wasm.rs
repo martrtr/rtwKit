@@ -348,7 +348,8 @@ impl State {
             {
                 load().ok().and_then(|(catalog,_)|{
                   let origins=catalog.local_origins();
-                  if origins.is_empty(){return None}
+                  // A valid empty reply lets the shell complete discovery even
+                  // when Translator is the only permissions contributor.
                   x::encode(&json!({"componentId":"backend","label":"Translator","httpOrigins":origins,"secretRead":[]})).ok()
                 })
             } else {

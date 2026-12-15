@@ -75,39 +75,25 @@ fn current_world() -> R<Uuid> {
         .and_then(|id| id.parse().ok())
         .ok_or("persona-library-unavailable")
 }
-fn list_personas() -> R<Value> {
-    let stored =
-        preferences::read_published_preference().map_err(|_| "persona-library-unavailable")?;
-    let catalog = personas::decode_catalog(stored.as_deref())?;
-    Ok(json!(personas::choices(
-        catalog,
-        &persona_worlds()?,
-        current_world()?
-    )))
+fn read_persona(id: Uuid) -> R<personas::Publication> {
+    use personas::Publication;
+    use preferences::PublishedError;
+    match preferences::read_world_publication(&id.to_string()) {
+        Ok(Some(raw)) => Ok(Publication::Value(raw)),
+        Ok(None) => Ok(Publication::Missing),
+        Err(PublishedError::Unavailable | PublishedError::MessageTooLarge) => {
+            Ok(Publication::Unavailable)
+        }
+        Err(PublishedError::AccessNotActive | PublishedError::PermissionDenied) => {
+            Err("persona-library-unavailable")
+        }
+    }
 }
 fn publish_persona(mut profile: Character) -> R<()> {
     profile.revision = "0".into();
     profile.validate()?;
-    let world = current_world()?;
-    let worlds = persona_worlds()?;
-    for _ in 0..3 {
-        let previous =
-            preferences::read_published_preference().map_err(|_| "persona-library-unavailable")?;
-        let mut catalog = personas::decode_catalog(previous.as_deref())?;
-        if catalog.get(&world) == Some(&profile) {
-            return Ok(());
-        }
-        catalog.retain(|world, _| worlds.contains_key(world));
-        catalog.insert(world, profile.clone());
-        let value = serde_json::to_string(&catalog).map_err(|_| "invalid-persona-catalog")?;
-        match preferences::compare_exchange_published_preference(previous.as_deref(), Some(&value))
-        {
-            Ok(()) => return Ok(()),
-            Err(preferences::PublishedWriteError::Conflict) => continue,
-            Err(_) => return Err("persona-library-unavailable"),
-        }
-    }
-    Err("persona-library-unavailable")
+    let value = serde_json::to_string(&profile).map_err(|_| "invalid-persona")?;
+    preferences::publish_world_preference(Some(&value)).map_err(|_| "persona-library-unavailable")
 }
 
 #[derive(Default)]
@@ -123,9 +109,6 @@ impl PersonaPublisher {
                 return;
             }
             self.next_refresh = now.saturating_add(5000);
-            if self.published.is_none() && preferences::read_published_preference().is_err() {
-                return;
-            }
             let Ok(world) = roles() else { return };
             self.pending = Some((world.player_id, Rpc::default()));
         }
@@ -343,6 +326,10 @@ impl Rpc {
                     Some("opening-closed") => "opening-closed",
                     Some("invalid-source") => "invalid-source",
                     Some("invalid-card") => "invalid-card",
+                    Some("unsupported-card-version") => "unsupported-card-version",
+                    Some("missing-card-metadata") => "missing-card-metadata",
+                    Some("invalid-card-image") => "invalid-card-image",
+                    Some("invalid-lore") => "invalid-lore",
                     Some("access-denied") => "access-denied",
                     Some("message-too-large") => "message-too-large",
                     Some("source-too-large") => "source-too-large",
@@ -970,6 +957,7 @@ struct State {
     operations: Operations<Pending, Terminal>,
     context: context::Service,
     personas: PersonaPublisher,
+    directory: personas::Directory,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 impl State {
@@ -1028,7 +1016,13 @@ impl State {
                 if p.instance_id != context.principal.instance_id || p.component_id != "ui" {
                     return Err("access-denied");
                 }
-                list_personas()
+                let after: Option<Uuid> = decode(&v["after"])?;
+                Ok(json!(self.directory.page(
+                    current_world()?,
+                    after,
+                    persona_worlds,
+                    read_persona
+                )?))
             }
             "get-roles" => {
                 let w = roles()?;

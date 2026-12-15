@@ -148,11 +148,12 @@ pub fn dto(g: &impl Graph, id: Uuid, summary: bool) -> Result<Value> {
     let mut v = json!(record(g, id)?);
     v["id"] = json!(id);
     if summary {
+        v["hasContent"] = json!(!v["content"].is_null());
         v.as_object_mut().unwrap().remove("content");
     }
     Ok(v)
 }
-fn set(id: Uuid, record: &Record) -> Value {
+pub(crate) fn set(id: Uuid, record: &Record) -> Value {
     json!({"operation":"set-property","item":id,"key":{"id":"rintawa.world-atlas.lore","version":2},"data":record})
 }
 pub fn changes(g: &impl Graph, m: Mutation) -> Result<Value> {
@@ -326,6 +327,55 @@ mod tests {
             token_budget: 100,
         }
     }
+    #[test]
+    fn batch_is_revision_checked_and_only_removes_the_lore_property() {
+        let a = Uuid::from_u128(7);
+        let b = Uuid::from_u128(8);
+        let store = Store(BTreeMap::from([(a, record()), (b, record())]));
+        let change = |method: &str, entries: Value| {
+            serde_json::from_value::<crate::lore_batch::Batch>(
+                json!({"method":method,"entries":entries}),
+            )
+            .unwrap()
+            .changes(&store)
+        };
+        let first = json!({"itemId":a,"expectedRevision":"1","patch":{"mode":"always"}});
+        let mut second =
+            json!({"itemId":b,"expectedRevision":"1","patch":{"secondaryKeys":["queen"]}});
+        let result = change("begin-edit-lore", json!([first, second])).unwrap();
+        assert_eq!(result["changes"][0]["data"]["constant"], true);
+        assert_eq!(result["changes"][0]["data"]["revision"], "2");
+        assert_eq!(
+            result["changes"][1]["data"]["secondaryKeys"],
+            json!(["queen"])
+        );
+        assert_eq!(result["changes"][1]["data"]["keys"], json!(["castle"]));
+        second["expectedRevision"] = json!("2");
+        assert_eq!(
+            change("begin-edit-lore", json!([first, second])),
+            Err("revision-conflict")
+        );
+        assert_eq!(
+            change("begin-edit-lore", json!([first, first])),
+            Err("invalid-request")
+        );
+        let remove = json!({"itemId":a,"expectedRevision":"1"});
+        assert_eq!(
+            change("begin-edit-lore", json!([remove])),
+            Err("invalid-request")
+        );
+        assert_eq!(
+            change("begin-remove-lore", json!([first])),
+            Err("invalid-request")
+        );
+        assert_eq!(
+            change("begin-remove-lore", json!([remove])).unwrap(),
+            json!({"changes":[
+                {"operation":"remove-property","item":a,"key":{"id":"rintawa.world-atlas.lore","version":2}}
+            ]})
+        );
+    }
+
     #[test]
     fn selective_case_order_and_budget() {
         let mut store = Store::default();

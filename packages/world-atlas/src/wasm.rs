@@ -1,5 +1,5 @@
-use crate::lore;
 use crate::model::{self, AUTHOR, Graph, LOCATION, Mutation, Result};
+use crate::{lore, lore_batch};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
 use rintawa_domain_operations::guest_reply as replies;
@@ -20,7 +20,7 @@ use rintawa_discovery_contracts as discovery;
 const POINT: &str = "rintawa/world-atlas/v1";
 const CONTRACT: &str = "rintawa.world-atlas";
 const MAX: usize = 65536;
-const PAGE: u32 = 8; // Full property rows still fit the 1 MiB host budget; summaries fit 64KiB.
+const PAGE: u32 = 8;
 const LORE_PAGE: u32 = 32;
 struct WorldAtlas;
 #[derive(Deserialize)]
@@ -216,21 +216,37 @@ impl lore::Graph for Snapshot {
     }
 }
 fn list(key: &str, after: Option<Uuid>) -> Result<Value> {
-    let rows = world_data::find_properties(key, after.map(|id| id.to_string()).as_deref(), PAGE)
+    let limit = if key == lore::KEY { LORE_PAGE } else { PAGE };
+    let rows = world_data::find_properties(key, after.map(|id| id.to_string()).as_deref(), limit)
         .map_err(err)?;
     let mut items = Vec::new();
     let mut next = Value::Null;
+    let count = rows.len();
+    // Reserve the response envelope and cursor, then fit as many summaries as possible.
+    let mut remaining = MAX - 128;
     for row in rows {
         let row = parse(row)?;
         let id = serde_json::from_value(row["item"].clone()).map_err(|_| "invalid-stored-data")?;
-        items.push(if key == lore::KEY {
+        let summary = if key == lore::KEY {
             lore::dto(&Live, id, true)?
         } else {
             model::dto(&Live, id, true)?
-        });
+        };
+        let size = serde_json::to_vec(&summary)
+            .map_err(|_| "invalid-stored-data")?
+            .len()
+            + 1;
+        if size > remaining {
+            if items.is_empty() {
+                return Err("message-too-large");
+            }
+            break;
+        }
+        remaining -= size;
+        items.push(summary);
         next = json!(id);
     }
-    if items.len() < PAGE as usize {
+    if items.len() == count && count < limit as usize {
         next = Value::Null;
     }
     Ok(json!({"items":items,"next":next}))
@@ -270,6 +286,11 @@ impl exports::rintawa::engine::guest::Guest for WorldAtlas {
                 lore::AUTHOR,
                 world_registration::SchemaKind::Command,
                 lore::author_schema(),
+            ),
+            (
+                lore_batch::COMMAND,
+                world_registration::SchemaKind::Command,
+                lore_batch::schema(),
             ),
             (
                 LOCATION,
@@ -315,6 +336,11 @@ impl exports::rintawa::engine::world_system::Guest for WorldAtlas {
             let envelope = rintawa_execution_contracts::decode::<Value>(command.as_bytes())?;
             if let Some(tx) = admission::evaluate("rintawa.world-atlas", &envelope)? {
                 return Ok(tx);
+            }
+            if envelope["schema"] == lore_batch::COMMAND {
+                let batch: lore_batch::Batch = serde_json::from_value(envelope["payload"].clone())
+                    .map_err(|_| "invalid-command")?;
+                return batch.changes(&Snapshot);
             }
             if envelope["schema"] == lore::AUTHOR {
                 let m = serde_json::from_value(envelope["payload"].clone())
@@ -411,6 +437,14 @@ impl exports::rintawa::engine::task_handler::Guest for WorldAtlas {
         });
     }
 }
+// Multi-record operations allocate no new IDs. The caller already owns the target list.
+fn operation_ids(ids: &[String]) -> Vec<String> {
+    if ids.len() == 1 {
+        ids.to_vec()
+    } else {
+        Vec::new()
+    }
+}
 impl State {
     fn begin_owner_mutation(
         &mut self,
@@ -444,7 +478,7 @@ impl State {
                 return Err(err(e));
             }
         }
-        Ok(json!({"status":"pending","operation":token,"itemIds":ids}))
+        Ok(json!({"status":"pending","operation":token,"itemIds":operation_ids(&ids)}))
     }
     fn discover(
         &mut self,
@@ -520,19 +554,21 @@ impl State {
             let outcome = match world_data::poll(work.ticket) {
                 Ok(world_data::TicketStatus::Pending) => continue,
                 Ok(world_data::TicketStatus::Committed) => {
-                    let _ = transport::publish(
-                        "rintawa/world-atlas/changed/v1",
-                        json!({"v":1,"resource":work.ids[0]}).to_string().as_bytes(),
-                    );
+                    for id in &work.ids {
+                        let _ = transport::publish(
+                            "rintawa/world-atlas/changed/v1",
+                            json!({"v":1,"resource":id}).to_string().as_bytes(),
+                        );
+                    }
                     Outcome::Committed {
-                        item_ids: work.ids.clone(),
+                        item_ids: operation_ids(&work.ids),
                     }
                 }
                 Ok(world_data::TicketStatus::Failed(reason)) => Outcome::Failed { reason },
                 Err(_) => {
                     let _ = world_data::close(work.ticket);
                     Outcome::Unknown {
-                        item_ids: work.ids.clone(),
+                        item_ids: operation_ids(&work.ids),
                     }
                 }
             };
@@ -561,11 +597,13 @@ impl State {
             component_id: principal.component_id.clone(),
             activation: principal.activation,
         };
-        let writer = admission::permits(
-            "rintawa.world-atlas",
-            principal,
-            v["method"].as_str().ok_or("invalid-request")?,
-        );
+        let method = v["method"].as_str().ok_or("invalid-request")?;
+        let permission = if method == "begin-edit-lore" {
+            "begin-update-lore"
+        } else {
+            method
+        };
+        let writer = admission::permits(CONTRACT, principal, permission);
         if v["method"] == "begin-store-asset" {
             if !writer {
                 return Err("access-denied");
@@ -580,6 +618,16 @@ impl State {
         {
             if !writer {
                 return Err("access-denied");
+            }
+            if matches!(method, "begin-edit-lore" | "begin-remove-lore") {
+                let batch: lore_batch::Batch =
+                    serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
+                return self.begin_owner_mutation(
+                    who,
+                    lore_batch::COMMAND,
+                    serde_json::to_string(&batch).map_err(|_| "invalid-request")?,
+                    batch.ids()?,
+                );
             }
             let (schema, payload, ids) = if matches!(
                 v["method"].as_str(),
@@ -609,7 +657,7 @@ impl State {
         }
         match serde_json::from_slice::<Read>(bytes).map_err(|_| "invalid-request")? {
             Read::Describe => Ok(
-                json!({"contract":"rintawa.world-atlas@1","point":POINT,"worldId":ctx.world_id,"canAuthor":admission::permits("rintawa.world-atlas", principal, "allocate")}),
+                json!({"contract":"rintawa.world-atlas@1","point":POINT,"worldId":ctx.world_id,"canRemoveLore":admission::permits(CONTRACT,principal,"begin-remove-lore"),"canAuthor":admission::permits("rintawa.world-atlas", principal, "allocate")}),
             ),
             Read::Allocate { count } => {
                 if !writer {

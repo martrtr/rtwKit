@@ -1,22 +1,24 @@
+import {createPortal} from 'react-dom';
+import {planEdits,type Summary,type Edit} from './lore-edits';
 import { t } from './i18n.ts';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { type AssetRef, type Client } from '@rintawa/bridge';
-import { DomainClient } from '@rintawa/domain';
-import { readTextAsset, Notice, Button, Status, Icon } from '@rintawa/ui';
-import { AtlasCard } from './AtlasCard';
+import { BridgeError, type AssetRef, type Client } from '@rintawa/bridge';
+import { DomainClient, DomainError } from '@rintawa/domain';
+import { readTextAsset, Notice, Dialog, Button, Status, Icon } from '@rintawa/ui';
+import { LoreActions, LoreEditor, loreError, loreLimits as limits, loreNumericFields as numericFields, newLore, useLoreList, type LoreRecord } from '@rintawa/ui/lorebook';
+import { TranslationDialog, useTranslationAccess, type TextSelection, type TranslationSession } from '@rintawa/ui/translation';
 
-type Lore = {revision:string;name:string;content:AssetRef|null;keys:string[];secondaryKeys:string[];enabled:boolean;constant:boolean;selective:boolean;caseSensitive:boolean;priority:number;order:number;position:'before-character'|'after-character';scanDepth:number;tokenBudget:number};
-type Item=Lore&{id:string};
-type Page={items:Item[];next:string|null};
-type Selection={entries:{id:string;name:string;content:AssetRef|null;position:Lore['position']}[];truncated:boolean;omitted:number};
-const fresh=():Lore=>({revision:'1',name:'',content:null,keys:[],secondaryKeys:[],enabled:false,constant:false,selective:false,caseSensitive:false,priority:0,order:0,position:'after-character',scanDepth:4,tokenBudget:8192});
+type Item = LoreRecord & {revision:string};
+type Draft = {original:Item; row:Item; initialText:string; text:string};
+type Page = {items:Summary[]; next:string|null};
+type Selection = {entries:Pick<Item,'id'|'name'|'content'|'position'>[]; truncated:boolean; omitted:number};
 const bytes=(value:string)=>new TextEncoder().encode(value);
 function readText(client: Client, reference: AssetRef | null, signal: AbortSignal): Promise<string> {
   return reference ? readTextAsset(client, reference, { mediaTypes: ['text/plain'], maximumBytes: 65536, signal }) : Promise.resolve('');
 }
 async function storeText(client:Client,domain:DomainClient,text:string):Promise<AssetRef|null>{
   if(!text)return null;
-  const raw=bytes(text);if(raw.length>65536)throw new Error('Lore text exceeds 64 KiB');
+  const raw=bytes(text);if(raw.length>65536)throw new Error('Lore text exceeds 64 KiB.');
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',raw));
   const digest='sha256:'+Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
   const resource=await client.upload(new Blob([raw],{type:'text/plain'}),'lore.txt');
@@ -28,83 +30,264 @@ async function storeText(client:Client,domain:DomainClient,text:string):Promise<
     return {digest,size:String(raw.length),mediaType:'text/plain'};
   }finally{void domain.request('discard-resource',{resource}).catch(()=>{});}
 }
-function terms(s:string){return s.split('\n').map(x=>x.trim()).filter(Boolean);}
-export function LoreWorkspace({client,pending,onBusy}:{client:Client;pending:RefObject<Promise<void>|null>;onBusy:(busy:boolean)=>void}){
-  const domain=useRef(new DomainClient(client,'rintawa/world-atlas/v1'));
-  const alive=useRef(true),working=useRef(false),reads=useRef(new AbortController());
-  const [items,setItems]=useState<Item[]>([]),[more,setMore]=useState<string|null>(null);
-  const [selected,setSelected]=useState<Item|null>(null),[draft,setDraft]=useState<Lore|null>(null),[body,setBody]=useState('');
-  const [keys,setKeys]=useState(''),[secondary,setSecondary]=useState('');
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  const [uncertain,setUncertain]=useState<string|null>(null),[previewText,setPreviewText]=useState(''),[preview,setPreview]=useState<(Selection&{bodies:string[]})|null>(null);
-  const run=(action:()=>Promise<void>)=>{if(working.current||!alive.current)return;working.current=true;setBusy(true);onBusy(true);setError('');const task=(async()=>{try{await action();}catch(e){if(alive.current)setError(e instanceof Error?e.message:String(e));}finally{working.current=false;if(alive.current){setBusy(false);onBusy(false);}}})();pending.current=task;void task.finally(()=>{if(pending.current===task)pending.current=null;});};
-  async function list(after?:string){const page=await domain.current.request<Page>('list-lore',after?{after}:{});if(!alive.current)return;setItems(old=>after?[...new Map([...old,...page.items].map(i=>[i.id,i])).values()]:page.items);setMore(page.next);}
-  useEffect(()=>{alive.current=true;reads.current=new AbortController();run(()=>list());return()=>{alive.current=false;reads.current.abort();};},[]);
-  async function show(item:Item){const text=await readText(client,item.content,reads.current.signal);if(!alive.current)return;const {id: _id,...record}=item;setSelected(item);setDraft(record);setBody(text);setKeys(item.keys.join('\n'));setSecondary(item.secondaryKeys.join('\n'));setPreview(null);setNotice('');}
-  async function save(){
-    if(!draft)return;
-    if(bytes(body).length>65536)throw new Error('Lore text exceeds 64 KiB');
-    const content=selected&&body===await readText(client,selected.content,reads.current.signal)?selected.content:await storeText(client,domain.current,body);
-    const record:Lore={...draft,revision:selected?String(BigInt(selected.revision)+1n):'1',content,keys:terms(keys),secondaryKeys:terms(secondary)};
-    const itemId=selected?.id??(await domain.current.allocate(1))[0];
-    const op=await domain.current.begin(selected?'begin-update-lore':'begin-create-lore',{itemId,record,...(selected?{expectedRevision:selected.revision}:{})});
-    const result=await domain.current.wait(op);
-    if(result.status==='failed')throw new Error(result.reason);
-    if(result.status==='unknown'){setUncertain(itemId);setNotice('Save outcome unknown. Read the exact record before another edit.');return;}
-    const saved=await domain.current.request<Item>('get-lore',{itemId});if(!alive.current)return;await show(saved);setNotice('Saved.');await list();if(alive.current){setSelected(null);setDraft(null);}
+
+type Props={tools:HTMLElement;client:Client; pending:RefObject<Promise<void>|null>; onBusy:(busy:boolean)=>void};
+export function LoreWorkspace({tools,client,pending,onBusy}:Props) {
+  const [domain]=useState(()=>new DomainClient(client,'rintawa/world-atlas/v1'));
+  const [reads]=useState(()=>new AbortController());
+  const [canRemove,setCanRemove]=useState(false);
+  const [selected,setSelected]=useState(new Set<string>());
+  const [mustReload,setMustReload]=useState(false);
+  const [progress,setProgress]=useState('');
+  const [items,setItems]=useState<Summary[]>([]);
+  const [draft,setDraft]=useState<Draft|null>(null);
+  const [detail,setDetail]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [uncertain,setUncertain]=useState<string|null>(null);
+  const [discard,setDiscard]=useState<(()=>void)|null>(null);
+  const [translation,setTranslation]=useState<TextSelection|null>(null);
+  const canTranslate=useTranslationAccess(client);
+  const session=useRef<TranslationSession|null>(null);
+  const [previewOpen,setPreviewOpen]=useState(false);
+  const [previewText,setPreviewText]=useState('');
+  const [preview,setPreview]=useState<(Selection&{bodies:string[]})|null>(null);
+  const row=draft?.row;
+  const index=items.findIndex(item=>item.id===row?.id);
+  const browser=useLoreList(items,0,index);
+  const dirty=draft&&(draft.initialText!==draft.text||
+    draft.original!==draft.row&&JSON.stringify(draft.original)!==JSON.stringify(draft.row));
+  const blocked=busy||!!uncertain||mustReload;
+  const chosen=items.filter(item=>selected.has(item.id));
+  const hiddenCount=chosen.length-browser.matches.filter(i=>selected.has(items[i].id)).length;
+  const summary=({content,...item}:Item):Summary=>({...item,hasContent:!!content});
+
+  function run(action:()=>Promise<void>) {
+    if(pending.current||reads.signal.aborted)return;
+    setBusy(true);onBusy(true);setError('');setNotice('');
+    const task=action().catch(e=>{
+      if(!reads.signal.aborted)setError(e instanceof Error?e.message:String(e));
+    }).finally(()=>{
+      pending.current=null;
+      if(!reads.signal.aborted){setBusy(false);onBusy(false);}
+    });
+    pending.current=task;
   }
-  const patch=(value:Partial<Lore>)=>{if(draft)setDraft({...draft,...value});setPreview(null);};
-  const valid=!!draft&&bytes(draft.name).length<=256&&bytes(body).length<=65536&&(!draft.enabled||!!body)
-    &&[keys,secondary].every(s=>terms(s).length<=32&&terms(s).every(t=>bytes(t).length<=256))
-    &&Number.isInteger(draft.priority)&&Math.abs(draft.priority)<=10000&&Number.isInteger(draft.order)&&Math.abs(draft.order)<=1000000
-    &&Number.isInteger(draft.scanDepth)&&draft.scanDepth>=0&&draft.scanDepth<=256&&Number.isInteger(draft.tokenBudget)&&draft.tokenBudget>=0&&draft.tokenBudget<=65536;
-  const blocked=busy||!!uncertain;
-  const close=()=>{setSelected(null);setDraft(null);};
-  const create=()=>{setSelected(null);setDraft(fresh());setBody('');setKeys('');setSecondary('');setPreview(null);setError('');setNotice('');};
-  const visible=selected&&draft&&!items.some(i=>i.id===selected.id)?[...items,selected]:items;
-  const form=draft&&<section className="editor" aria-label={t('Lore editor')}>
-    {!selected&&<h2>{t('New note')}</h2>}
-    <label>{t('Name')}<input value={draft.name} maxLength={256} disabled={blocked} onChange={e=>patch({name:e.target.value})}/></label>
-    <label>{t('Content')}<textarea className="lore-content-input" value={body} disabled={blocked} placeholder={t('Write the world\'s lore…')} onChange={e=>{setBody(e.target.value);setPreview(null);}}/></label>
-    <small className="atlas-byte-count">{bytes(body).length} {t('/ 65536 UTF-8 bytes')}</small>
-    <fieldset className="atlas-fieldset"><legend>{t('When to include')}</legend>
-      <div className="atlas-check-grid">
-        <label className="atlas-check"><input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={e=>patch({enabled:e.target.checked})}/> {t('Enable for narration')}</label>
-        <label className="atlas-check"><input type="checkbox" checked={draft.constant} disabled={blocked} onChange={e=>patch({constant:e.target.checked})}/> {t('Always relevant')}</label>
-        <label className="atlas-check"><input type="checkbox" checked={draft.selective} disabled={blocked} onChange={e=>patch({selective:e.target.checked})}/> {t('Require both primary and secondary keys')}</label>
-        <label className="atlas-check"><input type="checkbox" checked={draft.caseSensitive} disabled={blocked} onChange={e=>patch({caseSensitive:e.target.checked})}/> {t('Case sensitive')}</label>
-      </div>
-      <div className="atlas-fields">
-        <label>{t('Primary keys (one per line)')}<textarea className="atlas-key-input" value={keys} disabled={blocked} onChange={e=>setKeys(e.target.value)}/></label>
-        <label>{t('Secondary keys (one per line)')}<textarea className="atlas-key-input" value={secondary} disabled={blocked} onChange={e=>setSecondary(e.target.value)}/></label>
-      </div>
-    </fieldset>
-    <details className="atlas-advanced"><summary>{t('Advanced settings')}</summary><div className="atlas-fields">
-      <label>{t('Position')}<select value={draft.position} disabled={blocked} onChange={e=>patch({position:e.target.value as Lore['position']})}><option value="before-character">{t('Before character')}</option><option value="after-character">{t('After character')}</option></select></label>
-      <label>{t('Priority')}<input type="number" value={draft.priority} disabled={blocked} onChange={e=>patch({priority:Number(e.target.value)})}/></label>
-      <label>{t('Order')}<input type="number" value={draft.order} disabled={blocked} onChange={e=>patch({order:Number(e.target.value)})}/></label>
-      <label>{t('Scan depth (messages)')}<input type="number" value={draft.scanDepth} disabled={blocked} onChange={e=>patch({scanDepth:Number(e.target.value)})}/></label>
-      <label>{t('Token budget (conservative UTF-8 byte bound)')}<input type="number" value={draft.tokenBudget} disabled={blocked} onChange={e=>patch({tokenBudget:Number(e.target.value)})}/></label>
-    </div></details>
-    <div className="actions"><Button className="primary" disabled={blocked||!valid} onClick={()=>run(save)}>{t('Save note')}</Button><Button disabled={blocked} onClick={close}>{t('Close')}</Button></div>
-  </section>;
+  function navigate(action:()=>void) {
+    if(dirty)setDiscard(()=>action);
+    else action();
+  }
+  function edit(item:Item,text:string) {
+    session.current=null;
+    setDraft({original:item,row:item,initialText:text,text});
+  }
+  async function open(itemId:string) {
+    const item=await domain.request<Item>('get-lore',{itemId},reads.signal);
+    const text=await readText(client,item.content,reads.signal);
+    reads.signal.throwIfAborted();
+    edit(item,text);
+    setItems(rows=>rows.some(r=>r.id===itemId)?rows.map(r=>r.id===itemId?summary(item):r):[summary(item),...rows]);
+  }
+  async function reload() {
+    const rows:Summary[]=[];
+    let after:string|null=null;
+    do {
+      const page:Page=await domain.request('list-lore',after?{after}:{},reads.signal);
+      rows.push(...page.items);
+      if(rows.length>1024||page.next&&(!page.items.length||page.next===after))throw Error('invalid-stored-data');
+      after=page.next;
+    } while(after);
+    setItems(rows);
+    setSelected(new Set());
+    setPreview(null);
+    const next=rows.find(item=>item.id===row?.id)??rows[0];
+    if(next)await open(next.id);
+    else setDraft(null);
+    setMustReload(false);
+  }
+  useEffect(()=>{
+    void domain.request<{canRemoveLore:boolean}>('describe',{},reads.signal)
+      .then(info=>setCanRemove(info.canRemoveLore)).catch(()=>setCanRemove(false));
+    run(reload);
+    return ()=>reads.abort();
+  },[]);
+
+  function select(i:number) {
+    const item=items[i];
+    if(item.id===row?.id){setDetail(true);return;}
+    navigate(()=>run(async()=>{await open(item.id);setDetail(true);}));
+  }
+  function create() {
+    navigate(()=>{
+      edit({...newLore(''),revision:'1'},'');
+      setDetail(true);
+      setError('');setNotice('');
+    });
+  }
+  function cancel() {
+    if(draft?.row.id)edit(draft.original,draft.initialText);
+    else {setDraft(null);setDetail(false);}
+  }
+  function patch(change:Partial<Item>) {
+    setDraft(current=>current&&{...current,row:{...current.row,...change}});
+  }
+  async function commit(method:string,args:Record<string,unknown>,onUnknown:()=>void) {
+    let admitted=false;
+    let result;
+    try {
+      const op=await domain.begin(method,args);
+      admitted=true;
+      result=await domain.wait(op);
+    } catch(e) {
+      const rejected=(e instanceof DomainError||e instanceof BridgeError)&&e.outcome==='not-started';
+      if(admitted||!rejected)onUnknown();
+      throw e;
+    }
+    if(result.status==='failed')throw Error(result.reason);
+    if(result.status==='unknown'){onUnknown();return false;}
+    return !reads.signal.aborted;
+  }
+  async function save() {
+    if(!draft)return;
+    const {row,text,initialText}=draft;
+    const {id,...fields}=row;
+    const content=text===initialText?row.content:await storeText(client,domain,text);
+    const record={...fields,content,revision:id?String(BigInt(row.revision)+1n):'1'};
+    const itemId=id||(await domain.allocate(1))[0];
+    const savedOk=await commit(id?'begin-update-lore':'begin-create-lore',{
+      itemId,record,...(id?{expectedRevision:row.revision}:{}),
+    },()=>setUncertain(itemId));
+    if(!savedOk)return;
+    const saved={...record,id:itemId};
+    edit(saved,text);
+    setItems(rows=>id?rows.map(item=>item.id===id?summary(saved):item):[summary(saved),...rows]);
+    if(!id){browser.setQuery('');browser.setGroup('All entries');browser.setPage(0);}
+    setPreview(null);
+  }
+  function apply(targets:Summary[],action:Edit) {
+    if(dirty&&targets.some(item=>item.id===row?.id)){
+      setError('Save or cancel your changes to this note first.');
+      return;
+    }
+    run(async()=>{
+      const batches=planEdits(targets,action);
+      const total=batches.reduce((sum,batch)=>sum+batch.length,0);
+      let done=0;
+      try {
+        for(const batch of batches) {
+          reads.signal.throwIfAborted();
+          if(batches.length>1)setProgress(done+' / '+total);
+          const savedOk=await commit(action==='delete'?'begin-remove-lore':'begin-edit-lore',
+            {entries:batch.map(change=>change.entry)},()=>setMustReload(true));
+          if(!savedOk){
+            if(done)setNotice(t('Applied to {done} of {total}.',{done,total}));
+            return;
+          }
+          done+=batch.length;
+          const changes=new Map(batch.map(({entry,next})=>[entry.itemId,next]));
+          setItems(rows=>rows.flatMap(item=>changes.has(item.id)?changes.get(item.id)??[]:item));
+          setDraft(current=>{
+            if(!current||!changes.has(current.row.id))return current;
+            const next=changes.get(current.row.id);
+            if(!next)return null;
+            const {hasContent,...fields}=next;
+            const updated={...current.row,...fields};
+            return {...current,row:updated,original:updated};
+          });
+          if(action==='delete')setSelected(ids=>new Set([...ids].filter(id=>!changes.has(id))));
+          setPreview(null);
+        }
+        if(action==='delete'&&targets.some(item=>item.id===row?.id)){
+          const remaining=items.filter(item=>!selected.has(item.id));
+          const adjacent=remaining[Math.min(index,remaining.length-1)];
+          if(adjacent)await open(adjacent.id);
+        }
+      } catch(e) {
+        if(done)setNotice(t('Applied to {done} of {total}.',{done,total}));
+        throw e;
+      } finally {setProgress('');}
+    });
+  }
+  async function previewSaved() {
+    const selection=await domain.request<Selection>('select-lore',{text:previewText},reads.signal);
+    const bodies=await Promise.all(selection.entries.map(e=>readText(client,e.content,reads.signal)));
+    if(!reads.signal.aborted)setPreview({...selection,bodies});
+  }
+  const textError=draft&&loreError(draft.row,draft.text);
+  const invalid=row&&numericFields.some(key=>{
+    const [,min,max]=limits[key];
+    return !Number.isInteger(row[key])||row[key]<min||row[key]>max;
+  });
+  const name=row?.name.trim()||(row?.id?t('Lore {count}',{count:index+1}):t('New note'));
   return <div className="atlas-lore">
-    <div className="atlas-toolbar"><div><h2>{t('Lorebook')} <span className="atlas-count">{items.length}{more?'+':''}</span></h2><p>{t('World lore is shown to Narrator when its conditions match.')}</p></div><div className="actions">
-      <button className="icon-button" aria-label={t('Reload')} title={t('Reload')} disabled={busy} onClick={()=>run(()=>list())}><Icon name="refresh" size={18}/></button>
-      <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>{t('New note')}</Button>
-    </div></div>
-    {error&&<Notice level="error" message={t(error)} />}{notice && (uncertain ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />)}{busy&&<Status>{t('Working…')}</Status>}
-    {uncertain&&<section className="atlas-warning"><p>{t('Save result for {id} is unknown.', {id:uncertain})}</p><Button disabled={busy} onClick={()=>run(async()=>{const saved=await domain.current.request<Item>('get-lore',{itemId:uncertain});await show(saved);setUncertain(null);setNotice('Saved record reread.');await list();})}>{t('Reread record')}</Button></section>}
-    {draft&&!selected&&<div className="atlas-new-card">{form}</div>}
-    {!visible.length&&!draft&&!busy&&<div className="atlas-empty"><Icon name="book" size={32}/><h3>{t('No lore notes yet')}</h3><p>{t('Add lore that the narrator can recall when relevant.')}</p></div>}
-    <div className="atlas-grid" aria-label={t('Lore entries')}>
-      {visible.map(item=><AtlasCard key={item.id} title={item.name||t('Untitled')} subtitle={item.constant?t('Always relevant'):item.keys.length?item.keys.slice(0,3).join(' · ')+(item.keys.length>3?' …':''):t('Keyword match')} kind="book"
-        badge={{text:item.enabled? t('Enabled') : t('Disabled'),active:item.enabled}} expanded={!!draft&&selected?.id===item.id} disabled={blocked}
-        onToggle={()=>draft&&selected?.id===item.id?close():run(async()=>show(await domain.current.request<Item>('get-lore',{itemId:item.id})))}>{form}</AtlasCard>)}
-    </div>
-    {more&&<Button disabled={blocked} onClick={()=>run(()=>list(more))}>{t('More notes')}</Button>}
-    <details className="lore-preview"><summary>{t('Preview relevant saved notes')}</summary><div className="editor"><p>{t('Preview reads saved lore and does not call AI.')}</p><label>{t('Example context')}<textarea value={previewText} disabled={busy} onChange={e=>{setPreviewText(e.target.value);setPreview(null);}}/></label><Button disabled={blocked||bytes(previewText).length>16384} onClick={()=>run(async()=>{const selection=await domain.current.request<Selection>('select-lore',{text:previewText});const bodies=await Promise.all(selection.entries.map(e=>readText(client,e.content,reads.current.signal)));if(alive.current)setPreview({...selection,bodies});})}>{t('Preview selection')}</Button>
-      {preview&&<section>{preview.entries.length===0&&<p>{t('No matching notes.')}</p>}{preview.entries.map((e,i)=><article key={e.id}><h3>{e.name||'Untitled'}</h3><p className="lore-body">{preview.bodies[i]}</p><small>{e.position}</small></article>)}{preview.truncated&&<small>{t('{count} entries omitted by the declared budget.', {count:preview.omitted})}</small>}</section>}
-    </div></details>
+    {createPortal(<>
+      {progress&&<span role="status">{progress}</span>}
+      {!!chosen.length&&!mustReload?<LoreActions rows={chosen} hiddenCount={hiddenCount} disabled={blocked} canRemove={canRemove}
+        clear={()=>setSelected(new Set())} apply={action=>apply(chosen,action)}/>:
+        <div className="actions">
+          <span className="atlas-count">{t('{active} of {total} enabled',{active:items.filter(item=>item.enabled).length,total:items.length})}</span>
+          <button className="icon-button" aria-label={t('Reload')} title={t('Reload')} disabled={busy||!!uncertain}
+            onClick={()=>navigate(()=>run(reload))}><Icon name="refresh" size={17}/></button>
+          <Button disabled={blocked} onClick={()=>setPreviewOpen(true)}><Icon name="search" size={16}/>{t('Preview')}</Button>
+          <Button className="primary" disabled={blocked||items.length>=1024} onClick={create}>
+            <Icon name="plus" size={16}/>{t('New note')}
+          </Button>
+        </div>}
+    </>,tools)}
+    {mustReload&&<Status error>{t('The result is not confirmed. Reload the lorebook.')}</Status>}
+    {error&&!previewOpen&&<Notice level="error" message={t(error)}/>}
+    {notice&&<Notice message={t(notice)}/>}
+    {uncertain&&<section className="atlas-warning">
+      <p>{t('Save result for {id} is unknown.',{id:uncertain})}</p>
+      <Button disabled={busy} onClick={()=>run(async()=>{
+        await open(uncertain);
+        setUncertain(null);
+        setPreview(null);
+        setNotice('Saved record reread.');
+      })}>{t('Reread record')}</Button>
+    </section>}
+    {!items.length&&!draft?<div className="atlas-empty">
+      {busy?<Status>{t('Working…')}</Status>:!error&&<><Icon name="book" size={32}/><h3>{t('No lore notes yet')}</h3></>}
+    </div>:<LoreEditor browser={browser} index={index} detail={detail} select={select} disabled={blocked} busy={busy}
+      selection={{ids:selected,change:setSelected}} cycle={(i,mode)=>apply([items[i]],{mode})}
+      editor={row&&draft ? {
+        row, title:name, newEntry:!row.id, canEnable:!!draft.text, patch,
+        back:()=>row.id?setDetail(false):navigate(cancel),
+        text:{value:draft.text,replace:text=>setDraft(current=>current&&{...current,text}),
+          translate:canTranslate?setTranslation:undefined},
+        error:textError,
+        footer:<footer className="actions">
+          <small className="atlas-byte-count">{bytes(draft.text).length} {t('/ 65536 UTF-8 bytes')}</small>
+          {(dirty||!row.id)&&<Button disabled={blocked} onClick={cancel}>{t('Cancel')}</Button>}
+          <Button className="primary" disabled={blocked||!!textError||invalid||!dirty} onClick={()=>run(save)}>
+            <Icon name="check" size={16}/>{t('Save')}
+          </Button>
+        </footer>,
+      }:undefined}/>}
+    {translation&&<TranslationDialog client={client} session={session} text={translation} close={()=>setTranslation(null)}/>}
+    {discard&&<Dialog open title={t('Discard unsaved changes?')} onClose={()=>setDiscard(null)}>
+      <div className="actions atlas-confirm">
+        <Button onClick={()=>setDiscard(null)}>{t('Cancel')}</Button>
+        <Button className="primary" onClick={()=>{setDiscard(null);discard();}}>{t('Discard')}</Button>
+      </div>
+    </Dialog>}
+    {previewOpen&&<Dialog open title={t('Preview relevant saved notes')} onClose={()=>{setPreviewOpen(false);setError('');}}>
+      <div className="lore-preview editor">
+        <p>{t('Preview reads saved lore and does not call AI.')}</p>
+        <label>{t('Example context')}<textarea value={previewText} disabled={busy}
+          onChange={e=>{setPreviewText(e.target.value);setPreview(null);}}/></label>
+        <Button disabled={blocked||bytes(previewText).length>16384} onClick={()=>run(previewSaved)}>{t('Preview selection')}</Button>
+        {error&&<Status error>{t(error)}</Status>}
+        {preview&&<section>
+          {!preview.entries.length&&<p>{t('No matching notes.')}</p>}
+          {preview.entries.map((entry,i)=><article key={entry.id}>
+            <h3>{entry.name||t('Untitled')}</h3><p className="lore-body">{preview.bodies[i]}</p>
+            <small>{t(entry.position==='before-character'?'Before character':'After character')}</small>
+          </article>)}
+          {preview.truncated&&<small>{t('{count} entries omitted by the declared budget.',{count:preview.omitted})}</small>}
+        </section>}
+      </div>
+    </Dialog>}
   </div>;
 }

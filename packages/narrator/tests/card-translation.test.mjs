@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cardFields,checkpoint,translatePassages} from '../src/card-translation.ts';
+import {cardFields} from '../src/card-translation.ts';
+import {checkpoint,translatePassages} from '../../../web/ui/src/translation-passages.ts';
 
 const signal=new AbortController().signal;
 test('batches and shares text without exposing macros, URLs or tags',async()=>{

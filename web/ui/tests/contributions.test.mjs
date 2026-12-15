@@ -38,3 +38,18 @@ test('host labels use the provider’s exact or base translation, with an author
   assert.equal((await discover({ ...descriptor, translations: { fr: 'x'.repeat(129) } })).rejected, 1);
   assert.equal((await discover({ ...descriptor, translations: { fr: 'Outil', FR: 'Second' } })).rejected, 1);
 });
+
+test('Character views accept built-in and namespaced roles without changing other contribution points', async () => {
+  const data = { id: 'tools', label: 'Tools', order: 1, characterRoles: ['npc', 'example.guild.member'] };
+  const discover = (value, point = 'rintawa/character/detail-views/v1') => viewContributions({
+    querySourced: async () => [reply(value)], views: async () => [view],
+  }, point, 'label');
+  const allowed = await discover(data);
+  assert.deepEqual(allowed.items[0].characterRoles, data.characterRoles);
+  for (const roles of [[], ['npc', 'npc'], ['unknown'], [42], 'player']) {
+    const invalid = await discover({ ...data, characterRoles: roles });
+    assert.equal(invalid.items.length, 0);
+    assert.equal(invalid.rejected, 1);
+  }
+  assert.equal((await discover(data, 'rintawa/ui/settings/sections/v1')).items.length, 0);
+});

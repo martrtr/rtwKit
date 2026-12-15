@@ -1,17 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { type AssetRef, type Client } from '@rintawa/bridge';
-import { DomainClient } from '@rintawa/domain';
+import type { AssetRef, Client } from '@rintawa/bridge';
+import { DomainClient, observeResource } from '@rintawa/domain';
 import { AssetImage, Button, Dialog, Icon, Input, Status, readTextAsset } from '@rintawa/ui';
 import { t } from './i18n.ts';
+import { loadPersonas, type Persona, type PersonaPage, type PlayerProfile } from './persona-catalog';
 
-export type PlayerProfile = {
-  revision: string;
-  name: string;
-  description: AssetRef | null;
-  personality: AssetRef | null;
-  portrait: AssetRef | null;
-};
-type Persona = { id: string; profile: PlayerProfile; worlds: string[] };
 export type PersonaCopy = { profile: PlayerProfile; description: string; personality: string };
 
 function PersonaAvatar({ client, profile, thumbnail = false }: {
@@ -41,22 +34,34 @@ export function PersonaPicker({ client, domain, close, copy }: {
   close: () => void;
   copy: (persona: PersonaCopy) => void;
 }) {
-  const [personas, setPersonas] = useState<Persona[] | null>(null);
-  const [catalogError, setCatalogError] = useState(false);
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'partial' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Persona | null>(null);
   const [preview, setPreview] = useState<PersonaCopy | null>(null);
   const [previewError, setPreviewError] = useState(false);
 
   useEffect(() => {
-    const stop = new AbortController();
-    void domain.request<Persona[]>('list-player-personas', {}, stop.signal).then(result => {
-      if (stop.signal.aborted) return;
-      setPersonas(result);
-      if (result.length === 1) setSelected(result[0]);
-    }).catch(() => { if (!stop.signal.aborted) setCatalogError(true); });
-    return () => stop.abort();
-  }, [domain]);
+    const catalog = observeResource({
+      client,
+      read: signal => loadPersonas(
+        after => domain.request<PersonaPage>('list-player-personas', {after}, signal),
+        rows => { if (!signal.aborted) { setStatus('loading'); setPersonas(rows); } },
+      ),
+      apply: ({personas, partial}) => {
+        setStatus(partial ? 'partial' : 'ready');
+        setPersonas(personas);
+        if (personas.length === 1) setSelected(personas[0]);
+        if (personas.length || partial) catalog.close();
+      },
+      failed: () => {
+        setStatus('error');
+        setPersonas([]); setSelected(null); setPreview(null);
+      },
+    });
+    return catalog.close;
+  }, [client, domain, attempt]);
 
   useEffect(() => {
     setPreview(null); setPreviewError(false);
@@ -73,14 +78,21 @@ export function PersonaPicker({ client, domain, close, copy }: {
   }, [client, selected]);
 
   const needle = search.trim().toLocaleLowerCase();
-  const matches = (personas ?? []).filter(persona =>
+  const matches = personas.filter(persona =>
     [persona.profile.name, ...persona.worlds].some(value => value.toLocaleLowerCase().includes(needle)));
 
   return <Dialog open title={t('Copy a player persona')} onClose={close}>
-    {catalogError ? <Status error>{t('The shared persona library is unavailable.')}</Status>
-    : !personas ? <Status>{t('Loading personas…')}</Status>
-    : !personas.length ? <Status>{t('No player personas from other Worlds yet.')}</Status>
-    : <>
+    {status === 'partial' && <div className="persona-retry" role="status">
+      {t('Some Worlds could not be read.')}
+      <Button onClick={() => {
+        setStatus('loading'); setPersonas([]); setSelected(null); setPreview(null);
+        setAttempt(value => value + 1);
+      }}>{t('Retry')}</Button>
+    </div>}
+    {status === 'error' && <Status error>{t('The shared persona library is unavailable.')}</Status>}
+    {status === 'ready' && !personas.length && <Status>{t('Start another World once to share its player persona.')}</Status>}
+    {status === 'loading' && !personas.length && <Status>{t('Loading personas…')}</Status>}
+    {personas.length > 0 && <>
       <label className="persona-search">
         <Icon name="search" size={18}/>
         <Input type="search" aria-label={t('Search personas')} placeholder={t('Search personas')} autoFocus
@@ -101,7 +113,8 @@ export function PersonaPicker({ client, domain, close, copy }: {
               </span>
             </button>
           </li>)}
-          {!matches.length && <li><Status>{t('No matching personas.')}</Status></li>}
+          {status === 'loading' && <li><Status>{t('Loading personas…')}</Status></li>}
+          {status !== 'loading' && !matches.length && <li><Status>{t('No matching personas.')}</Status></li>}
         </ul>
         {selected && <section className="persona-preview" aria-label={selected.profile.name}>
           <header className="persona-preview-heading">

@@ -387,40 +387,111 @@ fn png_card_with_dimensions(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[test]
-fn test_portrait_header_bounds_without_claiming_pixel_stream_validation() {
-    for (width, height) in [(4096, 1), (1, 4096), (2000, 2000)] {
-        assert!(import_tavern_card(&png_card_with_dimensions(width, height)).is_ok());
+fn portrait_bounds_do_not_block_card_import() {
+    for (width, height) in [(4096, 1), (2432, 1664), (1792, 2304)] {
+        assert!(
+            import_tavern_card_with_artwork(&png_card_with_dimensions(width, height))
+                .unwrap()
+                .portrait
+                .is_some()
+        );
     }
-    for (width, height) in [(4097, 1), (1, 4097), (2001, 2000), (0, 1), (1, 0)] {
+    for (width, height) in [(4097, 1), (1, 4097), (4096, 4096)] {
+        let card =
+            import_tavern_card_with_artwork(&png_card_with_dimensions(width, height)).unwrap();
+        assert!(card.portrait.is_none());
+        assert_eq!(card.template.name, card_json()["data"]["name"]);
+    }
+    for (width, height) in [(0, 1), (1, 0)] {
         assert!(matches!(
             import_tavern_card(&png_card_with_dimensions(width, height)),
-            Err(TavernCardError::InvalidPng(
-                "portrait dimensions exceed package bounds"
-            ))
+            Err(TavernCardError::InvalidPng("invalid portrait dimensions"))
         ));
     }
 }
 
 #[test]
-fn test_animated_png_is_rejected_instead_of_silently_stripping_animation() {
-    for kind in [b"acTL", b"fcTL", b"fdAT"] {
+fn animated_png_card_uses_its_static_default_image() -> anyhow::Result<()> {
+    let mut png = png_card_with_dimensions(1, 1);
+    png.truncate(png.len() - 12);
+    push_png_chunk(&mut png, b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    let imported = import_tavern_card_with_artwork(&png)?;
+    assert_eq!(imported.template.name, card_json()["data"]["name"]);
+    let mut expected = png_header();
+    push_png_chunk(&mut expected, b"IEND", &[]);
+    assert_eq!(imported.portrait.unwrap().bytes(), expected);
+    Ok(())
+}
+
+#[test]
+fn valid_v2_is_used_when_the_preferred_png_metadata_cannot_be_read() -> anyhow::Result<()> {
+    let v2 = serde_json::to_vec(&card_json())?;
+    for alternative in [
+        b"invalid base64".as_slice(),
+        br#"{"spec":"chara_card_v3","spec_version":"4.0","data":{"name":"Future"}}"#,
+        br#"{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":42}}"#,
+    ] {
         let mut png = png_header();
-        push_png_chunk(&mut png, kind, &[0; 8]);
+        let mut text = b"CHARA\0".to_vec();
+        let encoded = BASE64.encode(&v2);
+        for line in encoded.trim_end_matches('=').as_bytes().chunks(76) {
+            text.extend_from_slice(line);
+            text.extend_from_slice(b"\r\n");
+        }
+        push_png_chunk(&mut png, b"tEXt", &text);
+        push_png_chunk(
+            &mut png,
+            b"tEXt",
+            &[b"ccv3\0".as_slice(), alternative].concat(),
+        );
         push_png_chunk(&mut png, b"IEND", &[]);
-        assert!(matches!(
-            import_tavern_card(&png),
-            Err(TavernCardError::InvalidPng("animated PNG is not supported"))
-        ));
+        let imported = import_tavern_card_with_artwork(&png)?;
+        assert_eq!(imported.template.name, card_json()["data"]["name"]);
     }
+    Ok(())
+}
+
+#[test]
+fn accept_bom_numeric_version_and_null_optional_fields() -> anyhow::Result<()> {
+    for (spec, version) in [("chara_card_v2", 2), ("chara_card_v3", 3)] {
+        let mut bytes = b"\xef\xbb\xbf".to_vec();
+        bytes.extend(serde_json::to_vec(&json!({"spec":spec,"spec_version":version,"data":{
+          "name":"Reader","character_book":null,"description":null,"extensions":null,"alternate_greetings":null
+        }}))?);
+        let card = import_tavern_card(&bytes)?;
+        assert_eq!(card.name, "Reader");
+        assert!(card.narration.character_book.is_none());
+        assert!(card.session.alternate_greetings.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn compressed_png_text_accounts_for_base64_expansion() -> anyhow::Result<()> {
+    let mut card = card_json();
+    card["data"]["description"] = json!("a".repeat(13 * 1024 * 256));
+    let json = serde_json::to_vec(&card)?;
+    let encoded = BASE64.encode(&json);
+    assert!(encoded.len() > rintawa_tavern_format::MAX_TAVERN_CARD_BYTES);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(encoded.as_bytes())?;
+    let mut text = b"chara\0\0".to_vec();
+    text.extend_from_slice(&encoder.finish()?);
+    let mut png = png_header();
+    push_png_chunk(&mut png, b"zTXt", &text);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    assert_eq!(
+        import_tavern_card(&png)?.description.len(),
+        card["data"]["description"].as_str().unwrap().len()
+    );
+    Ok(())
 }
 
 #[test]
 fn test_card_metadata_decompression_stops_at_the_output_bound() -> anyhow::Result<()> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&vec![
-        b'a';
-        rintawa_tavern_format::MAX_TAVERN_CARD_BYTES + 1
-    ])?;
+    encoder.write_all(&vec![b'a'; 6 * 1024 * 1024])?;
     let mut text = b"chara\0\0".to_vec();
     text.extend_from_slice(&encoder.finish()?);
     let mut png = png_header();

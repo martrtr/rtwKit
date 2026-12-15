@@ -7,6 +7,18 @@
 .character-card-toggle { display:flex; align-items:center; gap:10px; width:100%; padding:12px; border:0; border-radius:inherit; background:transparent; color:inherit; text-align:left; cursor:pointer; }
 .character-card-toggle:hover { background:var(--rtw-raised,#151515); }
 .character-card-toggle:focus-visible { outline:2px solid var(--rtw-accent,#c9a6db); outline-offset:-2px; }
+.character-role {
+  --role-color: var(--rtw-accent);
+  flex: none;
+  padding: 3px 7px;
+  border-radius: var(--rtw-radius, 6px);
+  background: color-mix(in srgb, var(--role-color) 17%, transparent);
+  color: var(--role-color);
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 700;
+}
+.character-role[data-role=player] { --role-color: var(--rtw-success, #70b28a); }
 .character-card-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .character-delete { margin-left:auto;color:var(--rtw-error); }
 .character-avatar { width:40px; height:40px; flex:none; display:grid; place-items:center; border-radius:6px; overflow:hidden; background:var(--rtw-raised,#151515); }

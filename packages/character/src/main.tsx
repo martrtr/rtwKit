@@ -2,13 +2,14 @@ import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
-import { DomainClient, observeResource, type Observation } from '@rintawa/domain';
+import { DomainClient, observeResource, readRoleplayRoles, type Observation, type RoleplayRoles } from '@rintawa/domain';
 import { NotificationProvider, Notice, AssetImage, Button, SplitPane, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
-import { contributionLabel, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { contributionLabel, isCustomCharacterRole, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
 import { ProfileEditor, type Character } from './ProfileEditor';
 
+import { readCharacterRoles } from './detail-roles';
 type Page = { items: Character[]; next: string | null };
 function DetailView({ client, item, characterId, select }: { client: Client; item: ViewContribution; characterId: string; select:(id:string,isLive:()=>boolean)=>Promise<void> }) {
   const selection=useRef(select); selection.current=select;
@@ -48,6 +49,17 @@ function App() {
   const [busy, setBusy] = useState(false);
   const observer = useRef<Observation | null>(null);
   const pages = useRef(1);
+  const [roles, setRoles] = useState<RoleplayRoles | null>();
+  const [customRoles, setCustomRoles] = useState<{characterId: string; roles: Set<string>} | null>(null);
+  useEffect(() => {
+    if (!client) return;
+    return observeResource({
+      client,
+      read: signal => readRoleplayRoles(client, signal),
+      apply: setRoles,
+      failed: () => {},
+    }).close;
+  }, [client]);
   useEffect(() => {
     let mounted = true; let connected: Client | null = null;
     void connectPanel().then(async bridge => {
@@ -113,7 +125,24 @@ function App() {
     }
     setFilter('');setSelectedId(id);
   };
-  const activeView = views.find(item => item.id === tab);
+  const characterId = selected?.id;
+  const hasCustomRoles = views.some(item => item.characterRoles?.some(isCustomCharacterRole));
+  useEffect(() => {
+    setCustomRoles(null);
+    if (!client || !characterId || !hasCustomRoles) return;
+    return observeResource({
+      client,
+      read: signal => readCharacterRoles(client, characterId, signal),
+      apply: roles => setCustomRoles({characterId, roles}),
+      failed: () => setCustomRoles(null),
+    }).close;
+  }, [client, characterId, hasCustomRoles]);
+  const role = characterId === undefined || roles === undefined ? undefined
+    : roles?.narratorId === characterId ? 'narrator'
+    : roles?.playerId === characterId ? 'player' : 'npc';
+  const visibleViews = views.filter(item => !item.characterRoles || item.characterRoles.some(candidate =>
+    candidate === role || (customRoles?.characterId === characterId && customRoles?.roles.has(candidate))));
+  const activeView = visibleViews.find(item => item.id === tab);
   const [open,setOpen]=useState(()=>window.innerWidth>520);
   const [ratio,setRatio]=useState(.23);
   return <SplitPane className="characters" sidebarId="character-catalog" label="Character list width" open={open} ratio={ratio} onResize={setRatio} onCollapse={()=>setOpen(false)} sidebar={
@@ -123,6 +152,8 @@ function App() {
       <nav aria-label={t('Characters')} className="character-list">{client && items.filter(item => item.profile.name.toLowerCase().includes(filter.toLowerCase())).map(item =>
         <button key={item.id} type="button" className={'character-card-toggle' + (!creating && selected?.id === item.id ? ' selected' : '')} disabled={editorBusy} aria-current={!creating && selected?.id === item.id ? 'true' : undefined} onClick={() => {setCreating(false);setSelectedId(item.id);}}>
           <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" viewable={false} className="character-portrait" fallback={item.profile.name.slice(0, 1).toUpperCase()} /></span><strong className="character-card-text">{item.profile.name}</strong>
+          {roles?.playerId === item.id && <span className="character-role" data-role="player">Player</span>}
+          {roles?.narratorId === item.id && <span className="character-role" data-role="narrator">Narrator</span>}
         </button>)}
         {cursor && <Button disabled={busy || editorBusy} onClick={() => { pages.current++; void refresh(); }}>{t('More characters')}</Button>}
       </nav>
@@ -137,7 +168,7 @@ function App() {
         <header className="character-identity"><span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><small>{t('CHARACTER')}</small><h2>{selected.profile.name}</h2></div></header>
         <nav className="character-tabs" aria-label={t('Character details')}>
           <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>{t('Profile')}</button>
-          {views.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>{contributionLabel(item)}</button>)}
+          {visibleViews.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>{contributionLabel(item)}</button>)}
         </nav>
         {viewError && <Status error>{t(viewError)}</Status>}
         {activeView ? <DetailView select={selectFromDetail} key={JSON.stringify([selected.id,activeView.id,activeView.view.activation])} client={client} item={activeView} characterId={selected.id}/> :

@@ -6,7 +6,7 @@ use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::{host, runtime_context, transport};
-use rintawa_tavern_format::import_tavern_card_with_artwork;
+use rintawa_tavern_format::{TavernCardError, import_tavern_card_with_artwork};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque};
@@ -29,13 +29,12 @@ impl Resource {
     fn native(self) -> Result<user_resources::ResourceRef, &'static str> {
         let size = self.size.parse::<u64>().map_err(|_| "invalid-resource")?;
         if size == 0
-            || size > MAX_PNG
             || size.to_string() != self.size
             || !matches!(self.media_type.as_str(), "image/png" | "application/json")
         {
             return Err("invalid-resource");
         }
-        if self.media_type == "application/json" && size > MAX_JSON {
+        if size > MAX_PNG || (self.media_type == "application/json" && size > MAX_JSON) {
             return Err("source-too-large");
         }
         Ok(user_resources::ResourceRef {
@@ -127,7 +126,15 @@ impl Work {
             if !png && bytes.len() as u64 > MAX_JSON {
                 return Err("source-too-large");
             }
-            let imported = import_tavern_card_with_artwork(&bytes).map_err(|_| "invalid-source")?;
+            let imported =
+                import_tavern_card_with_artwork(&bytes).map_err(|error| match error {
+                    TavernCardError::InputTooLarge => "source-too-large",
+                    TavernCardError::UnsupportedSpec(_)
+                    | TavernCardError::UnsupportedVersion(_) => "unsupported-card-version",
+                    TavernCardError::MissingPngCardPayload => "missing-card-metadata",
+                    TavernCardError::InvalidPng(_) => "invalid-card-image",
+                    _ => "invalid-card",
+                })?;
             let prepared = model::prepare(imported, bytes)?;
             self.draft = prepared.draft;
             self.uploads = prepared.uploads.into();

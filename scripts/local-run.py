@@ -23,7 +23,6 @@ BASELINE = {
     'web-ui': {'shell': ['background-task', 'world-session-read', 'composition-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
     'package-manager': {'ui': ['background-task'], 'backend': ['background-task'], 'settings': ['background-task']},
-    'narrator': {'ui': ['background-task']},
     'ai-provider': {'backend': ['background-task', 'shared-credential-read'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
     'translator': {'backend': ['background-task', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], 'settings': ['background-task', 'credential-manage']},
 }

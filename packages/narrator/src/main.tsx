@@ -1,27 +1,29 @@
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, type AssetRef, type Client, type Caller } from '@rintawa/bridge';
+import { connectPanel, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { PromptAction, generateDraft, Icon, NotificationProvider, readTextAsset, Notice, FileInput, AssetImage, uploadImage, Button, Status } from '@rintawa/ui';
+import { PromptAction, generateDraft, Icon, NotificationProvider, readTextAsset, Notice, FileInput, AssetImage, uploadImage, Button, Status, useFileDrop } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { importNeedsReview, selectOpening, setupError, startRequirements, type StartRequirement } from './setup-validation';
 
-import { CardTranslation, type TranslationSession } from './CardTranslation';
-import { cardFields, type Field } from './card-translation';
+import { TextEditor, TranslationDialog, type TranslationSession, type TranslationField as Field, type TextSelection } from '@rintawa/ui/translation';
+import { cardFields } from './card-translation';
 import { CardAnalysis, type AnalysisProgress, type Review } from './CardAnalysis';
-import { PersonaPicker, type PlayerProfile as Profile, type PersonaCopy } from './PersonaPicker';
+import { BookSummary, ImportReview, Lorebook } from './Lorebook';
+import { loreError, newLore, type LoreRecord } from '@rintawa/ui/lorebook';
+import { sourceFile, sourceFormats, type Source } from './story-source';
+import type { PlayerProfile as Profile } from './persona-catalog';
+import { PersonaPicker, type PersonaCopy } from './PersonaPicker';
 
 type Narrator=Omit<Profile,'revision'>&{promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null};
-type Lore=Record<string,unknown>&{id:string;name:string;content:AssetRef|null;enabled:boolean};
-type Story={narrator:Narrator;scenario:AssetRef|null;openings:{id:string;text:AssetRef|null;groupOnly:boolean}[];lore:Lore[];source:Record<string,unknown>|null;report:{unsupported?:string[];requiresReview?:boolean}};
+type Story={narrator:Narrator;scenario:AssetRef|null;openings:{id:string;text:AssetRef|null;groupOnly:boolean}[];lore:LoreRecord[];source:Record<string,unknown>|null;report:{unsupported?:string[];requiresReview?:boolean}};
 type Draft={analysis?:Review|null;title:string;story:Story;player:Profile;openingId:string|null;sceneDescription:string;acceptedLimitations:boolean};
 type Setup={revision:string;phase:'draft'|'finalizing'|'ready';draftRef:AssetRef|null;frozenSnapshotRef:AssetRef|null;reservedIds:{context:string}|null};
-type Source={provider:Caller;name:string;extensions:string[]};
 type NativeProfile={revision:string;promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null;openingsRef:AssetRef|null;source:unknown};
 type Native={id:string;profile:NativeProfile;world:{revision:string;narratorId:string;playerId:string;initialContextId:string;scenario:AssetRef|null}};
-type Edit = { draft: Draft; texts: Record<string, string>; loreTexts: Record<number, string> };
+type Edit = { draft: Draft; texts: Record<string, string>; loreTexts: Record<string, string> };
 const sameEdit = (left: Edit | null, right: Edit) => left?.draft === right.draft && left.texts === right.texts && left.loreTexts === right.loreTexts;
 const profileTexts = ['description', 'personality'] as const;
 const narratorTexts = ['instructions', 'postHistoryInstructions', 'dialogueExamples'] as const;
@@ -66,7 +68,8 @@ function App(){
   const [analysisProgress,setAnalysisProgress]=useState<AnalysisProgress|null>(null);
   const [pickingPersona, setPickingPersona] = useState(false);
   const [narratorCharacter,setNarratorCharacter]=useState<Profile|null>(null);
-  const [loreTexts,setLoreTexts]=useState<Record<number,string>>({});
+  const [loreTexts,setLoreTexts]=useState<Record<string,string>>({});
+  const [book,setBook]=useState<number|null>();
   const focusField=useRef<string|null>(null);
   const setupRef = useRef<Setup | null>(null);
   const edit = useMemo(() => ({ draft, texts, loreTexts }), [draft, texts, loreTexts]);
@@ -80,8 +83,15 @@ function App(){
   const customOpening = texts.customOpening ?? '';
   const opening = selectOpening(draft.story.openings, draft.story.source !== null, draft.openingId, customOpening);
   const requirements = startRequirements({ ...draft, openingId: opening.id }, customOpening);
+  const invalidLore = useMemo(()=>draft.story.lore.findIndex(entry=>loreError(entry,loreTexts[entry.id])),[draft.story.lore,loreTexts]);
+  if (invalidLore>=0) requirements.push({id:'lore',step:2,action:t('Lorebook'),
+    message:t('Lore {count}',{count:invalidLore+1})+' · '+t(loreError(draft.story.lore[invalidLore],loreTexts[draft.story.lore[invalidLore].id]))});
   useEffect(()=>{if(focusField.current){document.getElementById(focusField.current)?.focus();focusField.current=null;}},[step]);
-  const correct=(requirement:StartRequirement)=>{focusField.current=requirement.field??null;setStep(requirement.step);};
+  const correct=(requirement:StartRequirement)=>{
+    if(requirement.id==='lore')setBook(invalidLore);
+    focusField.current=requirement.field??null;
+    setStep(requirement.step);
+  };
   const live=()=>!abort.current.signal.aborted;
   const readDocument=(client: Client, reference: AssetRef)=>readTextAsset(client, reference, {
     mediaTypes: ['text/plain', 'application/json'], maximumBytes: 4 * 1024 * 1024, signal: abort.current.signal,
@@ -118,7 +128,17 @@ function App(){
       const n=await domain.current.request<Native>('get-narrator');const character=await characters.request<{profile:Profile}>('get',{itemId:n.world.narratorId});const p=await characters.request<{profile:Profile}>('get',{itemId:n.world.playerId});const d=blank();d.story.narrator={name:character.profile.name,description:character.profile.description,personality:character.profile.personality,portrait:character.profile.portrait,promptName:n.profile.promptName,instructions:n.profile.instructions,postHistoryInstructions:n.profile.postHistoryInstructions,dialogueExamples:n.profile.dialogueExamples};d.player=p.profile;d.story.scenario=n.world.scenario;applyDraft(d,await readTexts(d));setNative(n);setNarratorCharacter(character.profile);setStep(1);
     }else if(r.setup.draftRef){const d=JSON.parse(await readDocument(c,r.setup.frozenSnapshotRef??r.setup.draftRef))as Draft;applyDraft(d,await readTexts(d));if(d.story.source)setStep(1);}
     else saved.current = latest.current;
-    const replies=await c.querySourced('rintawa/world-setup/sources/v1',new TextEncoder().encode('{"method":"describe"}'));const found:Source[]=[];for(const reply of replies){try{const v=JSON.parse(new TextDecoder().decode(reply.payload));if(v.ok&&typeof v.value.name==='string'&&Array.isArray(v.value.extensions))found.push({provider:reply.provider,name:v.value.name,extensions:v.value.extensions});}catch{/* Invalid optional sources do not prevent custom authoring. */}}setSources(found);
+    const replies = await c.querySourced('rintawa/world-setup/sources/v1', new TextEncoder().encode('{"method":"describe"}'));
+    const found: Source[] = [];
+    for (const reply of replies) {
+      try {
+        const {ok, value} = JSON.parse(new TextDecoder().decode(reply.payload));
+        if (!ok || typeof value?.name !== 'string' || !value.name.trim()) continue;
+        const formats = sourceFormats(value.extensions, value.mediaTypes);
+        if (formats) found.push({provider:reply.provider, name:value.name, formats});
+      } catch { /* Invalid optional sources do not prevent custom authoring. */ }
+    }
+    setSources(found);
   }).catch(e=>{if(live())setError(e instanceof Error?e.message:String(e));}).finally(()=>{if(live())setBusy(false);});return()=>{abort.current.abort();client.current?.dispose();};},[]);
   const store=async(text:string,type='text/plain'):Promise<AssetRef|null>=>{if(!text.length)return null;const resource=await client.current!.upload(new Blob([text],{type}),type==='application/json'?'draft.json':'story.txt');const r=await execute(domain.current!,'begin-store-document',{resource},abort.current.signal);return r.asset as AssetRef;};
   const storeText = async (key: string, text: string) => {
@@ -148,9 +168,9 @@ function App(){
     }
     for (const key of narratorTexts) d.story.narrator[key] = await storeText(key, texts[key] ?? '');
     d.story.scenario = await storeText('scenario', texts.scenario ?? '');
-    for (const [index, text] of Object.entries(loreTexts)) {
-      const row = d.story.lore[Number(index)];
-      if (row) row.content = await storeText(`lore.${row.id}`, text);
+    for (const row of d.story.lore) {
+      const text=loreTexts[row.id];
+      if (text!==undefined) row.content = await storeText(`lore.${row.id}`, text);
     }
     const custom = texts.customOpening ?? '';
     d.openingId = selectOpening(d.story.openings, d.story.source !== null, d.openingId, custom).id;
@@ -221,17 +241,23 @@ function App(){
       await openChat(result.conversationId as string);
     }
   };
+  const [selection,setSelection]=useState<TextSelection|null>(null);
+  const textSession=useRef<TranslationSession|null>(null);
   const translationSession=useRef<TranslationSession|null>(null);
-  const importSource=async(file:File)=>{
-    const selected=sources[source];if(!selected)throw Error('Choose an available source.');
+  const selected = sources[source];
+  const cardFormats = selected ? [...selected.formats.keys()] : [];
+  const importSource = async (files: File[]) => {
+    if (!selected) throw Error('Choose an available source.');
+    const file = sourceFile(selected.formats, files);
+    if (!file) throw Error(t('Choose one file in a supported format ({formats}).', {formats:cardFormats.join(', ')}));
     const previous = await flushDraft();
-    const type=file.name.toLowerCase().endsWith('.png')?'image/png':'application/json';
-    const resource=await client.current!.upload(new Blob([await file.arrayBuffer()],{type}),file.name);
+    const resource = await client.current!.upload(file, file.name);
     const result=await execute(domain.current!,'begin-import',{resource,provider:selected.provider},abort.current.signal);
     const story=JSON.parse(await readDocument(client.current!,result.draft as AssetRef))as Story;
     const next={...previous,analysis:null,story,title:story.narrator.name,openingId:story.openings.find(o=>o.text&&!o.groupOnly)?.id??null,acceptedLimitations:false};
     await persistDraft(next);
     translationSession.current=null;
+    textSession.current=null;
     storedTexts.current.clear();
     applyDraft(next, await readTexts(next));
     setSaveState('saved');setStep(5);
@@ -242,6 +268,10 @@ function App(){
       catch{if(live())setNotice(t('{confirmation} The cover update could not be confirmed. Your imported story is saved.',{confirmation}));}
     }
   };
+  const onCardFiles = (files: File[]) => {
+    if (files.length && !busy) void run(() => importSource(files));
+  };
+  const {dragging, dropProps} = useFileDrop(onCardFiles, busy);
   const [translation,setTranslation]=useState<{draft:Draft;fields:Field[]}|null>(null);
   const openTranslation=()=>run(async()=>{
     const copy=structuredClone(await flushDraft(true));
@@ -286,11 +316,7 @@ function App(){
     return <div className="character-fields" data-player={prefix === 'player'}>
       <label>{t('Name')}<input id={`${prefix}-name`} required aria-invalid={!profile.name.trim()} maxLength={512}
         disabled={busy} value={profile.name} onChange={event => setProfile(prefix, { name: event.target.value })} /></label>
-      {(['description', 'personality'] as const).map(field => {
-        const key = `${prefix}.${field}`;
-        return <label key={field}>{t(labels[field])}<textarea disabled={busy} value={texts[key] ?? ''}
-          onChange={event => setTexts(previous => ({ ...previous, [key]: event.target.value }))} /></label>;
-      })}
+      {profileTexts.map(field=>textField(`${prefix}.${field}`,labels[field]))}
       <label className="character-portrait-field">{t('Portrait')}
         <span className="character-portrait">
           <AssetImage client={client.current!} reference={profile.portrait} alt={t('Character portrait')} className="portrait-preview"
@@ -303,9 +329,24 @@ function App(){
       </label>
     </div>;
   };
-  const textField=(id:string)=><label key={id}>{t(labels[id]??id)}<textarea disabled={busy} value={texts[id]??''} onChange={e=>setTexts(t=>({...t,[id]:e.target.value}))}/></label>;
+  const textField=(id:string,label=labels[id]??id)=><TextEditor key={id} label={t(label)} disabled={busy}
+    value={texts[id]??''} translate={setSelection} replace={value=>setTexts(previous=>({...previous,[id]:value}))}/>;
   const ready=setup?.phase==='ready';
-  const importReview=()=>importNeedsReview(draft.story.report)&&<section className="setup-warning" aria-label={t('Import limitations')}><strong>{t('Import limitations')}</strong><p>{t('These imported fields are preserved in the source file but are not used by the story.')}</p>{!!draft.story.report.unsupported?.length&&<ul>{draft.story.report.unsupported.map((item,i)=><li key={i}>{item==='extensions'?t('Extra card settings (extensions)'):item==='data.avatar'?t('Card avatar metadata (avatar)'):item}</li>)}</ul>}<label className="checkbox-label"><input type="checkbox" checked={draft.acceptedLimitations} disabled={busy} onChange={e=>setDraft({...draft,acceptedLimitations:e.target.checked})}/>{t('Start with these limitations')}</label></section>;
+  const updateLore=(patches:ReadonlyMap<string,Partial<LoreRecord>|null>)=>{
+    setDraft(d=>({...d,story:{...d.story,lore:d.story.lore.flatMap(row=>{
+      const patch=patches.get(row.id);
+      return patch===null?[]:patch?{...row,...patch}:row;
+    })}}));
+    setLoreTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>patches.get(id)!==null)));
+  };
+  const createLore=()=>{
+    const id='draft-'+crypto.randomUUID();
+    setDraft(d=>({...d,story:{...d.story,lore:[...d.story.lore,newLore(id)]}}));
+    return id;
+  };
+  const importReview=()=>importNeedsReview(draft.story.report)&&<ImportReview
+    paths={draft.story.report.unsupported??[]} rows={draft.story.lore} disabled={busy} open={setBook}
+    accepted={draft.acceptedLimitations} accept={value=>setDraft(d=>({...d,acceptedLimitations:value}))}/>;
   const saveNative=async()=>{
     if(!native||!narratorCharacter)return;
     const d=await material(latest.current);const characters=new DomainClient(client.current!,'rintawa/character/v2');
@@ -349,29 +390,42 @@ function App(){
       {step===0&&<>
         <h2>{t('Choose how to start your story')}</h2>
         {draft.story.source&&<section className="source-choice" role="status"><strong>{t('Selected story: {name}', {name:draft.story.narrator.name})}</strong><p>{t('{count} openings saved.', {count:draft.story.openings.length})}</p><Button disabled={busy} onClick={()=>setStep(1)}>{t('Continue editing')}</Button></section>}
-        {sources.length>0&&<section className="source-choice">
-          <Icon name="user" size={26}/><h3>{t('Import a character card')}</h3>
-          <p className="setup-note">{t('Choose a Tavern PNG or JSON card to import its story, characters and openings. The card image automatically becomes the World cover.')}</p>
+        {sources.length>0&&<section className="source-choice" data-file-drop={dragging?'active':'idle'} {...dropProps}>
+          <Icon name="user" size={26}/><h3>{t('Import a story')}</h3>
+          <p className="setup-note">{t('Drop a file here. Its portrait becomes the World cover.')}</p>
           {sources.length>1&&<label>{t('Story source')}<select value={source} disabled={busy} onChange={e=>setSource(Number(e.target.value))}>{sources.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select></label>}
           {sources.length===1&&<p className="setup-note">{sources[0].name}</p>}
-          <input id="story-card-file" aria-label={t('Import character card')} type="file" accept={sources[source]?.extensions.map(e=>'.'+e).join(',')} disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void run(()=>importSource(file));}}/>
-          <Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{busy? t('Importing…') : t('Choose character card (.png or .json)')}</Button>
+          <input id="story-card-file" aria-label={t('Import a story')} type="file" accept={cardFormats.join(',')} disabled={busy} onChange={e=>{onCardFiles(Array.from(e.currentTarget.files??[]));e.currentTarget.value='';}}/>
+          <Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{busy? t('Importing…') : t('Choose file ({formats})', {formats:cardFormats.join(', ')})}</Button>
         </section>}
         <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyDice}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
       </>}
 
       {step===5&&<CardAnalysis review={draft.analysis} busy={busy} progress={analysisProgress} analyze={analyze} translate={openTranslation}
         change={analysis=>setDraft(previous=>({...previous,analysis}))}/>}
-      {step===1&&<><h2>{t('Narrator')}</h2><p className="setup-note">{t('Your storyteller is a full Character, whether a story guide or a virtual companion.')}</p>{characterFields('narrator')}<label>{t('Name in story text')}<input id="narrator-prompt-name" disabled={busy} placeholder={draft.story.narrator.name} value={draft.story.narrator.promptName??''} onChange={e=>setDraft(d=>({...d,story:{...d.story,narrator:{...d.story.narrator,promptName:e.target.value||null}}}))}/></label>{['instructions','postHistoryInstructions','dialogueExamples'].map(textField)}</>}
-      {step===2&&<><div className="rtw-prompt-row"><h2>{t('Story')}</h2>{storyDice}</div>{!ready&&<label>{t('Story title')}<input id="story-title" required disabled={busy} value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>}{textField('scenario')}{!ready&&<label>{t('Initial scene')}<textarea id="initial-scene" disabled={busy} value={draft.sceneDescription} onChange={e=>setDraft({...draft,sceneDescription:e.target.value})}/></label>}{!ready&&<><p>{draft.story.lore.length} {t('lore entries imported.')}</p>{draft.story.lore.map((entry,index)=><details key={entry.id} onToggle={e=>{if(e.currentTarget.open&&loreTexts[index]===undefined)void run(async()=>{const text=await loadText(`lore.${entry.id}`,entry.content);setLoreTexts(t=>({...t,[index]:text}));});}}><summary>{entry.name||t('Lore {count}',{count:index+1})}</summary><label className="checkbox-label"><input type="checkbox" disabled={busy} checked={entry.enabled} onChange={e=>setDraft(d=>({...d,story:{...d.story,lore:d.story.lore.map((v,i)=>i===index?{...v,enabled:e.target.checked}:v)}}))}/>{t('Enabled')}</label>{loreTexts[index]!==undefined&&<textarea disabled={busy} value={loreTexts[index]} onChange={e=>setLoreTexts(t=>({...t,[index]:e.target.value}))}/>}</details>)}</>}{!ready&&draft.story.source&&<details><summary>{t('About this story')}</summary>{typeof draft.story.source.creator==='string'&&<p>{draft.story.source.creator}</p>}{typeof draft.story.source.creatorNotes==='string'&&<p className="opening-preview">{draft.story.source.creatorNotes}</p>}</details>}{importReview()}</>}
+      {step===1&&<><h2>{t('Narrator')}</h2><p className="setup-note">{t('Your storyteller is a full Character, whether a story guide or a virtual companion.')}</p>{characterFields('narrator')}<label>{t('Name in story text')}<input id="narrator-prompt-name" disabled={busy} placeholder={draft.story.narrator.name} value={draft.story.narrator.promptName??''} onChange={e=>setDraft(d=>({...d,story:{...d.story,narrator:{...d.story.narrator,promptName:e.target.value||null}}}))}/></label>{['instructions','postHistoryInstructions','dialogueExamples'].map(id=>textField(id))}</>}
+      {step===2&&<>
+        <div className="rtw-prompt-row"><h2>{t('Story')}</h2>{storyDice}</div>
+        {!ready&&<label>{t('Story title')}<input id="story-title" required disabled={busy} value={draft.title}
+          onChange={e=>setDraft({...draft,title:e.target.value})}/></label>}
+        {textField('scenario')}
+        {!ready&&<TextEditor id="initial-scene" disabled={busy} label={t('Initial scene')} value={draft.sceneDescription}
+          translate={setSelection} replace={sceneDescription=>setDraft(d=>({...d,sceneDescription}))}/>}
+        {!ready&&<BookSummary rows={draft.story.lore} disabled={busy} open={()=>setBook(null)}/>}
+        {!ready&&draft.story.source&&(!!draft.story.source.creator||!!draft.story.source.creatorNotes)&&<details><summary>{t('About this story')}</summary>
+          {typeof draft.story.source.creator==='string'&&<p>{draft.story.source.creator}</p>}
+          {typeof draft.story.source.creatorNotes==='string'&&<p className="opening-preview">{draft.story.source.creatorNotes}</p>}
+        </details>}
+        {importReview()}
+      </>}
       {step===3&&<><div className="player-heading"><h2>{t('Your Character')}</h2>
         {!ready && <Button disabled={busy} onClick={()=>setPickingPersona(true)}>{t('Copy from another World')}</Button>}
       </div>{characterFields('player')}</>}
-      {step===4&&<><h2>{t('Opening')}</h2><label>{t('Your own opening')}<textarea disabled={busy} value={customOpening} onChange={event=>{
-        const custom = event.target.value;
-        if (!customOpening.trim() && custom.trim()) setDraft(d => ({ ...d, openingId: 'custom' }));
-        setTexts(t => ({ ...t, customOpening: custom }));
-      }}/></label>{opening.showPicker && <label>{t('Start with')}<select id="start-with" disabled={busy} value={opening.id ?? ''} onChange={event => {
+      {step===4&&<><h2>{t('Opening')}</h2><TextEditor label={t('Your own opening')}
+        disabled={busy} value={customOpening} translate={setSelection} replace={custom=>{
+          if (!customOpening.trim() && custom.trim()) setDraft(d => ({ ...d, openingId: 'custom' }));
+          setTexts(t => ({ ...t, customOpening: custom }));
+        }}/>{opening.showPicker && <label>{t('Start with')}<select id="start-with" disabled={busy} value={opening.id ?? ''} onChange={event => {
         const id = event.target.value || null;
         setDraft(d => ({ ...d, openingId: id }));
       }}><option value="">{t('No starting message')}</option>
@@ -391,7 +445,12 @@ function App(){
       {saveState === 'failed' && <Status error>{t('Draft could not be saved. Edits are still here.')}</Status>}
       {step !== 4 && <Button disabled={busy} onClick={()=>void run(async()=>{await flushDraft();setStep(tabs[tabs.indexOf(step)+1]);})}>{t('Next')}</Button>}
     </>}</div>
-  </>}{translation&&client.current&&<CardTranslation session={translationSession} client={client.current} fields={translation.fields} openingId={translation.draft.openingId}
+  </>}
+  {book!==undefined&&client.current&&<Lorebook client={client.current} initial={book} rows={draft.story.lore}
+    texts={loreTexts} disabled={busy} update={updateLore} create={createLore} write={(id,value)=>setLoreTexts(previous=>({...previous,[id]:value}))}
+    translate={setSelection} close={()=>setBook(undefined)}/>}
+  {selection&&client.current&&<TranslationDialog session={textSession} client={client.current} text={selection} close={()=>setSelection(null)}/>}
+  {translation&&client.current&&<TranslationDialog session={translationSession} client={client.current} fields={translation.fields} openingId={translation.draft.openingId}
     reviewed={!!translation.draft.analysis} close={()=>setTranslation(null)} apply={applyTranslation}/>}
   {pickingPersona && client.current && domain.current && <PersonaPicker
     client={client.current} domain={domain.current} close={()=>setPickingPersona(false)} copy={copyPersona}/>}</main>;

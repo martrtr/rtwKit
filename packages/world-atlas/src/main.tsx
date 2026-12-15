@@ -23,8 +23,10 @@ function App() {
   const domain = useRef<DomainClient | null>(null);
   const alive = useRef(true); const active = useRef<Operation | null>(null);
   const controller = useRef<AbortController | null>(null);
+  const loreTools=useRef<HTMLDivElement>(null);
   const lorePending=useRef<Promise<void>|null>(null);
   const [view,setView]=useState<'places'|'lore'>('places');
+  const [loreOpened,setLoreOpened]=useState(false);
   const [loreBusy,setLoreBusy]=useState(false);
   const [ready, setReady] = useState(false), [busy, setBusy] = useState(false);
   const [locations, setLocations] = useState<Summary[]>([]), [more, setMore] = useState<string | null>(null);
@@ -141,11 +143,12 @@ function App() {
     <header className="atlas-header"><h1>{t('World Atlas')}</h1>
       <nav className="atlas-tabs" role="tablist" aria-label={t('Atlas section')}>
         <button id="atlas-locations-tab" type="button" role="tab" aria-controls="atlas-locations" aria-selected={view==='places'} disabled={busy||loreBusy} onClick={()=>setView('places')}><Icon name="pin" size={16}/>{t('Locations')}</button>
-        <button id="atlas-lore-tab" type="button" role="tab" aria-controls="atlas-lore" aria-selected={view==='lore'} disabled={busy||loreBusy||!ready} onClick={()=>setView('lore')}><Icon name="book" size={16}/>{t('Lorebook')}</button>
+        <button id="atlas-lore-tab" type="button" role="tab" aria-controls="atlas-lore" aria-selected={view==='lore'} disabled={busy||loreBusy||!ready} onClick={()=>{setLoreOpened(true);setView('lore');}}><Icon name="book" size={16}/>{t('Lorebook')}</button>
       </nav>
+      <div className="atlas-lore-tools" ref={loreTools} hidden={view!=='lore'}/>
     </header>
     <div className="atlas-content">
-      {ready&&client.current&&<div id="atlas-lore" role="tabpanel" aria-labelledby="atlas-lore-tab" hidden={view!=='lore'}><LoreWorkspace client={client.current} pending={lorePending} onBusy={setLoreBusy}/></div>}
+      {loreOpened&&loreTools.current&&client.current&&<div id="atlas-lore" role="tabpanel" aria-labelledby="atlas-lore-tab" hidden={view!=='lore'}><LoreWorkspace tools={loreTools.current} client={client.current} pending={lorePending} onBusy={setLoreBusy}/></div>}
       <div id="atlas-locations" role="tabpanel" aria-labelledby="atlas-locations-tab" hidden={view!=='places'}>
         <div className="atlas-toolbar"><div><h2>{t('Locations')} <span className="atlas-count">{visible.length}{more?'+':''}</span></h2><p>{t('Places and descriptions in this world.')}</p></div><div className="actions">
           <label className="atlas-check"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> {t('Show archived')}</label>
@@ -161,7 +164,7 @@ function App() {
         {editor&&!editor.item&&<div className="atlas-new-card">{form}</div>}
         {!visible.length&&!editor&&ready&&<div className="atlas-empty"><Icon name="pin" size={32}/><h3>{locations.length? t('No active locations') : t('No locations yet')}</h3><p>{locations.length? t('Show archived locations to see them here.') : t('Create a location to start building the geography of your world.')}</p></div>}
         <div className="atlas-grid" aria-label={t('Locations')}>
-          {visible.map(item=><AtlasCard key={item.id} title={item.name} subtitle={item.archived? t('Archived location') : t('Location')} kind="pin" expanded={editor?.item?.id===item.id} disabled={blocked} onToggle={()=>editor?.item?.id===item.id?setEditor(null):void open(item.id)}>{form}</AtlasCard>)}
+          {visible.map(item=><AtlasCard key={item.id} title={item.name} subtitle={item.archived? t('Archived location') : t('Location')} expanded={editor?.item?.id===item.id} disabled={blocked} onToggle={()=>editor?.item?.id===item.id?setEditor(null):void open(item.id)}>{form}</AtlasCard>)}
         </div>
         {more&&<Button disabled={busy||!!unknown} onClick={()=>void read(async()=>{windowSize.current+=8;await refresh();})}>{t('More locations')}</Button>}
       </div>

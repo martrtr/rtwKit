@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {sourceFile, sourceFormats} from '../src/story-source.ts';
+
+test('an importer selects its own MIME type for an exact or compound suffix', async () => {
+  const formats = sourceFormats(['zip', 'story.zip'], ['application/zip', 'application/vnd.story+zip']);
+  const original = new File([new Uint8Array([0, 128, 255])], 'Test.STORY.ZIP', {type: 'application/zip'});
+  const file = sourceFile(formats, [original]);
+  assert.equal(file.name, original.name);
+  assert.equal(file.type, 'application/vnd.story+zip');
+  assert.deepEqual(await file.bytes(), await original.bytes());
+  assert.equal(sourceFile(formats, [original, original]), null);
+  assert.equal(sourceFile(formats, [new File([], 'nozip')]), null);
+  assert.equal(sourceFile(sourceFormats(['md', 'markdown'], ['text/markdown']), [new File([], 'A.md')]).type, 'text/markdown');
+});
+
+test('ambiguous and malformed formats cannot claim a file', () => {
+  for (const [extensions, types] of [
+    [['md'], []], [['md', 'MD'], ['text/plain']], [['md'], ['text/plain', 'text/markdown']],
+    [['md,png'], ['text/plain']], [['md'], ['text/plain; charset=utf-8']], [['md'], [null]],
+  ]) assert.equal(sourceFormats(extensions, types), null);
+});

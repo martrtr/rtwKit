@@ -1,7 +1,24 @@
-# Tavern world source
+# Tavern World source
 
-This extension accepts Character Card V2 (`2.0`) and V3 (`3.x`) JSON or PNG during initial World setup. It owns no World properties and does not create Characters, Scenes or Chat items. The source is converted once into native draft fields; the original bytes remain an immutable CAS asset for provenance. A ready World does not depend on this extension to run.
+Import Character Card V2 (2.0) or V3 (3.x) during World setup. The World keeps
+the original file and runs independently of the importer.
 
-The backend provides `rintawa.world-setup.source@1` with **multiple** provider resolution at `rintawa/world-setup/sources/v1`. `describe` advertises media types and limits. `begin-decode` takes a fresh exact user-resource reference `{id,size,mediaType,name}`, returning an operation token. `status` returns `pending`, `committed` with one `application/json` draft AssetRef, or `failed`; `release` retires the token. The backend takes the resource at admission and never forwards the private replacement. A coordinator must read the draft asset, show the preview and unsupported-semantics report, and finalize only through native owner commands.
+- JSON up to 4 MiB, PNG up to 16 MiB. PNG supports `chara` and `ccv3` in
+  `tEXt`, `zTXt` and `iTXt`. The decoder prefers V3 and can fall back to V2.
+- Portraits use the static PNG without card metadata. Oversized art stays in the original.
+- Lore accepts numeric and named positions. Empty entries start disabled.
+  The preview flags unsupported settings, limits and unknown macros.
+- `{{char}}`, `{{user}}` and `{{original}}` become native tokens. The importer
+  never executes card content or fetches remote assets.
 
-The draft has `narrator`, `scenario`, `openings`, `lore`, `source` and `report` fields. Prose fields are `text/plain` AssetRefs or null. `source.original` is the untouched JSON/PNG; `narrator.portrait` is a metadata-free validated PNG when present. Supported `{{char}}`, `{{user}}`, and `{{original}}` substitutions become native tokens in one pass. Unknown macros and unsupported V3 behavior are listed in `report.unsupported`, with `requiresReview` set. The adapter does not fetch remote assets or execute source content.
+## Source API
+
+`rintawa.world-setup.source@1` supports multiple providers at `rintawa/world-setup/sources/v1`.
+
+1. `describe` pairs `extensions` with `mediaTypes` by index. One media type can cover all extensions.
+2. `begin-decode` consumes a fresh `{id,size,mediaType,name}` resource and returns a token.
+3. Poll `status` until `failed` or `committed` with a JSON draft AssetRef. Call `release`.
+
+The draft contains `narrator`, `scenario`, `openings`, `lore`, `source` and `report`.
+Prose uses `text/plain` AssetRefs or null. Show the preview and `report.unsupported`
+before finalizing through the owning extensions.

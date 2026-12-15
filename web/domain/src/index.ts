@@ -110,3 +110,5 @@ export class DomainClient {
 export { observeResource, type Observation } from './observe.ts';
 
 export { ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type ExecutionProgress, type ExecutionReport } from './execution.ts';
+
+export { readRoleplayRoles, type RoleplayRoles } from "./roleplay.ts";
