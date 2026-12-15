@@ -8,6 +8,7 @@ use rintawa_execution_contracts as x;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+pub const EXPRESSION: &str = "rintawa.chat.expression@1";
 pub const FINALIZE: &str = "rintawa.chat.finalize-execution@2";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -101,6 +102,8 @@ pub struct Publish {
     pub attribution: Value,
     pub text: String,
     pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<rintawa_character_expression::Expression>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -318,7 +321,7 @@ pub fn publication_changes(
         name,
         generated_by,
     };
-    attribution::append_changes(
+    let mut tx = attribution::append_changes(
         &attribution::AttributedAppend {
             conversation_id: p.capture.conversation_id,
             message_id: input.message_id,
@@ -332,7 +335,20 @@ pub fn publication_changes(
         conversation,
         message_exists,
         entry_exists,
-    )
+    )?;
+    if let Some(expression) = p.expression.as_ref().filter(|cue| !cue.is_empty()) {
+        if p.interrupted {
+            return Err("invalid-expression");
+        }
+        tx["changes"]
+            .as_array_mut()
+            .ok_or("invalid-transaction")?
+            .push(json!({
+                "operation":"set-property", "item":input.message_id,
+                "key":{"id":"rintawa.chat.expression","version":1}, "data":expression
+            }));
+    }
+    Ok(tx)
 }
 pub fn command_schema() -> Value {
     json!({"type":"object","properties":{"publish":{"type":"object"},"messageId":{"type":"string","format":"uuid"},"entryId":{"type":"string","format":"uuid"}},"required":["publish","messageId","entryId"],"additionalProperties":false})
@@ -398,6 +414,35 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn character_expression_is_an_optional_atomic_message_property() {
+        let cue = json!({"body":{"gesture":"wave"},"custom":["ear_twitch","tail_wag"]});
+        let mut command:Command=serde_json::from_value(json!({
+            "messageId":Uuid::from_u128(4), "entryId":Uuid::from_u128(5),
+            "publish":{
+                "capture":{"format":"rintawa.chat.capture@2","worldId":Uuid::from_u128(1),"runId":Uuid::from_u128(2),
+                    "conversationId":Uuid::from_u128(3),"revision":"1","head":null,"userMessageId":null,"userRevision":null},
+                "subject":Uuid::from_u128(6),"attribution":{"label":"Ada"},"text":"Hi","interrupted":false
+            }
+        })).unwrap();
+        let conversation = Conversation {
+            title: "Story".into(),
+            last_entry_id: None,
+            revision: "1".into(),
+        };
+        let publish =
+            |cmd: &Command| publication_changes(cmd, &conversation, None, None, false, false);
+        let plain = publish(&command).unwrap();
+        command.publish.expression = Some(serde_json::from_value(cue.clone()).unwrap());
+        let mut tx = publish(&command).unwrap();
+        let property = tx["changes"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(property["data"], cue);
+        assert_eq!(property["item"], json!(command.message_id));
+        assert_eq!(property["key"]["id"], "rintawa.chat.expression");
+        assert_eq!(tx, plain);
+        command.publish.interrupted = true;
+        assert_eq!(publish(&command), Err("invalid-expression"));
     }
     #[test]
     fn source_never_invents_roster_from_history() {

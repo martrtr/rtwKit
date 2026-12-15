@@ -62,3 +62,50 @@ Chat atomically guards its own history revision and head. No cross-owner atomic
 transaction is claimed. Generic Chat operations remain available through explicit
 owner ACLs. Old internal participant, card, persona, greeting, and scene-sync
 schemas have been removed; old Worlds are unsupported without migration.
+
+## Reading character expressions
+
+With [structured character replies](../../crates/narrative-policy/README.md#structured-character-expressions)
+enabled, Chat commits the optional `rintawa.chat.expression@1` property on
+the message item in the same transaction as the assistant text. History,
+Markdown rendering and the model transcript keep plain message text. In this
+mode Chat waits for publication instead of rendering partial JSON previews.
+
+An extension can observe `rintawa/chat/changed/v1`, read the affected
+conversation with `recent` and use the returned row identifiers and
+`message.revision` to query `rintawa/chat/v1`:
+
+```json
+{
+  "method": "get-message",
+  "conversationId": "c29d7261-84b4-45ef-ac7e-7b6dc94d4c51",
+  "entryId": "fb7f111d-3e59-4402-92e3-e469dcffca52",
+  "messageId": "88cde0b0-7853-4bed-a79f-46a1ad185b98",
+  "expectedRevision": "1"
+}
+```
+
+The result contains `text`, `attribution` and, when available, a sibling
+`expression` object. Use `attribution.actorId` to identify the speaker and
+deduplicate notifications by message ID. All expression fields are optional.
+For example, `{"text":"Hi","expression":{"custom":["ear_twitch"]}}` needs no
+emotion or voice cues. Empty expressions are omitted.
+
+| Field | Meaning |
+| --- | --- |
+| `emotion`, `intensity` | Emotion tag and strength from 0 to 1 |
+| `face` | `expression` and `gaze` tags, `blush` from 0 to 1 |
+| `body` | `gesture`, `posture` and `headMovement` tags |
+| `attention.target` | Focus of attention, independent of gaze direction |
+| `voice` | `style` tag, `rate` and `pitch` multipliers from 0.25 to 4 (1 is normal), `volume` from 0 to 1 |
+| `nonverbal` | Vocal cue such as `giggle` or `sigh` |
+| `custom` | Up to 16 additional tags per reply, deduplicated in first-seen order |
+
+Tags use 1–64 ASCII letters, digits, dots, underscores or hyphens. Map known
+tags to local presentation choices. Ignore unknown tags. Never execute tags
+as commands or interpret them as paths. These hints apply to one message and
+do not modify the character's persistent psychological state.
+
+For compatibility, the decoder accepts top-level `gesture` and `posture`
+and a string `attention`. Chat stores them under `body` and `attention.target`.
+Explicit nested values take precedence.

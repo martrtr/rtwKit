@@ -17,6 +17,14 @@ spec.loader.exec_module(template)
 
 
 class RoleplayTemplateTest(unittest.TestCase):
+    def test_custom_expressions_enable_structured_replies(self):
+        rows = execution_properties(set(), custom_expressions=["ear_twitch", "tail_wag", "ear_twitch"])
+        config = next(data["config"] for _, _, key, data in rows if key == "rintawa.chat.execution@1")
+        self.assertTrue(config["characterExpressions"])
+        self.assertEqual(config["customExpressions"], ["ear_twitch", "tail_wag"])
+        with self.assertRaises(ValueError):
+            execution_properties(set(), custom_expressions=["bad tag"])
+
     def test_native_composition_and_seed(self):
         names = template.SOURCES + tuple(
             (slug, f"rintawa.rtwkit.{slug}")
@@ -70,6 +78,10 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertNotIn("rintawa/character/v1", points)
 
         values = {(slot, item, key): data for slot, item, key, data in execution_properties(slots)}
+        self.assertNotIn("characterExpressions", values["chat", ROOT, "rintawa.chat.execution@1"]["config"])
+        enabled = execution_properties(slots, character_expressions=True)
+        chat = next(data for _, _, key, data in enabled if key == "rintawa.chat.execution@1")
+        self.assertTrue(chat["config"]["characterExpressions"])
         setup = values["narrator", ROOT, "rintawa.narrator.setup@1"]
         self.assertEqual((setup["phase"], setup["revision"]), ("draft", "0"))
         self.assertEqual(setup["assets"], [])

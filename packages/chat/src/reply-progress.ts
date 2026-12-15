@@ -1,6 +1,6 @@
 import type { ExecutionProgress } from '@rintawa/domain';
 
-export type ReplyBindings = { direction: string; inference: string; output: string };
+export type ReplyBindings = { direction: string; inference: string; output: string; characterExpressions?: boolean };
 export type ReplyPreview = { callId: string; subject: string | null; label: string | null; text: string; messageId: string | null };
 export type ReplyProgress = {
   phase: 'preparing' | 'choosing' | 'responding' | 'publishing' | 'finishing';
@@ -48,6 +48,8 @@ export function advanceReplyProgress(state: ReplyProgress, row: ExecutionProgres
     }
     return next;
   }
+  // Structured replies become visible after Chat commits their validated text.
+  if (bindings.characterExpressions && (row.kind === 'text-delta' || row.kind === 'text')) return next;
   if (row.kind === 'text-delta' && row.schema === 'rintawa.inference.result@1' && row.callId === state.inferenceCallId) {
     const { offset, text } = row.value;
     const preview = state.previews.find(item => item.callId === row.callId);

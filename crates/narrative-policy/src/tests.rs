@@ -28,6 +28,8 @@ fn config() -> Config {
         model_choice: Value::Null,
         max_outputs: 1,
         allow_unattributed: false,
+        character_expressions: false,
+        custom_expressions: vec![],
     }
 }
 fn initial(config: Config) -> x::PolicyRequest {
@@ -2320,4 +2322,134 @@ fn trimmed_history_depth_and_macro_use_retained_boundary_and_original_player_lab
             .omitted
             .contains(&"history:prompt-budget-exhausted".into())
     );
+}
+
+#[test]
+fn structured_reply_preserves_speaker_checks_and_publishes_separate_cues() {
+    let mut state = review_state(vec![]);
+    state.stage = Stage::Inference;
+    state.config.character_expressions = true;
+    state.config.custom_expressions = vec!["ear_twitch".into()];
+    let x::Next::Calls { calls } = state.plan().unwrap() else {
+        panic!()
+    };
+    let schema = &calls[0].input["responseSchema"];
+    rintawa_inference_contracts::validate_response_schema(schema).unwrap();
+    assert_eq!(
+        schema["properties"]["expression"]["anyOf"][0],
+        rintawa_character_expression::inference_schema()
+    );
+    assert!(
+        calls[0].input["messages"]
+            .to_string()
+            .contains("ear_twitch")
+    );
+    let cue = json!({"face":{"gaze":"down"},"voice":{"style":"warm"},"custom":["ear_twitch"]});
+    let response = |text: &str| x::CallResult {
+        id: calls[0].id.clone(),
+        status: x::Status::Completed,
+        output_schema: INFERENCE.into(),
+        error: None,
+        receipt: Value::Null,
+        value: json!({"text":json!({"text":text,"expression":cue}).to_string()}),
+    };
+    let mut foreign = state.clone();
+    foreign.labels.insert(Uuid::from_u128(3), "Kor".into());
+    assert!(
+        matches!(foreign.advance(&[response("Kor: Hello")],false).unwrap(), x::Next::Fail{code} if code=="speaker-mismatch")
+    );
+    assert!(
+        matches!(state.clone().advance(&[response("Ada: Hi")],true).unwrap(), x::Next::Fail{code} if code=="cancelled")
+    );
+    let x::Next::Calls { calls } = state.advance(&[response("Ada: Спасибо!")], false).unwrap()
+    else {
+        panic!()
+    };
+    let x::Next::Calls { calls } = state
+        .advance(
+            &[x::CallResult {
+                id: calls[0].id.clone(),
+                status: x::Status::Completed,
+                output_schema: SOURCE.into(),
+                value: json!({"valid":true}),
+                error: None,
+                receipt: Value::Null,
+            }],
+            false,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(calls[0].input["text"], "Спасибо!");
+    assert_eq!(calls[0].input["expression"], cue);
+}
+
+#[test]
+fn empty_cues_are_equivalent_to_plain_text() {
+    for input in [
+        json!({"text":"Hi"}),
+        json!({"text":"Hi","expression":null}),
+        json!({"text":"Hi","expression":{}}),
+        json!({"text":"Hi","expression":{"voice":{"pitch":null},"custom":[]}}),
+    ] {
+        assert_eq!(
+            prompt::decode_reply(&input.to_string()).unwrap(),
+            ("Hi".into(), None)
+        );
+    }
+}
+
+#[test]
+fn malformed_cues_are_dropped_without_publishing_raw_json() {
+    let mut state = review_state(vec![]);
+    state.stage = Stage::Inference;
+    let x::Next::Calls { calls } = state.plan().unwrap() else {
+        panic!()
+    };
+    assert!(calls[0].input["responseSchema"].is_null());
+    for invalid in [
+        json!(null),
+        json!({"emotion":""}),
+        json!({"emotion":"joy","intensity":1.1,"gesture":"smile","posture":"relaxed","attention":"speaker"}),
+        json!({"emotion":"joy","intensity":0.5,"gesture":"smile","posture":"relaxed","attention":"speaker","action":"run"}),
+    ] {
+        assert_eq!(
+            prompt::decode_reply(&json!({"text":"Hi","expression":invalid}).to_string()).unwrap(),
+            ("Hi".to_string(), None)
+        );
+    }
+    assert!(prompt::decode_reply(r#"{"text":"partial"#).is_err());
+    assert!(prompt::decode_reply(r#"{"text":"a","text":"b"}"#).is_err());
+}
+
+#[test]
+fn imported_character_can_express_emotion_as_the_narrator() {
+    let n = review_binding("narrator", true, Phase::Output);
+    let mut state = review_state(vec![n.clone()]);
+    let speaker = state.selection.as_ref().unwrap().subject.unwrap();
+    state.merge_collection(&n,review_collection(vec![Contribution {
+        id:"narrator".into(), schema:"rintawa.context.narrator@1".into(),revision:"0".into(),
+        provenance:Value::Null, value:json!({
+            "narratorId":speaker,"revision":"0","narratorName":"Ada","playerName":"Player",
+            "instructions":"","postHistoryInstructions":"","dialogueExamples":"","scenario":""
+        })
+    }])).unwrap();
+    state.config.character_expressions = true;
+    state.stage = Stage::Inference;
+    let x::Next::Calls { calls } = state.plan().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        calls[0].input["responseSchema"],
+        prompt::response_schema(true)
+    );
+    assert!(state.structured_reply);
+    state.selection.as_mut().unwrap().subject = None;
+    state.config.allow_unattributed = true;
+    let x::Next::Calls { calls } = state.plan().unwrap() else {
+        panic!()
+    };
+    assert!(calls[0].input["responseSchema"].is_null());
+    assert!(!state.structured_reply);
 }

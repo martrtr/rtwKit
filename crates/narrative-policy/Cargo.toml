@@ -8,6 +8,7 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 [dependencies]
+rintawa-character-expression = { path = "../character-expression" }
 rintawa-inference-contracts = { path = "../inference-contracts" }
 rintawa-guest-sdk = { path = "../guest-sdk" }
 serde.workspace = true

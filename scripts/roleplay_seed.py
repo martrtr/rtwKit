@@ -35,7 +35,7 @@ def acl(entries):
     return {'revision': '1', 'entries': entries}
 
 
-def execution_properties(slots):
+def execution_properties(slots, *, character_expressions=False, custom_expressions=()):
     """Native draft World, explicit selected-owner ACLs, and generic runner bindings."""
     bindings = []
     context = []
@@ -82,6 +82,13 @@ def execution_properties(slots):
     policy = {'source': 'source', 'context': context, 'direction': 'direction',
               'preset': 'preset', 'inference': 'inference', 'output': 'output', 'modelChoice': None,
               'maxOutputs': 3, 'allowUnattributed': False}
+    if custom_expressions:
+        tags = list(dict.fromkeys(custom_expressions))
+        if len(tags) > 64 or any(not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', tag) for tag in tags):
+            raise ValueError('expected up to 64 custom expression tags of 1-64 identifier characters')
+        policy['customExpressions'] = tags
+    if character_expressions or custom_expressions:
+        policy['characterExpressions'] = True
     profile = {'revision': '1', 'policy': {**subject('narrative-policy'),
                'point': 'rintawa/execution-policy/v1',
                'contract': {'id': 'rintawa.execution-policy', 'version': 1}},
@@ -160,11 +167,12 @@ def execution_properties(slots):
     return values
 
 
-def make_seed(core, packages):
+def make_seed(core, packages, *, character_expressions=False, custom_expressions=()):
     binary = shutil.which(str(core)) if core else None
     if binary is None:
         raise ValueError('provide --core (or RINTAWA_BINARY) to generate the seed with the actual Core format')
-    values = execution_properties(set(packages))
+    values = execution_properties(set(packages), character_expressions=character_expressions,
+                                  custom_expressions=custom_expressions)
     definitions = {}
     for slot, (data, _) in packages.items():
         with zipfile.ZipFile(BytesIO(data)) as archive:

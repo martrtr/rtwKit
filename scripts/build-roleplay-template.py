@@ -70,7 +70,7 @@ def component(manifest: dict, component_id: str) -> dict:
     return matches[0]
 
 
-def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None) -> tuple[dict, dict[str, bytes]]:
+def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None, *, character_expressions=False, custom_expressions=()) -> tuple[dict, dict[str, bytes]]:
     scenes = True  # Every stock conversation has a persistent editable scene.
     packages = {}
     optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes),("world-discovery",world_atlas)] if enabled)
@@ -124,7 +124,8 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
         ] + [{"point":"rintawa/execution-maintenance/v1","provider":{"slot":"execution","componentId":"backend"}}, {"point":"rintawa/roleplay/v2", "provider":{"slot":"narrator","componentId":"backend"}}],
         "requestedGrants": grants,
     }
-    files["seed.sqlite"] = make_seed(core, packages)
+    files["seed.sqlite"] = make_seed(core, packages, character_expressions=character_expressions,
+                                    custom_expressions=custom_expressions)
     result = {
         "format": 1,
         "name": "Text Roleplay",
@@ -141,10 +142,11 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
     return result, files
 
 
-def build(artifacts: Path, output: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None) -> None:
+def build(artifacts: Path, output: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None, *, character_expressions=False, custom_expressions=()) -> None:
     if output.exists():
         raise FileExistsError(f"refusing to replace {output}")
-    document, files = descriptor(artifacts, world_atlas, memory, scenes, core)
+    document, files = descriptor(artifacts, world_atlas, memory, scenes, core, character_expressions=character_expressions,
+                                    custom_expressions=custom_expressions)
     manifest = b'format = 1\ncontent = "rintawa.world-template@1"\nentry = "template.json"\n'
     body = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(body) > 1024 * 1024:
@@ -182,9 +184,13 @@ def main() -> None:
     parser.add_argument("--world-atlas", action="store_true", help="include optional World Atlas and its exact contract/transport provider pins")
     parser.add_argument("--memory", action="store_true", help="include private Memory and Psychology")
     parser.add_argument("--scenes", action="store_true", help="include generic scene context and membership")
+    parser.add_argument("--character-expressions", action="store_true", help="request structured expression cues from a JSON Schema capable model")
+    parser.add_argument("--custom-expression", action="append", default=[], metavar="TAG",
+                        help="suggest a custom expression tag (repeatable, enables character expressions)")
     parser.add_argument("--core", default=os.environ.get("RINTAWA_BINARY"), help="Core executable used to author the current storage format in a temporary home")
     args = parser.parse_args()
-    build(args.artifacts, args.output, args.world_atlas, args.memory, args.scenes, args.core)
+    build(args.artifacts, args.output, args.world_atlas, args.memory, args.scenes, args.core,
+          character_expressions=args.character_expressions, custom_expressions=args.custom_expression)
 
 
 if __name__ == "__main__":

@@ -301,6 +301,7 @@ function Chat() {
       if (config.inputSchema !== 'rintawa.narrative.request@1') throw new Error('Unsupported execution input.');
       const bindings: ReplyBindings = { direction: config.config.direction as string, inference: config.config.inference as string, output: config.config.output as string };
       if (Object.values(bindings).some(binding => typeof binding !== 'string' || !binding)) throw new Error('Execution bindings unavailable.');
+      bindings.characterExpressions = config.config.characterExpressions === true;
       const basis = conversation ?? rows.find(row => row.id === id)?.conversation;
       if (!recovery && !userMessageId && !basis) throw new Error('Conversation unavailable.');
       if (!recovery && stopRequested.current) {

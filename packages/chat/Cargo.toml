@@ -10,6 +10,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rintawa-character-expression = { path = "../../crates/character-expression" }
 rintawa-guest-sdk = { path = "../../crates/guest-sdk" }
 serde.workspace = true
 serde_json.workspace = true

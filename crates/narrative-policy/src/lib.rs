@@ -54,6 +54,12 @@ pub struct Config {
     /// Destination/UI chooses whether a response may have no selected subject.
     #[serde(default)]
     pub allow_unattributed: bool,
+    /// Ask compatible providers for structured character replies.
+    #[serde(default)]
+    pub character_expressions: bool,
+    /// Optional vocabulary hints for the current template's renderers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_expressions: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -122,6 +128,10 @@ struct State {
     omitted: Vec<String>,
     selection: Option<Selection>,
     answer: Option<String>,
+    #[serde(default)]
+    structured_reply: bool,
+    #[serde(default)]
+    expression: Option<rintawa_character_expression::Expression>,
     interrupted: bool,
     preflight: bool,
     failure: Option<String>,
@@ -172,6 +182,10 @@ impl State {
         if c.max_outputs == 0
             || c.max_outputs > 4
             || c.context.len() > 64
+            || c.custom_expressions.len() > 64
+            || c.custom_expressions
+                .iter()
+                .any(|tag| !rintawa_character_expression::valid_tag(tag))
             || c.preset.as_ref().is_some_and(|s| !x::identifier(s))
             || [&c.source, &c.direction, &c.inference, &c.output]
                 .iter()
@@ -217,6 +231,8 @@ impl State {
             omitted: vec![],
             selection: None,
             answer: None,
+            structured_reply: false,
+            expression: None,
             interrupted: false,
             preflight: false,
             failure: None,
@@ -914,7 +930,7 @@ impl State {
             }
             Stage::Inference => {
                 let messages = prompt::messages(self)?;
-                let mut input = json!({"modelChoice":self.config.model_choice,"maxOutputTokens":null,"responseSchema":null});
+                let mut input = json!({"modelChoice":self.config.model_choice,"maxOutputTokens":null,"responseSchema":prompt::response_schema(self.structured_reply)});
                 input["messages"] = messages;
                 if self.config.preset.is_some() {
                     input["presetRevision"] = self.preset_revision.clone();
@@ -928,13 +944,27 @@ impl State {
                 )
             }
             Stage::Revalidate => return self.validation_barrier(),
-            Stage::Publish => call(
-                id,
-                &self.config.output,
-                "finalize",
-                OUTPUT_INPUT,
-                json!({"capture":self.capture.as_ref().unwrap().capture,"subject":self.selection.as_ref().unwrap().subject,"attribution":({let mut a=self.selection.as_ref().unwrap().attribution.clone();for source in &self.context{for c in &source.contributions{if c.schema=="rintawa.context.narrator@1"{if !a.is_object(){a=json!({})}a["generatedBy"]=json!({"narratorId":c.value["narratorId"],"revision":c.value["revision"]});}}}a}),"text":self.answer,"interrupted":self.interrupted}),
-            ),
+            Stage::Publish => {
+                let selection = self.selection.as_ref().unwrap();
+                let mut attribution = selection.attribution.clone();
+                for c in self.context.iter().flat_map(|source| &source.contributions) {
+                    if c.schema == "rintawa.context.narrator@1" {
+                        if !attribution.is_object() {
+                            attribution = json!({});
+                        }
+                        attribution["generatedBy"] = json!({"narratorId":c.value["narratorId"],"revision":c.value["revision"]});
+                    }
+                }
+                let mut input = json!({
+                    "capture": self.capture.as_ref().unwrap().capture,
+                    "subject": selection.subject, "attribution": attribution,
+                    "text": self.answer, "interrupted": self.interrupted
+                });
+                if let Some(expression) = &self.expression {
+                    input["expression"] = json!(expression);
+                }
+                call(id, &self.config.output, "finalize", OUTPUT_INPUT, input)
+            }
             Stage::Done => {
                 return Ok(x::Next::Finish {
                     schema: "rintawa.narrative.result@1".into(),
@@ -1236,6 +1266,27 @@ impl State {
                     return Err("unsupported-schema");
                 }
                 let text = result.value["text"].as_str().unwrap_or("");
+                let decoded;
+                let text = if self.structured_reply {
+                    if stop || result.status != x::Status::Completed {
+                        return Ok(x::Next::Fail {
+                            code: if stop {
+                                "cancelled"
+                            } else {
+                                "inference-interrupted"
+                            }
+                            .into(),
+                        });
+                    }
+                    decoded = match prompt::decode_reply(text) {
+                        Ok(reply) => reply,
+                        Err(code) => return Ok(x::Next::Fail { code: code.into() }),
+                    };
+                    self.expression = decoded.1;
+                    decoded.0.as_str()
+                } else {
+                    text
+                };
                 let text = match prompt::response_text(
                     self,
                     text,
@@ -1354,6 +1405,8 @@ impl State {
                     self.context_cursor = 0;
                     self.selection = None;
                     self.answer = None;
+                    self.expression = None;
+                    self.structured_reply = false;
                     self.request = json!({"capture":next});
                     self.stage = Stage::Capture;
                 } else {

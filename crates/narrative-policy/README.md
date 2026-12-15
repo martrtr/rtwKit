@@ -51,3 +51,56 @@ third-party facts without edits to runner, policy or Chat. Reproduce stock integ
 with `scripts/execution-roleplay-smoke.mjs`; it records its exact temporary artifacts,
 HTTP requests, execution timeline and completed checks. No production external MCP
 service or private group-memory implementation is claimed.
+
+## Structured character expressions
+
+Set `characterExpressions: true` in the narrative policy config to request
+a JSON Schema response from a compatible inference provider. With the stock
+roleplay template builder, pass `--character-expressions` when creating the
+template. Both Narrative Policy and Chat must support this option. It defaults
+to off, preserving ordinary text inference and streaming previews.
+
+Only `text` is required. The following example illustrates available cues.
+In practice one group or one field is enough.
+
+```json
+{
+  "text": "Thank you! I love it.",
+  "expression": {
+    "emotion": "joy",
+    "intensity": 0.85,
+    "face": {"expression": "gentle_smile", "gaze": "down", "blush": 0.6},
+    "body": {"gesture": "wave", "posture": "relaxed", "headMovement": "tilt_left"},
+    "attention": {"target": "speaker"},
+    "voice": {"style": "warm", "rate": 0.95, "pitch": 1.05, "volume": 0.8},
+    "nonverbal": "giggle",
+    "custom": ["ear_twitch", "tail_wag"]
+  }
+}
+```
+
+All tag vocabularies are open. To suggest names implemented by an extension,
+use the following policy configuration or repeat the template builder option
+`--custom-expression ear_twitch --custom-expression tail_wag`. The CLI option
+enables structured replies. The list supplies up to 64 hints to the model.
+Other valid tags are accepted without prior registration.
+
+```json
+{
+  "characterExpressions": true,
+  "customExpressions": ["ear_twitch", "tail_wag"]
+}
+```
+
+Strict inference providers require all declared keys. The inference schema
+allows null for each unused field or group, including the entire expression.
+The decoder also accepts sparse replies. Empty groups and nulls disappear
+before publication. An invalid expression discards the cues for that reply
+while preserving valid text. Speaker checks and size limits apply to the
+decoded text. Invalid envelopes and interrupted structured replies cannot
+publish raw JSON. Unattributed turns use text inference. A selected narrator can also
+be the speaking character of an imported card. In this case the model receives
+the same expression schema and can return null for purely environmental prose.
+
+See [Chat](../../packages/chat/README.md#reading-character-expressions) for
+the extension read path, ranges and tag format.

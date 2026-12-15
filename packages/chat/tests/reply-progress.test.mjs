@@ -76,3 +76,13 @@ test('large response suffix uses exact UTF-8 cursor and ignores gaps', () => {
   const delta = (sequence,offset,suffix) => row(sequence,'model','text-delta','rintawa.inference.result@1',{offset,text:suffix});
   assert.equal(reduce(prefix,delta(3,6,'?'),delta(4,12,'!')).previews[0].text,'Привет!');
 });
+
+test('structured replies keep raw JSON out of cumulative and delta previews', () => {
+  const options = { ...bindings, characterExpressions: true };
+  const state = advanceReplyProgress(initialReplyProgress(), call(1, 'model', bindings.inference), options);
+  const delta = row(2, 'model', 'text-delta', 'rintawa.inference.result@1', { offset: 0, text: '{"text":' });
+  const partial = advanceReplyProgress(state, delta, options);
+  assert.equal(partial.previews[0].text, '');
+  const complete = advanceReplyProgress(partial, text(3, 'model', '{"text":"Hi","expression":null}'), options);
+  assert.equal(complete.previews[0].text, '');
+});
