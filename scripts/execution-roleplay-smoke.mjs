@@ -29,6 +29,17 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  const body=JSON.parse(bytes);
  if(body.response_format?.type==='json_schema'){
   const schema=body.response_format.json_schema.schema;
+  if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1' && schema.properties.expression){
+   assert.equal(body.response_format.json_schema.strict,true);
+   assert.ok(body.messages.some(m=>m.content.includes('ear_twitch')));
+   requests.push({mode:'expressions',body});
+   response.writeHead(200,{'content-type':'text/event-stream'});
+   emit(response,'{"text":"Hello there.","expression":',false);
+   const cue=Object.fromEntries(schema.properties.expression.anyOf[0].required.map(key=>[key,null]));
+   cue.emotion='joy';cue.custom=['ear_twitch'];
+   setTimeout(()=>emit(response,JSON.stringify(cue)+'}'),150);
+   return;
+  }
   if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'||process.env.RTWKIT_EVENTS_ONLY==='1'){
    response.writeHead(503,{'content-type':'application/json'});response.end('{"error":{"message":"Background analysis is outside this fixture"}}');return;
   }
@@ -106,7 +117,7 @@ async function callOnce(channel,point,method,args={}){
 }
 // A transient read/allocation failure may be observed again. Never repeat begin,
 // configuration or another mutation after its admission became uncertain.
-const readMethods=new Set(['describe','allocate','status','get','get-setup','get-roles','get-narrator','get-execution','get-scene','get-context-members','recent','list','list-subscriptions','get-enrollment-policy','get-subscription','get-cognition','get-affect','get-record','list-records','get-enrollment-policy','list-cognition','automatic-status']);
+const readMethods=new Set(['describe','allocate','status','get','get-setup','get-roles','get-narrator','get-execution','get-scene','get-context-members','get-message','recent','list','list-subscriptions','get-enrollment-policy','get-subscription','get-cognition','get-affect','get-record','list-records','get-enrollment-policy','list-cognition','automatic-status']);
 async function call(channel,point,method,args={}){
  const deadline=Date.now()+30000;
  for(;;){try{return await callOnce(channel,point,method,args);}catch(error){
@@ -152,7 +163,7 @@ try{
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  world=await freshWorld();
- const singleWorld=['RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
+ const singleWorld=['RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
  const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
@@ -264,7 +275,39 @@ try{
  assert.equal(recent.items[0].attribution.actorId,roles.narratorId);
  assert.equal(recent.conversation.participants,undefined);
  checks.push('Custom setup creates exactly Narrator and player Character, one editable Scene and attributed opening');
- if(process.env.RTWKIT_EVENTS_ONLY==='1'){
+ if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1'){
+  const config=await cc('get-execution');
+  assert.equal(config.config.characterExpressions,true);
+  const trigger={kind:'continue',expectedRevision:recent.conversation.revision,expectedHead:recent.conversation.lastEntryId};
+  const token=randomBytes(32).toString('base64url');
+  await call(chat,ep,'begin',{operation:token,profileId:config.profileId,inputSchema:config.inputSchema,
+    input:{config:{...config.config,maxOutputs:1},request:{conversationId,trigger}}});
+  let after=null;
+  try{
+   const terminal=await eventually(async()=>{
+    const result=await call(chat,ep,'status',{operation:token,after});
+    timeline.push(...result.progress);
+    after=result.next??after;
+    return result.status!=='pending'&&!result.progress.length?result:false;
+   },'structured publication',60000);
+   assert.equal(terminal.status,'completed',JSON.stringify(terminal));
+  }finally{await call(chat,ep,'release',{operation:token});}
+  assert.equal(requests.filter(r=>r.mode==='expressions').length,1);
+  assert.equal(timeline.some(r=>r.kind==='text'||r.kind==='text-delta'),false);
+  const page=await cc('recent',{conversationId});
+  assert.equal(page.items.length,2);
+  const row=page.items[1];
+  assert.equal(row.message.text,'Hello there.');
+  assert.equal(row.message.expression,undefined);
+  const ref={conversationId,entryId:row.entryId,messageId:row.messageId,expectedRevision:row.message.revision};
+  const message=await call(character,cp,'get-message',ref);
+  assert.equal(message.text,row.message.text);
+  assert.equal(message.attribution.actorId,roles.narratorId);
+  assert.deepEqual(message.expression,{emotion:'joy',custom:['ear_twitch']});
+  await assert.rejects(call(character,cp,'get-message',{...ref,entryId:recent.items[0].entryId}),/not-found/);
+  await assert.rejects(call(character,cp,'get-message',{...ref,expectedRevision:'0'}),/stale-context/);
+  checks.push('Structured reply commits once without JSON previews and is readable by an independent view with exact membership');
+ }else if(process.env.RTWKIT_EVENTS_ONLY==='1'){
   const source=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.chat"')))[1];
   const recipient=(await ac('allocate',{count:1}))[0];
   await mutate(character,ap,'begin-ensure-profile',{itemId:recipient,profile:{revision:'0',name:'Juniper',description:null,personality:null,portrait:null}});

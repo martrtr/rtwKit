@@ -233,6 +233,11 @@ impl exports::rintawa::engine::guest::Guest for Chat {
         for (name, version, schema) in model::property_schemas()
             .into_iter()
             .chain(attribution::property_schemas())
+            .chain([(
+                "rintawa.chat.expression",
+                1,
+                rintawa_character_expression::schema(),
+            )])
             .chain([("rintawa.chat.opening", 1, opening::property_schema())])
         {
             world_registration::register_world_schema(
@@ -1095,6 +1100,16 @@ fn get_message(
         membership,
     )?;
     result["attribution"] = json!(read_attribution(message_id)?);
+    if let Some(raw) =
+        world_data::load_property(&message_id.to_string(), crate::execution::EXPRESSION)
+            .map_err(world_error)?
+    {
+        let cue: rintawa_character_expression::Expression =
+            serde_json::from_value(property_data(raw)?).map_err(|_| "invalid-stored-data")?;
+        if !cue.is_empty() {
+            result["expression"] = json!(cue);
+        }
+    }
     Ok(result)
 }
 

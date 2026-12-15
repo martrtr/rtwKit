@@ -7,6 +7,7 @@ use super::{
 use crate::execution as e;
 use crate::model::Message;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rintawa_character_expression as expression;
 use rintawa_domain_operations::{Caller, Operations};
 pub(super) use rintawa_execution_contracts::guest_admission as admission;
 use rintawa_execution_contracts::{self as x, context::*};
@@ -145,7 +146,17 @@ fn capture_reply(guard: e::Guard, recent: &e::Recent) -> Result<Value, &'static 
     )
 }
 fn descriptor() -> Value {
-    let operations=[("capture",SOURCE_INPUT,SOURCE,x::Effect::Read),("page",SOURCE_INPUT,SOURCE,x::Effect::Read),("revalidate",SOURCE_INPUT,SOURCE,x::Effect::Read),("finalize",OUTPUT_INPUT,OUTPUT,x::Effect::Effect)].map(|(operation,input,output,effect)|json!({"operation":operation,"inputSchema":input,"outputSchema":output,"effect":effect,"examples":[],"preconditions":["owner admission; same World/run; captured revisions and head"],"limits":{"maxValueBytes":57344,"sharedOperations":16}}));
+    let operations = [
+        ("capture", SOURCE_INPUT, SOURCE, x::Effect::Read),
+        ("page", SOURCE_INPUT, SOURCE, x::Effect::Read),
+        ("revalidate", SOURCE_INPUT, SOURCE, x::Effect::Read),
+        ("finalize", OUTPUT_INPUT, OUTPUT, x::Effect::Effect),
+        (expression::OPERATION, expression::INPUT, OUTPUT, x::Effect::Effect),
+    ].map(|(operation,input,output,effect)|json!({
+        "operation":operation,"inputSchema":input,"outputSchema":output,"effect":effect,
+        "examples":[],"preconditions":["owner admission; same World/run; captured revisions and head"],
+        "limits":{"maxValueBytes":57344,"sharedOperations":16}
+    }));
     json!({"contract":"rintawa.execution-call@1","operations":operations})
 }
 pub(super) fn register() {
@@ -168,7 +179,7 @@ pub(super) fn register() {
     .expect("Chat execution configuration command");
     world_registration::register_world_schema(
         "rintawa.chat.finalize-execution",
-        2,
+        3,
         world_registration::SchemaKind::Command,
         world_registration::SchemaOwnership::Exclusive,
         &e::command_schema().to_string(),
@@ -339,11 +350,12 @@ impl Service {
                 input,
                 ..
             } => {
-                let output_schema = if operation == "finalize" {
-                    OUTPUT
-                } else {
-                    SOURCE
-                };
+                let output_schema =
+                    if matches!(operation.as_str(), "finalize" | expression::OPERATION) {
+                        OUTPUT
+                    } else {
+                        SOURCE
+                    };
                 let result = (|| -> Result<Value, &'static str> {
                     if !admission::permits("rintawa.chat", p, &operation) {
                         return Err("access-denied");
@@ -415,12 +427,15 @@ impl Service {
                             ))
                             .unwrap())
                         }
-                        "finalize" if input_schema == OUTPUT_INPUT => {
+                        op if (op == "finalize" && input_schema == OUTPUT_INPUT)
+                            || (op == expression::OPERATION
+                                && input_schema == expression::INPUT) =>
+                        {
                             let now = now.ok_or("clock-unavailable")?;
                             if self.operations.len() + old_slots >= 16 {
                                 return Err("limit-exceeded");
                             }
-                            let publish: e::Publish = parse(&input)?;
+                            let publish = e::decode_publish(&input, &input_schema)?;
                             checked(&publish.capture, run_id, false, None)?;
                             // This checks input shape before admission; atomic guards are
                             // checked again by the owner System against its snapshot.

@@ -21,6 +21,29 @@ A pending provider reply has a nonempty operation token, null error/receipt and 
 explicit cursor. Terminal failures carry an explicit `Failure.outcome`; missing
 outcome is not a zero-effect claim. No token is inferred from run/call IDs.
 
+A policy can verify support for a later operation before starting costly
+work. For example, return a policy reply with this `next` value.
+
+```json
+{
+  "kind": "check",
+  "call": {
+    "id": "probe",
+    "binding": "output",
+    "operation": "publish-expression",
+    "inputSchema": "rintawa.output.expression@1",
+    "input": null
+  }
+}
+```
+
+The runner validates a single plan against the profile and the pinned provider's
+descriptor. It never invokes the operation or creates progress or receipts.
+A successful check returns a completed result with the configured output
+schema and null value and receipt. A descriptor mismatch returns
+`unsupported-operation`. A check consumes a step and a unique call ID.
+Authorization and domain preconditions still apply at invocation.
+
 Configuration is a revisioned `Acl` or `Profile`. A Host-attested administrative
 owner command supplies `{itemId,expectedRevision,config}`. The expected revision
 is required and nullable; create uses null and revision 1, updates compare the

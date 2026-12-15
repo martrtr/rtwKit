@@ -54,6 +54,12 @@ pub struct Config {
     /// Destination/UI chooses whether a response may have no selected subject.
     #[serde(default)]
     pub allow_unattributed: bool,
+    /// Ask compatible providers for structured character replies.
+    #[serde(default)]
+    pub character_expressions: bool,
+    /// Optional vocabulary hints for the current template's renderers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_expressions: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -71,6 +77,7 @@ pub struct Input {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Stage {
+    CheckOutput,
     Preset,
     Capture,
     PageSubjects,
@@ -130,6 +137,10 @@ struct State {
     omitted: Vec<String>,
     selection: Option<Selection>,
     answer: Option<String>,
+    #[serde(default)]
+    structured_reply: bool,
+    #[serde(default)]
+    expression: Option<rintawa_character_expression::Expression>,
     interrupted: bool,
     preflight: bool,
     failure: Option<String>,
@@ -180,6 +191,10 @@ impl State {
         if c.max_outputs == 0
             || c.max_outputs > 4
             || c.context.len() > 64
+            || c.custom_expressions.len() > 64
+            || c.custom_expressions
+                .iter()
+                .any(|tag| !rintawa_character_expression::valid_tag(tag))
             || c.preset.as_ref().is_some_and(|s| !x::identifier(s))
             || [&c.source, &c.direction, &c.inference, &c.output]
                 .iter()
@@ -200,7 +215,9 @@ impl State {
                 return Err("invalid-policy-config");
             }
         }
-        let stage = if c.preset.is_some() {
+        let stage = if c.character_expressions {
+            Stage::CheckOutput
+        } else if c.preset.is_some() {
             Stage::Preset
         } else {
             Stage::Capture
@@ -226,6 +243,8 @@ impl State {
             omitted: vec![],
             selection: None,
             answer: None,
+            structured_reply: false,
+            expression: None,
             interrupted: false,
             preflight: false,
             failure: None,
@@ -283,6 +302,7 @@ impl State {
             return Err("context-budget-exhausted");
         }
         let mut ids = std::collections::BTreeSet::new();
+        let mut expression_sources = std::collections::BTreeSet::new();
         for c in &collection.contributions {
             if !x::identifier(&c.id) || !ids.insert(&c.id) {
                 return Err("invalid-contribution-id");
@@ -291,6 +311,21 @@ impl State {
                 return Err("invalid-contribution-revision");
             }
             match c.schema.as_str() {
+                prompt::EXPRESSION_HINTS if b.phase == Phase::Output => {
+                    let schema = prompt::validate_hints(&c.value)?;
+                    if !expression_sources.insert(schema)
+                        || self
+                            .context
+                            .iter()
+                            .flat_map(|s| &s.contributions)
+                            .any(|previous| {
+                                previous.schema == prompt::EXPRESSION_HINTS
+                                    && previous.value["schema"] == schema
+                            })
+                    {
+                        return Err("ambiguous-expression-schema");
+                    }
+                }
                 "rintawa.context.lore@1" if b.phase == Phase::Output => {
                     if c.value.as_object().is_none_or(|v| v.len() != 3)
                         || c.value["beforeCharacter"].as_str().is_none()
@@ -366,6 +401,7 @@ impl State {
                     "rintawa.context.facts@1"
                         | "rintawa.context.narrator@1"
                         | "rintawa.context.lore@1"
+                        | prompt::EXPRESSION_HINTS
                 )
             })
             .collect::<Vec<_>>();
@@ -902,6 +938,18 @@ impl State {
     fn plan(&mut self) -> Result<x::Next, &'static str> {
         let id = format!("step-{}", self.sequence);
         let planned = match self.stage {
+            Stage::CheckOutput => {
+                self.sequence += 1;
+                return Ok(x::Next::Check {
+                    call: call(
+                        id,
+                        &self.config.output,
+                        rintawa_character_expression::OPERATION,
+                        rintawa_character_expression::INPUT,
+                        Value::Null,
+                    ),
+                });
+            }
             Stage::Preset => call(
                 id,
                 self.config.preset.as_ref().unwrap(),
@@ -947,7 +995,7 @@ impl State {
             }
             Stage::Inference => {
                 let messages = prompt::messages(self)?;
-                let mut input = json!({"modelChoice":self.config.model_choice,"maxOutputTokens":null,"responseSchema":null});
+                let mut input = json!({"modelChoice":self.config.model_choice,"maxOutputTokens":null,"responseSchema":prompt::response_schema(self.structured_reply)});
                 input["messages"] = messages;
                 if self.config.preset.is_some() {
                     input["presetRevision"] = self.preset_revision.clone();
@@ -961,13 +1009,35 @@ impl State {
                 )
             }
             Stage::Revalidate => return self.validation_barrier(),
-            Stage::Publish => call(
-                id,
-                &self.config.output,
-                "finalize",
-                OUTPUT_INPUT,
-                json!({"capture":self.capture.as_ref().unwrap().capture,"subject":self.selection.as_ref().unwrap().subject,"attribution":({let mut a=self.selection.as_ref().unwrap().attribution.clone();for source in &self.context{for c in &source.contributions{if c.schema=="rintawa.context.narrator@1"{if !a.is_object(){a=json!({})}a["generatedBy"]=json!({"narratorId":c.value["narratorId"],"revision":c.value["revision"]});}}}a}),"text":self.answer,"interrupted":self.interrupted}),
-            ),
+            Stage::Publish => {
+                let selection = self.selection.as_ref().unwrap();
+                let mut attribution = selection.attribution.clone();
+                for c in self.context.iter().flat_map(|source| &source.contributions) {
+                    if c.schema == "rintawa.context.narrator@1" {
+                        if !attribution.is_object() {
+                            attribution = json!({});
+                        }
+                        attribution["generatedBy"] = json!({"narratorId":c.value["narratorId"],"revision":c.value["revision"]});
+                    }
+                }
+                let mut input = json!({
+                    "capture": self.capture.as_ref().unwrap().capture,
+                    "subject": selection.subject, "attribution": attribution,
+                    "text": self.answer, "interrupted": self.interrupted
+                });
+                if let Some(expression) = &self.expression {
+                    input["expression"] = json!(expression);
+                }
+                let (operation, schema) = if self.config.character_expressions {
+                    (
+                        rintawa_character_expression::OPERATION,
+                        rintawa_character_expression::INPUT,
+                    )
+                } else {
+                    ("finalize", OUTPUT_INPUT)
+                };
+                call(id, &self.config.output, operation, schema, input)
+            }
             Stage::Done => {
                 return Ok(x::Next::Finish {
                     schema: "rintawa.narrative.result@1".into(),
@@ -1061,6 +1131,17 @@ impl State {
             }
         }
         match self.stage {
+            Stage::CheckOutput => {
+                let result = self.single(results)?;
+                if !ok_result(result, OUTPUT)?.is_null() || !result.receipt.is_null() {
+                    return Err("invalid-policy-results");
+                }
+                self.stage = if self.config.preset.is_some() {
+                    Stage::Preset
+                } else {
+                    Stage::Capture
+                };
+            }
             Stage::Preset => {
                 let v = ok_result(self.single(results)?, "rintawa.inference.preset@1")?;
                 let (preset, revision, context, response) = crate::preset::validate(v)?;
@@ -1264,6 +1345,30 @@ impl State {
                     return Err("unsupported-schema");
                 }
                 let text = result.value["text"].as_str().unwrap_or("");
+                let decoded;
+                let text = if self.structured_reply {
+                    if stop || result.status != x::Status::Completed {
+                        return Ok(x::Next::Fail {
+                            code: if stop {
+                                "cancelled".into()
+                            } else {
+                                result
+                                    .error
+                                    .as_ref()
+                                    .map(|e| e.code.clone())
+                                    .unwrap_or_else(|| "inference-interrupted".into())
+                            },
+                        });
+                    }
+                    decoded = match prompt::decode_reply(self, text) {
+                        Ok(reply) => reply,
+                        Err(code) => return Ok(x::Next::Fail { code: code.into() }),
+                    };
+                    self.expression = decoded.1;
+                    decoded.0.as_str()
+                } else {
+                    text
+                };
                 let text = match prompt::response_text(
                     self,
                     text,
@@ -1382,6 +1487,8 @@ impl State {
                     self.context_cursor = 0;
                     self.selection = None;
                     self.answer = None;
+                    self.expression = None;
+                    self.structured_reply = false;
                     self.request = json!({"capture":next});
                     self.stage = Stage::Capture;
                 } else {

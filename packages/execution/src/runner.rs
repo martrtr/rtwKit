@@ -67,6 +67,7 @@ struct Call {
     target: Target,
     query: Option<(u64, QueryKind)>,
     described: bool,
+    check_only: bool,
     invoked: bool,
     token: Option<String>,
     cursor: Option<String>,
@@ -281,7 +282,8 @@ impl Run {
     }
     fn capture_receipts(&mut self) {
         for call in &mut self.calls {
-            if !call.receipt_saved
+            if !call.check_only
+                && !call.receipt_saved
                 && call.binding.effect == x::Effect::Effect
                 && call
                     .result
@@ -689,7 +691,14 @@ impl Run {
         }
         x::encode(&reply.continuation)?;
         self.continuation = reply.continuation;
-        match reply.next {
+        let (calls, check_only) = match reply.next {
+            x::Next::Check { call } => {
+                if !call.input.is_null() {
+                    return Err("invalid-check");
+                }
+                (vec![call], true)
+            }
+            x::Next::Calls { calls } => (calls, false),
             x::Next::Finish { schema, value } => {
                 if self.uncertain {
                     self.fail("unknown-effect");
@@ -719,101 +728,119 @@ impl Run {
                     None
                 };
                 self.finish(status, result, error);
+                return Ok(());
             }
-            x::Next::Fail { code } => self.fail(&code),
-            x::Next::Calls { calls } => {
-                if calls.is_empty() || calls.len() > self.profile.limits.batch as usize {
-                    return Err("batch-budget-exhausted");
-                }
-                let mut seen = BTreeSet::new();
-                let mut prepared = Vec::new();
-                for plan in calls {
-                    if !x::identifier(&plan.id)
-                        || self.used.contains(&plan.id)
-                        || !seen.insert(plan.id.clone())
-                    {
-                        return Err("duplicate-call-id");
-                    }
-                    let (binding_index, binding) = self
-                        .profile
-                        .bindings
-                        .iter()
-                        .enumerate()
-                        .find(|(_, b)| b.key == plan.binding)
-                        .ok_or("unconfigured-binding")?;
-                    let binding = binding.clone();
-                    let operation_index = binding
-                        .operations
-                        .iter()
-                        .position(|op| op == &plan.operation)
-                        .ok_or("operation-not-permitted")?;
-                    let described =
-                        self.described_operations[binding_index] & (1 << operation_index) != 0;
-                    if binding.input_schema != plan.input_schema {
-                        return Err("unsupported-schema");
-                    }
-                    if binding.effect == x::Effect::Effect
-                        && (self.uncertain || self.stop_requested && plan.operation != "finalize")
-                    {
-                        return Err("cancelled");
-                    }
-                    let target = self
-                        .targets
-                        .get(&plan.binding)
-                        .ok_or("binding-unavailable")?
-                        .clone();
-                    prepared.push(Call {
-                        fixed_bytes: fixed_call_bytes(&plan, &binding, &target),
-                        plan,
-                        binding,
-                        target,
-                        query: None,
-                        described,
-                        invoked: false,
-                        token: None,
-                        cursor: None,
-                        cancel_sent: false,
-                        cancel_cursor: None,
-                        terminal_at_stop: false,
-                        cancel_recheck: false,
-                        result: None,
-                        released: false,
-                        receipt_saved: false,
-                    });
-                }
-                let previous = std::mem::replace(&mut self.calls, prepared);
-                // Reserve response/progress plus retained effect receipt fragments
-                // (including JSON escaping) before any owner sees a request.
-                let reserve = self
-                    .calls
-                    .iter()
-                    .map(|c| {
-                        if c.binding.effect == x::Effect::Effect {
-                            4
-                        } else {
-                            2
-                        }
-                    })
-                    .sum::<usize>()
-                    * 64
-                    * 1024;
-                if self.memory().saturating_add(reserve)
-                    > self.profile.limits.retained_bytes as usize
-                {
-                    self.calls = previous;
-                    return Err("retained-budget-exhausted");
-                }
-                self.used.extend(seen);
-                // Neutral observation metadata lets consumers associate opaque
-                // provider progress with a configured binding without exposing inputs.
-                let activity = self.calls.iter().map(|call| (call.plan.id.clone(), x::ProviderProgress {
-                    kind: "call".into(), schema: "rintawa.execution.call@1".into(),
-                    value: json!({"binding":call.plan.binding,"operation":call.plan.operation}),
-                })).collect::<Vec<_>>();
-                for (id, row) in activity {
-                    self.push_progress(&id, vec![row])?;
-                }
+            x::Next::Fail { code } => {
+                self.fail(&code);
+                return Ok(());
             }
+        };
+        self.prepare_calls(calls, check_only)
+    }
+    fn prepare_calls(
+        &mut self,
+        calls: Vec<x::PlannedCall>,
+        check_only: bool,
+    ) -> Result<(), &'static str> {
+        if calls.is_empty() || calls.len() > self.profile.limits.batch as usize {
+            return Err("batch-budget-exhausted");
+        }
+        let mut seen = BTreeSet::new();
+        let mut prepared = Vec::new();
+        for plan in calls {
+            if !x::identifier(&plan.id)
+                || self.used.contains(&plan.id)
+                || !seen.insert(plan.id.clone())
+            {
+                return Err("duplicate-call-id");
+            }
+            let (binding_index, binding) = self
+                .profile
+                .bindings
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.key == plan.binding)
+                .ok_or("unconfigured-binding")?;
+            let binding = binding.clone();
+            let operation_index = binding
+                .operations
+                .iter()
+                .position(|op| op == &plan.operation)
+                .ok_or("operation-not-permitted")?;
+            let described = self.described_operations[binding_index] & (1 << operation_index) != 0;
+            if binding.input_schema != plan.input_schema {
+                return Err("unsupported-schema");
+            }
+            if binding.effect == x::Effect::Effect
+                && (self.uncertain || self.stop_requested && plan.operation != "finalize")
+            {
+                return Err("cancelled");
+            }
+            let target = self
+                .targets
+                .get(&plan.binding)
+                .ok_or("binding-unavailable")?
+                .clone();
+            prepared.push(Call {
+                fixed_bytes: fixed_call_bytes(&plan, &binding, &target),
+                plan,
+                binding,
+                target,
+                query: None,
+                described,
+                check_only,
+                invoked: false,
+                token: None,
+                cursor: None,
+                cancel_sent: false,
+                cancel_cursor: None,
+                terminal_at_stop: false,
+                cancel_recheck: false,
+                result: None,
+                released: false,
+                receipt_saved: false,
+            });
+        }
+        let previous = std::mem::replace(&mut self.calls, prepared);
+        // Reserve response/progress plus retained effect receipt fragments
+        // (including JSON escaping) before any owner sees a request.
+        let reserve = self
+            .calls
+            .iter()
+            .map(|c| {
+                if c.binding.effect == x::Effect::Effect {
+                    4
+                } else {
+                    2
+                }
+            })
+            .sum::<usize>()
+            * 64
+            * 1024;
+        if self.memory().saturating_add(reserve) > self.profile.limits.retained_bytes as usize {
+            self.calls = previous;
+            return Err("retained-budget-exhausted");
+        }
+        self.used.extend(seen);
+        // Neutral observation metadata lets consumers associate opaque
+        // provider progress with a configured binding without exposing inputs.
+        let activity = self
+            .calls
+            .iter()
+            .filter(|call| !call.check_only)
+            .map(|call| {
+                (
+                    call.plan.id.clone(),
+                    x::ProviderProgress {
+                        kind: "call".into(),
+                        schema: "rintawa.execution.call@1".into(),
+                        value: json!({"binding":call.plan.binding,"operation":call.plan.operation}),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        for (id, row) in activity {
+            self.push_progress(&id, vec![row])?;
         }
         Ok(())
     }
@@ -1060,6 +1087,17 @@ impl Run {
             return false;
         } else if !call.described {
             (QueryKind::Describe, x::ProviderRequest::Describe)
+        } else if call.check_only {
+            call.result = Some(x::CallResult {
+                id: call.plan.id.clone(),
+                status: x::Status::Completed,
+                output_schema: call.binding.output_schema.clone(),
+                value: Value::Null,
+                error: None,
+                receipt: Value::Null,
+            });
+            call.released = true;
+            return false;
         } else {
             (
                 QueryKind::Invoke,

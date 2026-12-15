@@ -420,6 +420,7 @@ fn large_committed_receipt_is_fragmented_without_losing_original_bytes() {
     let receipt = json!({"proof":"☃\"".repeat(12000)});
     let planned = plan("a", "increment");
     run.calls.push(Call {
+        check_only: false,
         fixed_bytes: fixed_call_bytes(&planned, &binding, &target),
         plan: planned,
         binding,
@@ -1079,4 +1080,37 @@ fn cached_retained_accounting_matches_original_exact_serialization_across_lifecy
     }
     assert!(run.terminal.is_some());
     assert_eq!(run.memory(), reference(&run));
+}
+
+#[test]
+fn check_validates_the_pinned_descriptor_without_invocation_or_receipt() {
+    for supported in [true, false] {
+        let mut call = plan("check", "increment");
+        call.input = Value::Null;
+        let mut mock = Mock::new(x::Next::Check { call });
+        if !supported {
+            mock.descriptor = Some(json!({"contract":"rintawa.execution-call@1","operations":[
+                {"operation":"increment","inputSchema":"example.other@1","outputSchema":"example.result@1","effect":"effect","examples":[],"preconditions":[],"limits":{}}
+            ]}));
+        }
+        let mut run = run(&mock);
+        finish(&mut run, &mut mock);
+        assert_eq!(count_method(&mock, "describe"), 1);
+        assert_eq!(count_method(&mock, "invoke"), 0);
+        assert!(run.report(None).unwrap().progress.is_empty());
+        let reply = &mock
+            .calls
+            .iter()
+            .filter(|c| c["method"] == "step")
+            .nth(1)
+            .unwrap()["results"][0];
+        assert_eq!(
+            reply["status"],
+            if supported { "completed" } else { "failed" }
+        );
+        assert!(reply["receipt"].is_null());
+        if !supported {
+            assert_eq!(reply["error"]["code"], "unsupported-operation");
+        }
+    }
 }

@@ -17,6 +17,27 @@ spec.loader.exec_module(template)
 
 
 class RoleplayTemplateTest(unittest.TestCase):
+    def test_expression_binding_and_acl_with_initiative(self):
+        for opts, operation, schema in [
+            ({}, "finalize", "rintawa.output.request@1"),
+            ({"character_expressions": True}, "publish-expression", "rintawa.output.expression@1"),
+            ({"custom_expressions": ["wave", "wave"]}, "publish-expression", "rintawa.output.expression@1"),
+        ]:
+            rows = execution_properties({"events","initiative"}, ("chat","ui"), **opts)
+            data = {key:value for _, _, key, value in rows}
+            config = data["rintawa.chat.execution@1"]["config"]
+            self.assertEqual(config.get("characterExpressions", False), bool(opts))
+            self.assertEqual(config.get("customExpressions"), ["wave"] if "custom_expressions" in opts else None)
+            output = next(b for b in data["rintawa.execution.profile@2"]["bindings"] if b["key"] == "output")
+            self.assertEqual(output["operations"], [operation])
+            self.assertEqual(output["inputSchema"], schema)
+            acl = data["rintawa.chat.admission@1"]["entries"]
+            self.assertEqual(next(r for r in acl if r["subject"]["instanceId"] == "execution")["operations"],
+                             ["capture","page","revalidate",operation])
+            self.assertTrue(any(b["binding"] == "events" for b in config["context"]))
+        with self.assertRaises(ValueError):
+            execution_properties(set(), custom_expressions=["bad tag"])
+
     def test_optional_autonomous_turns(self):
         def properties(extra, adapter=None):
             return {key: data for _, _, key, data in execution_properties({"chat", "scenes"} | extra, adapter)}

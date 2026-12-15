@@ -76,7 +76,8 @@ def component(manifest: dict, component_id: str) -> dict:
     return matches[0]
 
 
-def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None, *, events=False, initiative=False, event_adapter=None) -> tuple[dict, dict[str, bytes]]:
+def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None, *, events=False, initiative=False, event_adapter=None,
+               character_expressions=False, custom_expressions=()) -> tuple[dict, dict[str, bytes]]:
     scenes = True  # Every stock conversation has a persistent editable scene.
     packages = {}
     optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes),("world-discovery",world_atlas), ("events", events or initiative), ("initiative", initiative)] if enabled)
@@ -137,7 +138,8 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
             raise ValueError("--event-adapter requires --events or --initiative and an independent World slot/component")
         component(packages[slot][1], part)
         adapter = (slot, part)
-    files["seed.sqlite"] = make_seed(core, packages, adapter)
+    files["seed.sqlite"] = make_seed(core, packages, adapter, character_expressions=character_expressions,
+                                    custom_expressions=custom_expressions)
     result = {
         "format": 1,
         "name": "Text Roleplay",
@@ -154,10 +156,12 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
     return result, files
 
 
-def build(artifacts: Path, output: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None, *, events=False, initiative=False, event_adapter=None) -> None:
+def build(artifacts: Path, output: Path, world_atlas: bool = False, memory: bool = False, scenes: bool = False, core=None, *, events=False, initiative=False, event_adapter=None,
+               character_expressions=False, custom_expressions=()) -> None:
     if output.exists():
         raise FileExistsError(f"refusing to replace {output}")
-    document, files = descriptor(artifacts, world_atlas, memory, scenes, core, events=events, initiative=initiative, event_adapter=event_adapter)
+    document, files = descriptor(artifacts, world_atlas, memory, scenes, core, events=events, initiative=initiative, event_adapter=event_adapter,
+                                 character_expressions=character_expressions, custom_expressions=custom_expressions)
     manifest = b'format = 1\ncontent = "rintawa.world-template@1"\nentry = "template.json"\n'
     body = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(body) > 1024 * 1024:
@@ -198,9 +202,13 @@ def main() -> None:
     parser.add_argument("--events", action="store_true", help="include bounded external event context")
     parser.add_argument("--initiative", action="store_true", help="include Events and opt-in autonomous turns")
     parser.add_argument("--event-adapter", metavar="SLOT/COMPONENT", help="trust this component to publish, subscribe, read and control installed Initiative")
+    parser.add_argument("--character-expressions", action="store_true", help="request structured presentation cues with a JSON Schema capable model")
+    parser.add_argument("--custom-expression", action="append", default=[], metavar="TAG",
+                        help="suggest a custom expression tag (repeatable, enables character expressions)")
     parser.add_argument("--core", default=os.environ.get("RINTAWA_BINARY"), help="Core executable used to author the current storage format in a temporary home")
     args = parser.parse_args()
-    build(args.artifacts, args.output, args.world_atlas, args.memory, args.scenes, args.core, events=args.events, initiative=args.initiative, event_adapter=args.event_adapter)
+    build(args.artifacts, args.output, args.world_atlas, args.memory, args.scenes, args.core, events=args.events, initiative=args.initiative, event_adapter=args.event_adapter,
+          character_expressions=args.character_expressions, custom_expressions=args.custom_expression)
 
 
 if __name__ == "__main__":

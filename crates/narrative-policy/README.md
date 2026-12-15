@@ -51,3 +51,103 @@ third-party facts without edits to runner, policy or Chat. Reproduce stock integ
 with `scripts/execution-roleplay-smoke.mjs`; it records its exact temporary artifacts,
 HTTP requests, execution timeline and completed checks. No production external MCP
 service or private group-memory implementation is claimed.
+
+## Structured character expressions
+
+Set `characterExpressions: true` in the narrative policy config to request
+a JSON Schema response from a compatible inference provider. With the stock
+roleplay template builder, pass `--character-expressions` when creating the
+template. The selected output must implement the publication contract below. It defaults
+to off, preserving ordinary text inference and streaming previews.
+
+The decoder requires `text`. The following example illustrates available cues.
+In practice one group or one field is enough.
+
+```json
+{
+  "text": "Thank you! I love it.",
+  "expression": {
+    "emotion": "joy",
+    "intensity": 0.85,
+    "face": {"expression": "gentle_smile", "gaze": "down", "blush": 0.6},
+    "body": {"gesture": "wave", "posture": "relaxed", "headMovement": "tilt_left"},
+    "attention": {"target": "speaker"},
+    "voice": {"style": "warm", "rate": 0.95, "pitch": 1.05, "volume": 0.8},
+    "nonverbal": "giggle",
+    "custom": ["ear_twitch", "tail_wag"]
+  }
+}
+```
+
+All tag vocabularies are open. To suggest names implemented by an extension,
+use the following policy configuration or repeat the template builder option
+`--custom-expression ear_twitch --custom-expression tail_wag`. The CLI option
+enables structured replies. The list supplies up to 64 hints to the model.
+Other valid tags are accepted without prior registration.
+
+```json
+{
+  "characterExpressions": true,
+  "customExpressions": ["ear_twitch", "tail_wag"]
+}
+```
+
+Strict inference providers require all declared keys. The inference schema
+allows null for each unused field or group, including the entire expression.
+The decoder also accepts sparse replies. Empty groups and nulls disappear
+before publication. Malformed cue groups are discarded independently,
+preserving valid text and other groups. Speaker checks and size limits apply to the
+decoded text. Invalid envelopes and interrupted structured replies cannot
+publish raw JSON. Unattributed turns use text inference. A selected narrator can also
+be the speaking character of an imported card. In this case the model receives
+the same expression schema and can return null for purely environmental prose.
+
+See [Chat](../../packages/chat/README.md#reading-character-expressions) for
+the extension read path, ranges and tag format.
+
+### Output contract
+
+The template builder configures the output binding and grants the runner
+the selected operation. A plain profile uses `finalize` with
+`rintawa.output.request@1`. With `characterExpressions` enabled, bind
+`publish-expression` with `rintawa.output.expression@1` and
+`rintawa.output.receipt@1`, classified as an effect. This operation accepts
+`{capture,subject,attribution,text,interrupted}` plus optional `expression`.
+The destination guards the capture and publishes the message and cues
+atomically. It must reject cues on interrupted messages. Policy checks the
+descriptor before any inference. An unsupported operation ends the run.
+No automatic retry or downgrade occurs. The stock AI provider keeps JSON
+out of progress. Replacement providers must do the same for schema requests.
+
+### Contributing presentation fields
+
+An output-phase context binding may return a contribution with schema
+`rintawa.context.expression-hints@1`. Use the normal contribution ID,
+revision and provenance. Use the selected subject projection to return
+only cues relevant to this turn. An example contribution value follows.
+
+```json
+{"schema":"example.tail@1","tags":["ear_twitch"],"fields":{"movement":"tag","speed":"number"}}
+```
+
+All three keys are required. Supply up to 64 tag suggestions and 16 fields
+of type `tag`, `number` or `boolean`, with at least one tag or field.
+Names follow the Chat tag syntax. Schema IDs use a tag followed by `@`
+and a positive version of up to nine decimal digits without leading zeros.
+Each schema has one contributor per turn. A duplicate declaration fails
+its collection under the normal required or optional binding rules.
+Hints are bounded descriptive data. They cannot supply prompt instructions
+or arbitrary JSON Schema. An example reply fragment follows.
+
+```json
+{"extensions":[{"schema":"example.tail@1","name":"movement","value":"wag"},{"schema":"example.tail@1","name":"speed","value":0.8}]}
+```
+
+The policy considers up to 16 entries, retaining the first valid value per
+declared schema and field. Undeclared or mistyped fields are ignored.
+Readers should validate domain ranges locally. Hints and cues expire at the
+next speaker selection. Committed cues remain attached to their message.
+
+Run `scripts/execution-roleplay-smoke.mjs` with `RTWKIT_EXPRESSIONS_ONLY=1`
+and a template built with `--custom-expression ear_twitch` to exercise
+publication and a separate component's guarded read.

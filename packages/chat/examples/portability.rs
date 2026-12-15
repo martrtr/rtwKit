@@ -15,6 +15,7 @@ fn main() {
             })
         })
         .collect::<Vec<_>>();
+    properties.push(json!({"key":rintawa_chat::execution::EXPRESSION,"componentId":"backend","schema":rintawa_character_expression::schema(),"assetRefs":"native","portable":true}));
     properties.push(json!({"key":rintawa_chat::opening::KEY,"componentId":"backend","schema":rintawa_chat::opening::property_schema(),"assetRefs":"native","portable":true}));
     properties.push(json!({"key":"rintawa.chat.admission@1","componentId":"backend","schema":rintawa_execution_contracts::acl_schema(),"assetRefs":"native","portable":true,"instanceRefs":["/entries/*/subject/instanceId"]}));
     properties.push(json!({"key":rintawa_chat::configuration::KEY,"componentId":"backend","schema":rintawa_chat::configuration::schema(),"assetRefs":"native","portable":true}));

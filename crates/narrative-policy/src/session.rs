@@ -148,7 +148,7 @@ impl Policy {
             return Err("policy-state-budget-exhausted");
         }
         session.sequence = sequence + 1;
-        let pending = matches!(&next, x::Next::Calls { .. });
+        let pending = matches!(&next, x::Next::Calls { .. } | x::Next::Check { .. });
         #[allow(unused_mut)]
         let mut reply = x::PolicyReply {
             continuation: if pending {

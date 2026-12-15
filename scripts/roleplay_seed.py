@@ -35,7 +35,7 @@ def acl(entries):
     return {'revision': '1', 'entries': entries}
 
 
-def execution_properties(slots, adapter=None):
+def execution_properties(slots, adapter=None, *, character_expressions=False, custom_expressions=()):
     """Native draft World, explicit selected-owner ACLs, and generic runner bindings."""
     bindings = []
     context = []
@@ -48,8 +48,13 @@ def execution_properties(slots, adapter=None):
 
     bind('source', 'chat', 'rintawa.chat', ['capture', 'page', 'revalidate'], 'read',
          'rintawa.source.request@1', 'rintawa.source.result@1')
-    bind('output', 'chat', 'rintawa.chat', ['finalize'], 'effect',
-         'rintawa.output.request@1', 'rintawa.output.receipt@1')
+    tags = list(dict.fromkeys(custom_expressions))
+    if len(tags) > 64 or any(not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', tag) for tag in tags):
+        raise ValueError('expected up to 64 custom expression tags of 1-64 identifier characters')
+    structured = character_expressions or bool(tags)
+    publication = 'publish-expression' if structured else 'finalize'
+    bind('output', 'chat', 'rintawa.chat', [publication], 'effect',
+         'rintawa.output.expression@1' if structured else 'rintawa.output.request@1', 'rintawa.output.receipt@1')
     bind('direction', 'narrative-direction', 'rintawa.direction', ['choose'], 'effect',
          'rintawa.direction.request@1', 'rintawa.direction.selection@2')
     bind('inference', 'ai-provider', 'rintawa.inference.text', ['generate'], 'effect',
@@ -86,6 +91,10 @@ def execution_properties(slots, adapter=None):
     policy = {'source': 'source', 'context': context, 'direction': 'direction',
               'preset': 'preset', 'inference': 'inference', 'output': 'output', 'modelChoice': None,
               'maxOutputs': 3, 'allowUnattributed': False}
+    if structured:
+        policy['characterExpressions'] = True
+    if tags:
+        policy['customExpressions'] = tags
     profile = {'revision': '1', 'policy': {**subject('narrative-policy'),
                'point': 'rintawa/execution-policy/v1',
                'contract': {'id': 'rintawa.execution-policy', 'version': 1}},
@@ -102,7 +111,7 @@ def execution_properties(slots, adapter=None):
         ('chat', ROOT, 'rintawa.chat.execution@1', {'revision': '1', 'profileId': PROFILE,
          'inputSchema': 'rintawa.narrative.request@1', 'config': policy}),
         ('chat', ROOT, 'rintawa.chat.admission@1', acl([
-            rule('execution', ['capture', 'page', 'revalidate', 'finalize']),
+            rule('execution', ['capture', 'page', 'revalidate', publication]),
             rule('chat', chat_ui, 'ui'),
             rule('narrator', ['allocate', 'begin-ensure-create',
                               'begin-ensure-attributed-append', 'begin-ensure-fork', 'begin-select-opening'])])),
@@ -185,11 +194,12 @@ def execution_properties(slots, adapter=None):
     return values
 
 
-def make_seed(core, packages, adapter=None):
+def make_seed(core, packages, adapter=None, *, character_expressions=False, custom_expressions=()):
     binary = shutil.which(str(core)) if core else None
     if binary is None:
         raise ValueError('provide --core (or RINTAWA_BINARY) to generate the seed with the actual Core format')
-    values = execution_properties(set(packages), adapter)
+    values = execution_properties(set(packages), adapter, character_expressions=character_expressions,
+                                  custom_expressions=custom_expressions)
     definitions = {}
     for slot, (data, _) in packages.items():
         with zipfile.ZipFile(BytesIO(data)) as archive:

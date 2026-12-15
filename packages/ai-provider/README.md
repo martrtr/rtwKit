@@ -41,9 +41,10 @@ generate request requires nullable `maxOutputTokens` (null uses the active prese
 consumer-owned JSON Schema with an object root and at most 8192 encoded bytes.
 For a non-null schema this adapter requests strict `json_schema` response_format
 from the configured OpenAI-compatible endpoint. Unsupported schemas or endpoint
-rejections fail explicitly, with no retry as prose. The output remains
-`rintawa.inference.result@1` streamed text; domain consumers are responsible for
-strict completed-output validation. No @1 input reader or migration is retained.
+rejections fail explicitly, with no retry as prose. The caller receives the accumulated text in
+`rintawa.inference.result@1` and validates the completed result. Only plain
+text requests emit displayable `text` or `text-delta` progress. Requests with a
+response schema keep fragments out of the progress stream, including on recovery. No @1 input reader or migration is retained.
 
 The execution provider offers the read operation `active-preset` to callers
 authorized for generation. It returns the active preset and revision, effective

@@ -321,7 +321,11 @@ pub(crate) fn execution_reply(
     }
     // Cumulative snapshots are cursor-bound. Empty text is still a valid Stop
     // observation; no fabricated final text or inference retry.
-    if after != Some(text.len().to_string().as_str()) && !text.is_empty() {
+    // Schema-bound text belongs to the caller's decoder, never the display stream.
+    if !context.is_some_and(|c| c["structured"] == true)
+        && after != Some(text.len().to_string().as_str())
+        && !text.is_empty()
+    {
         r.progress.push(x::ProviderProgress {
             kind: "text".into(),
             schema: INFERENCE.into(),
@@ -601,6 +605,20 @@ mod tests {
         reply.validate().unwrap();
         assert_eq!(reply.value["text"], text);
         assert!(reply.progress.is_empty());
+        use serde_json::json;
+        let structured = json!({"structured":true});
+        for result in [None, Some(&terminal)] {
+            let reply = execution_reply(
+                Some("operation"),
+                result,
+                &text,
+                Some(&after),
+                Some(&structured),
+            )
+            .unwrap();
+            assert_eq!(reply["progress"], json!([]));
+            assert_eq!(reply["value"]["text"], text);
+        }
         let small = execution_reply(Some("operation"), None, "hello", Some("0"), None).unwrap();
         assert_eq!(small["progress"][0]["kind"], "text");
         assert_eq!(small["progress"][0]["value"]["text"], "hello");

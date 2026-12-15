@@ -1223,7 +1223,7 @@ impl State {
         }) {
             return Err("prompt-too-large");
         }
-        let context = json!({"inputEstimate":input_estimate,"contextTokens":window.unwrap_or(0),"responseTokens":response_tokens,"model":config.model});
+        let context = json!({"structured":response_schema.is_some(),"inputEstimate":input_estimate,"contextTokens":window.unwrap_or(0),"responseTokens":response_tokens,"model":config.model});
         let request = InferenceRequest::Generate {
             model: None,
             messages,

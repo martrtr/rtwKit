@@ -179,7 +179,7 @@ impl State {
         let Some(Work::Http(h)) = self.operations.work_mut(operation) else {
             return Err("invalid-operation");
         };
-        crate::generation::execution_reply(Some(operation), None, &h.text, after, None)
+        crate::generation::execution_reply(Some(operation), None, &h.text, after, Some(&h.context))
     }
 }
 impl exports::rintawa::engine::world_system::Guest for Provider {

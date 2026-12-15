@@ -64,9 +64,20 @@ pub struct PolicyReply {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Next {
-    Finish { schema: String, value: Value },
-    Fail { code: String },
-    Calls { calls: Vec<PlannedCall> },
+    Finish {
+        schema: String,
+        value: Value,
+    },
+    Fail {
+        code: String,
+    },
+    /// Validate one pinned descriptor without invoking the owner. Input must be null.
+    Check {
+        call: PlannedCall,
+    },
+    Calls {
+        calls: Vec<PlannedCall>,
+    },
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
