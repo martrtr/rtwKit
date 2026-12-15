@@ -38,6 +38,7 @@ fn initial(config: Config) -> x::PolicyRequest {
         sequence: "0".into(),
         input_schema: INPUT.into(),
         input: json!(Input {
+            requested_subject: None,
             config,
             request: json!({"opaque":"destination"})
         }),
@@ -554,6 +555,7 @@ fn review_state(bindings: Vec<ContextBinding>) -> State {
     let mut c = config();
     c.context = bindings;
     let mut state = State::new(Input {
+        requested_subject: None,
         config: c,
         request: Value::Null,
     })
@@ -2072,6 +2074,7 @@ fn direction_context_applicability_uses_final_eligible_subjects() {
         c.context = vec![invalid.clone()];
         assert!(matches!(
             State::new(Input {
+                requested_subject: None,
                 config: c.clone(),
                 request: Value::Null
             }),
@@ -2320,4 +2323,25 @@ fn trimmed_history_depth_and_macro_use_retained_boundary_and_original_player_lab
             .omitted
             .contains(&"history:prompt-budget-exhausted".into())
     );
+}
+
+#[test]
+fn requested_speaker_can_only_narrow_eligible_subjects() {
+    let mut state = review_state(vec![]);
+    let actor = Uuid::from_u128(2);
+    let other = Uuid::from_u128(3);
+    state.eligible = Some(vec![actor]);
+    state.requested_subject = Some(other);
+    assert!(
+        matches!(state.plan_context(Phase::Direction).unwrap(),x::Next::Fail{code} if code=="subject-not-eligible")
+    );
+    state.eligible = Some(vec![actor, other]);
+    state.plan_context(Phase::Direction).unwrap();
+    assert_eq!(state.direction_subjects(), &[other]);
+    assert_eq!(state.eligible, Some(vec![actor, other]));
+    state.selection.as_mut().unwrap().subject = Some(other);
+    let messages = prompt::messages(&mut state).unwrap().to_string();
+    assert!(messages.contains("Take the initiative"));
+    assert!(messages.contains("publicTranscript"));
+    assert!(!state.config.allow_unattributed);
 }

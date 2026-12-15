@@ -35,7 +35,7 @@ def acl(entries):
     return {'revision': '1', 'entries': entries}
 
 
-def execution_properties(slots):
+def execution_properties(slots, adapter=None):
     """Native draft World, explicit selected-owner ACLs, and generic runner bindings."""
     bindings = []
     context = []
@@ -78,6 +78,10 @@ def execution_properties(slots):
     if 'memory' in slots:
         contributor('memory', 'memory', 'rintawa.memory', 'output', False, 24576,
                     history=True)
+
+    if 'events' in slots:
+        contributor('events', 'events', 'rintawa.events', 'output', False, 8192)
+        context[-1]['projection']['contextRefs'] = False
 
     policy = {'source': 'source', 'context': context, 'direction': 'direction',
               'preset': 'preset', 'inference': 'inference', 'output': 'output', 'modelChoice': None,
@@ -128,6 +132,18 @@ def execution_properties(slots):
             rule('scenes', ['allocate', 'begin-create-scene', 'begin-update-scene', 'begin-add-member',
                             'begin-remove-member', 'begin-set-selection'], 'ui')])),
     ]
+    if 'events' in slots:
+        readers = [rule('execution', ['collect', 'revalidate'])]
+        if adapter:
+            readers.append(rule(adapter[0], ['publish', 'subscribe', 'watch', 'read', 'unsubscribe'], adapter[1]))
+        if 'initiative' in slots:
+            readers.append(rule('initiative', ['subscribe', 'read', 'unsubscribe']))
+            controllers = [rule(adapter[0], ['arm', 'status', 'disarm'], adapter[1])] if adapter else []
+            values.append(('initiative', ROOT, 'rintawa.initiative.admission@1', acl(controllers)))
+            for slot, _, key, value in values:
+                if key == 'rintawa.execution.admission@1':
+                    value['entries'].append(rule('initiative', ['begin']))
+        values.append(('events', ROOT, 'rintawa.events.admission@1', acl(readers)))
     if 'translator' in slots:
         values.append(('translator', ROOT, 'rintawa.translation.admission@1', acl([
             rule('narrator', ['begin-translate'], 'ui')])))
@@ -169,11 +185,11 @@ def execution_properties(slots):
     return values
 
 
-def make_seed(core, packages):
+def make_seed(core, packages, adapter=None):
     binary = shutil.which(str(core)) if core else None
     if binary is None:
         raise ValueError('provide --core (or RINTAWA_BINARY) to generate the seed with the actual Core format')
-    values = execution_properties(set(packages))
+    values = execution_properties(set(packages), adapter)
     definitions = {}
     for slot, (data, _) in packages.items():
         with zipfile.ZipFile(BytesIO(data)) as archive:

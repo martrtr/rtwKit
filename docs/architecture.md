@@ -36,6 +36,7 @@ flowchart TB
 | web-runtime | Hosted web target, HTTP/session and bridge | [runtime](../packages/web-runtime) |
 | web-ui | Shell, isolated panels and layout | [shell](../packages/web-ui/src) |
 | settings-ui / package-manager | Settings contributions and package configuration | [settings](../packages/settings-ui), [packages](../packages/package-manager) |
+| events / initiative | Optional external observations, independent watches and bounded autonomous dialogue | [adapter contract](../packages/events/README.md), [scheduler](../packages/initiative/src/lib.rs) |
 | execution | Bounded execution runner | [runner](../packages/execution), [protocol](../crates/execution-contracts/src/protocol.rs) |
 | translator | Ordered translation via shared cloud and local connections or the selected inference provider | [translator](../packages/translator) |
 | narrator | Native Narrator and World setup | [narrator](../packages/narrator) |

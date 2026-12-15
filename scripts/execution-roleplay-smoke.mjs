@@ -29,7 +29,7 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  const body=JSON.parse(bytes);
  if(body.response_format?.type==='json_schema'){
   const schema=body.response_format.json_schema.schema;
-  if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'){
+  if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'||process.env.RTWKIT_EVENTS_ONLY==='1'){
    response.writeHead(503,{'content-type':'application/json'});response.end('{"error":{"message":"Background analysis is outside this fixture"}}');return;
   }
   analysisRequests.push({body});response.writeHead(200,{'content-type':'text/event-stream'});
@@ -152,7 +152,7 @@ try{
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  world=await freshWorld();
- const singleWorld=['RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
+ const singleWorld=['RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
  const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
@@ -245,10 +245,13 @@ try{
   assert.equal(story.openings.length,3);
   draft={...draft,story,acceptedLimitations:true,openingId:'primary'};
  }
+ if(process.env.RTWKIT_EVENTS_ONLY==='1'){
+  draft.story.lore.push({revision:'1',name:'Village custom',content:await document('The bell rings at sunset.'),keys:[],secondaryKeys:[],enabled:true,constant:true,selective:false,caseSensitive:false,priority:10,order:1,position:'after-character',scanDepth:8,tokenBudget:256});
+ }
  const draftRef=await document(JSON.stringify(draft),'application/json');
  await mutate(narrator,np,'begin-save-draft',{expectedRevision:initial.setup.revision,draft:draftRef});
  const saved=await nc('get-setup');assert.equal(saved.setup.phase,'draft');
- await mutate(narrator,np,'begin-finalize',{expectedRevision:saved.setup.revision,loreCount:0});
+ await mutate(narrator,np,'begin-finalize',{expectedRevision:saved.setup.revision,loreCount:draft.story.lore.length});
  assert.equal((await nc('get-setup')).setup.phase,'finalizing');
  const ready=await mutate(narrator,np,'begin-finalize',{});
  assert.equal((await nc('get-setup')).setup.phase,'ready');
@@ -261,7 +264,59 @@ try{
  assert.equal(recent.items[0].attribution.actorId,roles.narratorId);
  assert.equal(recent.conversation.participants,undefined);
  checks.push('Custom setup creates exactly Narrator and player Character, one editable Scene and attributed opening');
- if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'){
+ if(process.env.RTWKIT_EVENTS_ONLY==='1'){
+  const source=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.chat"')))[1];
+  const recipient=(await ac('allocate',{count:1}))[0];
+  await mutate(character,ap,'begin-ensure-profile',{itemId:recipient,profile:{revision:'0',name:'Juniper',description:null,personality:null,portrait:null}});
+  await mutate(scenes,sp,'begin-add-member',{sceneId:conversationId,expectedRevision:scene.scene.revision,itemId:recipient});
+  const memory=await channel('Psychology'),mp='rintawa/memory/v1';
+  const cognition=await eventually(async()=> (await call(memory,mp,'get-cognition',{characterId:recipient})).state,'NPC enrollment',45000);
+  await mutate(memory,mp,'begin-configure-cognition',{characterId:recipient,expectedStateRevision:cognition.revision,enabled:true,value:{...cognition.value,goals:['Repair the orchard gate']}});
+  checks.push('Companion joins the scene with a private goal owned by Psychology');
+  const events=(op,args)=>call(chat,'rintawa/events/v1',undefined,{op,...args});
+  const initiative=(method,args={conversationId})=>call(chat,'rintawa/initiative/v1',method,args);
+  const plan={conversationId,recipient,cooldownMs:5000,maxRuns:1};
+  const filter={source,types:['minecraft.return'],minImportance:0.7};
+  const event={source,recipient,type:'minecraft.return',actor:'Morgan',importance:0.9,payload:{place:'Quartz Village'}};
+  const waitFor=phase=>eventually(async()=>{
+   const value=await initiative('status');
+   assert.equal(value.error,null,JSON.stringify(value));
+   return value.phase===phase?value:false;
+  },'initiative '+phase,45000);
+  await assert.rejects(call(narrator,'rintawa/initiative/v1','arm',{plan:{...plan,event:filter}}),/access-denied/);
+  await assert.rejects(events('publish',{event:{...event,source:'fake'}}),/access-denied/);
+  await events('subscribe',{...filter,recipient,context:false});
+  await initiative('arm',{plan:{...plan,event:filter}});
+  await waitFor('waiting');
+  assert.equal((await events('publish',{event:{...event,importance:0.2}})).status,'filtered');
+  assert.equal((await events('publish',{event})).status,'accepted');
+  assert.equal((await events('publish',{event})).status,'merged');
+  const page=await events('read',{source,recipient});
+  assert.equal(page.items[0].occurrences,2);
+  assert.deepEqual((await events('read',{source,recipient,after:page.cursor})).items,[]);
+  assert.equal((await waitFor('stopped')).completed,1);
+  const entries=(await cc('recent',{conversationId})).items;
+  assert.equal(entries.length,2);
+  assert.equal(entries.at(-1).attribution.actorId,recipient);
+  assert.equal(requests.length,1);
+  const prompt=JSON.stringify(requests[0].body.messages);
+  for(const fact of ['Juniper','Quartz Village','Repair the orchard gate','The bell rings at sunset','Take the initiative'])assert.ok(prompt.includes(fact),fact);
+  checks.push('Minecraft event reaches the intended speaker once, with independent cursor and ACL checks');
+  const timer={minMs:5000,maxMs:6000};
+  await initiative('arm',{plan:{...plan,timer}});
+  const start=Date.now();
+  assert.equal((await waitFor('stopped')).completed,1);
+  assert.ok(Date.now()-start>=4800);
+  assert.equal(requests.length,2);
+  assert.doesNotMatch(JSON.stringify(requests[1].body.messages),/Quartz Village/);
+  assert.equal((await cc('recent',{conversationId})).items.length,3);
+  await initiative('arm',{plan:{...plan,timer}});
+  await initiative('disarm');
+  await waitFor('stopped');
+  await pause(6200);
+  assert.equal(requests.length,2);
+  checks.push('Desktop companion starts a timed conversation and disarming prevents a second start');
+ }else if(process.env.RTWKIT_PRESET_WINDOW_ONLY==='1'){
   const point='rintawa/ai-provider/v1';
   const preset=await call(settings,point,'add-preset',{preset:{name:'Window test',contextTokens:1000000,responseTokens:8192,stream:process.env.RTWKIT_PRESET_JSON!=='1',samplers:{temperature:1,top_p:.95},stops:[],prompts:[{identifier:'tone',role:'system',content:'Speak with patience.'}],order:[{characterId:100001,entries:[{identifier:'tone',enabled:true}]}]}});
   await call(settings,point,'set-active-preset',{expected:preset,expectedActivePresetId:null});

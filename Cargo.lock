@@ -642,6 +642,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rintawa-events"
+version = "0.1.0"
+dependencies = [
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "rintawa-execution"
 version = "0.1.0"
 dependencies = [
@@ -699,6 +712,19 @@ dependencies = [
  "serde_json",
  "sha2",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "rintawa-initiative"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rintawa-domain-operations",
+ "rintawa-execution-contracts",
+ "rintawa-guest-sdk",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

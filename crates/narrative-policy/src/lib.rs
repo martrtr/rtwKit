@@ -58,6 +58,13 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Input {
+    /// Restrict direction to a speaker already eligible after all reference filters.
+    #[serde(
+        default,
+        deserialize_with = "x::codec::canonical_uuid_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub requested_subject: Option<uuid::Uuid>,
     pub config: Config,
     pub request: Value,
 }
@@ -100,6 +107,7 @@ struct ContextSource {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct State {
+    requested_subject: Option<uuid::Uuid>,
     config: Config,
     #[serde(skip)] // Already bounded by the owner wire reply; not part of context-state quota.
     preset: Value,
@@ -198,6 +206,7 @@ impl State {
             Stage::Capture
         };
         Ok(Self {
+            requested_subject: input.requested_subject,
             config: input.config,
             preset: Value::Null,
             preset_revision: Value::Null,
@@ -393,13 +402,21 @@ impl State {
         }
         Ok(())
     }
+    // Preserve the full participant set for transcript attribution. Only the
+    // direction provider sees the narrowed choice, after eligibility checks.
+    fn direction_subjects(&self) -> &[uuid::Uuid] {
+        match &self.requested_subject {
+            Some(id) => std::slice::from_ref(id),
+            None => self
+                .eligible
+                .as_ref()
+                .unwrap_or(&self.capture.as_ref().unwrap().subjects.items),
+        }
+    }
     fn context_applies(&self, b: &ContextBinding, phase: Phase) -> bool {
         b.phase == phase
             && b.min_eligible_subjects.is_none_or(|minimum| {
-                self.eligible
-                    .as_ref()
-                    .or_else(|| self.capture.as_ref().map(|c| &c.subjects.items))
-                    .is_some_and(|subjects| subjects.len() >= minimum as usize)
+                self.capture.is_some() && self.direction_subjects().len() >= minimum as usize
             })
     }
     fn contexts(&mut self, phase: Phase, results: &[x::CallResult]) -> Result<(), &'static str> {
@@ -698,6 +715,8 @@ impl State {
                 .and_then(|s| s.subject)
                 .into_iter()
                 .collect::<Vec<_>>()
+        } else if phase == Phase::Direction {
+            self.direction_subjects().to_vec()
         } else {
             self.eligible
                 .clone()
@@ -709,6 +728,20 @@ impl State {
             "query":if phase==Phase::Candidates{json!({"phase":"candidates"})}else if b.projection.history{json!(source.history.items)}else{Value::Null},"budgetBytes":b.budget_bytes})
     }
     fn plan_context(&mut self, phase: Phase) -> Result<x::Next, &'static str> {
+        if phase == Phase::Direction
+            && let Some(id) = self.requested_subject
+        {
+            let eligible = self
+                .eligible
+                .as_ref()
+                .unwrap_or(&self.capture.as_ref().unwrap().subjects.items);
+            if !eligible.contains(&id) {
+                return Ok(x::Next::Fail {
+                    code: "subject-not-eligible".into(),
+                });
+            }
+            self.config.allow_unattributed = false;
+        }
         if phase == Phase::Direction
             && !self.config.allow_unattributed
             && self
@@ -1195,13 +1228,8 @@ impl State {
                 } else {
                     if (!self.config.allow_unattributed && s.subject.is_none())
                         || s.instruction.len() > 2048
-                        || s.subject.is_some_and(|id| {
-                            !self
-                                .eligible
-                                .as_ref()
-                                .unwrap_or(&self.capture.as_ref().unwrap().subjects.items)
-                                .contains(&id)
-                        })
+                        || s.subject
+                            .is_some_and(|id| !self.direction_subjects().contains(&id))
                     {
                         return Err("invalid-selection");
                     }

@@ -92,7 +92,7 @@ pub(super) fn direction(state: &mut State) -> Result<Value, &'static str> {
     let mut history = capture.history.items.clone();
     loop {
         let source = state.capture.as_ref().unwrap();
-        let subjects = state.eligible.as_ref().unwrap_or(&source.subjects.items);
+        let subjects = state.direction_subjects();
         let public = json!({"eligibleSubjects":subjects,"contextRefs":source.context_refs.items,"context":contributions(state),"outputsAlreadyWritten":state.outputs,"maxOutputs":state.config.max_outputs});
         let input = json!({"capture":source.capture,"subjects":subjects,"contextRefs":source.context_refs.items,"history":history,"context":contributions(state),"outputs":state.outputs,"maxOutputs":state.config.max_outputs,"allowUnattributed":state.config.allow_unattributed});
         let model_fits =
@@ -656,7 +656,9 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             current["subject"] = selection["subject"].clone();
         }
         let mut direction = selection["instruction"].as_str().unwrap_or("").to_owned();
-        if latest_player {
+        if state.requested_subject.is_some() {
+            direction.push_str(" Take the initiative. Start a new exchange in character, drawing on relevant recent observations and the current situation. Leave the other participants free to respond.");
+        } else if latest_player {
             direction.push_str(" React to the player’s report as a report of the player’s own action, not an action you performed.");
         }
         sections.push("nativeSuffix",json!({"role":"user","content":json!({"currentResponse":current,"direction":direction}).to_string()}));

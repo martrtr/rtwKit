@@ -17,6 +17,27 @@ spec.loader.exec_module(template)
 
 
 class RoleplayTemplateTest(unittest.TestCase):
+    def test_optional_autonomous_turns(self):
+        def properties(extra, adapter=None):
+            return {key: data for _, _, key, data in execution_properties({"chat", "scenes"} | extra, adapter)}
+        stock = properties(set())
+        self.assertNotIn("rintawa.events.admission@1", stock)
+        events = properties({"events"})
+        self.assertNotIn("rintawa.initiative.admission@1", events)
+        self.assertEqual(events["rintawa.events.admission@1"]["entries"], [
+            {"subject": {"instanceId": "execution", "componentId": "backend"}, "operations": ["collect", "revalidate"]}])
+        both = {"events", "initiative"}
+        self.assertEqual(properties(both)["rintawa.initiative.admission@1"]["entries"], [])
+        configured = properties(both, ("chat", "ui"))
+        self.assertEqual(configured["rintawa.initiative.admission@1"]["entries"], [
+            {"subject": {"instanceId": "chat", "componentId": "ui"}, "operations": ["arm", "status", "disarm"]}])
+        self.assertIn({"subject":{"instanceId":"initiative","componentId":"backend"},"operations":["begin"]},
+                      configured["rintawa.execution.admission@1"]["entries"])
+        facts = next(x for x in configured["rintawa.chat.execution@1"]["config"]["context"] if x["binding"] == "events")
+        self.assertEqual(facts["phase"], "output")
+        self.assertFalse(facts["required"])
+        self.assertTrue(facts["projection"]["subjects"])
+
     def test_native_composition_and_seed(self):
         names = template.SOURCES + tuple(
             (slug, f"rintawa.rtwkit.{slug}")
