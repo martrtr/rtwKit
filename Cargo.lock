@@ -945,6 +945,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtwkit-web-ui-browser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

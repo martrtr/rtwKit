@@ -12,6 +12,7 @@ use rintawa::engine::{
     runtime_tasks, scoped_composition, world_sessions,
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
+const CORE_UPDATE: &str = "rintawa.core.replace";
 const POINT: &str = "rintawa/packages/v1";
 struct Upload {
     owner: runtime_context::Principal,
@@ -23,6 +24,7 @@ struct State {
     task: Option<u64>,
     declaration: Option<u64>,
     uploads: BTreeMap<String, Upload>,
+    core_update: Option<(u64, Option<Value>)>,
     cleanup_at: u64,
     cleanup_cursor: Option<String>,
     cleanup_seen: BTreeSet<String>,
@@ -39,6 +41,12 @@ struct Manager;
 )]
 enum Call {
     Describe,
+    UpdateCore {
+        digest: String,
+    },
+    PollCoreUpdate {
+        ticket: String,
+    },
     ConfirmBaselineRestart {
         token: String,
     },
@@ -215,6 +223,18 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
             if s.task != Some(handle) {
                 return;
             }
+            // Collect the outcome even if the panel closed after confirmation.
+            if let Some((ticket, response)) = &mut s.core_update
+                && response.is_none()
+            {
+                *response = match runtime_policy::poll_native_action(*ticket) {
+                    Ok(None) => None,
+                    Ok(Some(data)) => Some(
+                        serde_json::from_str(&data).unwrap_or_else(|_| json!({"error":"invalid"})),
+                    ),
+                    Err(_) => Some(json!({"error":"unavailable"})),
+                };
+            }
             // Clock contention says nothing about the age of an upload.
             let Ok(now) = host::monotonic_millis() else {
                 return;
@@ -336,6 +356,22 @@ impl State {
             return Err("access-denied".into());
         }
         match call {
+            Call::UpdateCore { digest } => {
+                let ticket =
+                    runtime_policy::begin_native_action(CORE_UPDATE, &json!(digest).to_string())
+                        .map_err(error)?;
+                self.core_update = Some((ticket, None));
+                Ok(json!(ticket.to_string()))
+            }
+            Call::PollCoreUpdate { ticket } => {
+                let id = counter(&ticket)?;
+                let (_, response) = self
+                    .core_update
+                    .as_ref()
+                    .filter(|(t, _)| *t == id)
+                    .ok_or("invalid-request")?;
+                Ok(response.clone().unwrap_or(Value::Null))
+            }
             Call::Settings => {
                 let value = preferences::get("auto-cleanup").map_err(error)?;
                 Ok(
@@ -437,7 +473,7 @@ impl State {
                 }
                 let status = composition::baseline_status().map_err(error)?;
                 Ok(
-                    json!({"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
+                    json!({"coreUpdate":runtime_policy::native_action_available(CORE_UPDATE),"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
                 )
             }
             Call::ConfirmBaselineRestart { token } => {

@@ -1,4 +1,5 @@
 import { ImageViewerPopup, type ViewerImage } from './ImageViewer';
+import { LaunchControls } from './LaunchControls';
 import { Secrets } from './Secrets';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelProps, type IDockviewPanelHeaderProps, type IDockviewHeaderActionsProps, type AddPanelPositionOptions } from 'dockview-react';
@@ -716,7 +717,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       <div className="rail-divider" />
       <div className="rail-worlds">{worlds.map(world => <button key={world.worldId} title={world.title} aria-label={tr('Open world {name}',{name:world.title})} aria-current={selectedWorld === world.worldId ? 'page' : undefined} disabled={!loaded} className={`world-button rail-button${selectedWorld === world.worldId ? ' selected' : ''}`} onClick={() => selectWorld(world.worldId)}><span><AssetImage viewable={false} client={bridge.client} reference={world.cover} alt="" className="world-cover" fallback={initials(world.title) || <Icon name="world" />} /></span>{world.pendingActive!==null ? <i className="active-dot pending" aria-label={tr(world.pendingActive?'Starting':'Stopping')} /> : world.active && <i className="active-dot" aria-label={tr('Active')} />}</button>)}</div>
       <button className="rail-button add-world" title={tr('New World')} aria-label={tr('New World')} disabled={!loaded || busy} onClick={openCreate}><Icon name="plus" size={24} /></button>
-      {bridge.access === 'private' && <div className="rail-bottom"><button className="rail-button utility" aria-label={tr('Log out')} title={tr('Log out')} onClick={() => void bridge.logout().then(() => location.reload())}><Icon name="logout" /></button></div>}
+      <div className="rail-bottom"><LaunchControls bridge={bridge} />{bridge.access === 'private' && <button className="rail-button utility" aria-label={tr('Log out')} title={tr('Log out')} onClick={() => void bridge.logout().then(() => location.reload())}><Icon name="logout" /></button>}</div>
     </nav>
     <section className="shell-body">
       {home && <section className="home-page" aria-label={tr('Home')}><header className="home-topbar"><nav className="home-apps" aria-label={tr('Home apps')}><button aria-current={!activeHomeApp?'page':undefined} onClick={()=>setHomePresentation(null)}>{tr('Worlds')}</button>{visibleHomeApps.map(view=><button key={view.id} aria-current={activeHomeApp?.id===view.id?'page':undefined} onClick={()=>setHomePresentation({key:view.restoreKey,activation:view.activation})}>{tr(view.title)}</button>)}</nav><div className="world-actions">{controls}</div></header>

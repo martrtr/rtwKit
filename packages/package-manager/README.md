@@ -5,7 +5,7 @@ this package from the current sources. No repository downloads or install script
 
 Build with `bash packages/package-manager/build.sh`. Initial bootstrap uses the
 existing CLI: install the RTW, grant `background-task` to its `ui`, and grant its
-backend the runtime permissions declared in `manifest.toml`. The running Host applies
+backend the runtime permissions declared in `manifest.toml` except optional `native-action`. The running Host applies
 the saved selection through its baseline lifecycle.
 Select **Allow access** to review the manager’s permissions together. You can
 approve them here or remember them for this build in Home and all Worlds.
@@ -15,6 +15,24 @@ Import stores a validated RTW using disk-backed bounded transfer and does not se
 or execute it. The archive list pages newest local CAS publication first by opaque keys,
 preserving malformed entries as error rows. Identical reimports do not move a build. Names/versions are bounded advisory metadata; selection and explicit
 permission inspection verify exact bytes. Unknown content remains inert. Template archives remain available in Home's New World picker.
+
+For an installation built with signed Core updates enabled, the Host backend
+can also request replacement of Core. Grant `native-action` to the backend
+and bind the reserved action using the installed Packages instance ID and verified Packages digest.
+
+```sh
+rintawa grant-runtime INSTANCE backend native-action
+rintawa native grant INSTANCE backend rintawa.core.replace --digest sha256:HEX
+```
+
+Launch through `rintawa-launcher`. Import a signed `rintawa.core@1` archive
+and select it in **General → Local library**. Check the declared build, platform and digest before
+confirming **Update Rintawa**. Verification happens before shutdown. A
+successful update stops all running Worlds and restarts the application.
+Closing the panel after confirmation does not cancel the update. Verification
+failures leave the Host running. An updated Packages backend needs its own
+binding. Check `rintawa native list` and repeat the grants for that build. The update control is
+hidden for externally managed builds, standalone Hosts and World scopes.
 
 Choose a target in the left sidebar: General (Host) or a saved World. New World composition comes from the chosen template, not this manager.
 Installed shows a compact enabled/disabled list. Local library groups cached builds

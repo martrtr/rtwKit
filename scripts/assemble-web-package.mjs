@@ -14,6 +14,24 @@ if (['chat', 'character', 'ai-provider', 'package-manager', 'world-atlas', 'memo
 }
 await cp(resolve(root, 'packages', slug, 'dist'), resolve(target, 'web'), { recursive: true, force: true });
 for (const name of ['rtw.toml', 'manifest.toml', 'web-bundle.toml']) await cp(resolve(root, 'packages', slug, name), resolve(target, name));
+if (slug === 'web-ui') {
+  const name = 'rtwkit-web-ui-browser';
+  const triple = process.env.RTWKIT_BROWSER_TARGET ?? execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)[1];
+  const os = ['linux','windows','darwin'].find(os => triple.split('-').includes(os));
+  if (!os) throw new Error('Unsupported browser target ' + triple);
+  const platform = (os === 'darwin' ? 'macos' : os) + '-' + triple.split('-')[0];
+  const build = execFileSync('cargo', ['build','--release','--locked','--target',triple,'-p',name,'--message-format=json-render-diagnostics'],
+    { cwd: root, encoding: 'utf8', stdio: ['ignore','pipe','inherit'] });
+  const binary = build.trim().split('\n').map(line => JSON.parse(line)).find(item => item.target?.name === name && item.executable);
+  if (!binary) throw new Error('Missing Web UI browser executable');
+  const path = os === 'windows' ? 'browser.exe' : 'browser';
+  await cp(binary.executable, resolve(target, path));
+  await writeFile(resolve(target, 'browser.toml'), `name="System browser"
+wait-for-ready=true
+[platforms.${platform}]
+executable="${path}"
+`);
+}
 const extraFiles = {
   'web-ui': ['home-bundle.toml'],
   'settings-ui': ['appearance-bundle.toml', 'world-portability.json'],

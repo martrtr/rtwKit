@@ -17,3 +17,10 @@ target = "rintawa.runtime.web-bundle@2"
 entry = "home-bundle.toml"
 [components.permissions]
 runtime = ["background-task", "world-session-read", "asset-read"]
+
+[[components]]
+id = "browser"
+kind = "runtime"
+target = "rintawa.runtime.native@1"
+entry = "browser.toml"
+required = false

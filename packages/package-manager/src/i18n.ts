@@ -2,6 +2,17 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Invalid signature", "Недействительная подпись", "Ungültige Signatur", "Signature incorrecte", "Firma no válida", "Assinatura inválida", "签名无效", "署名が無効です"],
+  ["Incompatible platform", "Другая платформа", "Inkompatible Plattform", "Plateforme incompatible", "Plataforma incompatible", "Plataforma incompatível", "平台不兼容", "非対応のプラットフォーム"],
+  ["Not a newer build", "Сборка не новее установленной", "Kein neuerer Build", "Version identique ou plus ancienne", "No es una versión más reciente", "A versão não é mais recente", "不是较新的版本", "新しいビルドではありません"],
+  ["Installation busy", "Установка занята", "Installation belegt", "Installation occupée", "Instalación ocupada", "Instalação ocupada", "安装正忙", "インストール中です"],
+  ["Invalid release", "Некорректная сборка", "Ungültige Version", "Version incorrecte", "Versión no válida", "Versão inválida", "版本无效", "リリースが無効です"],
+  ["Rintawa Core", "Ядро Rintawa", "Rintawa-Kern", "Noyau Rintawa", "Núcleo de Rintawa", "Núcleo do Rintawa", "Rintawa 核心", "Rintawa コア"],
+  ["Verifying build…", "Проверяем сборку…", "Build wird geprüft…", "Vérification de la version…", "Verificando la versión…", "Verificando a versão…", "正在验证版本…", "ビルドを検証中…"],
+  ["Update Rintawa", "Обновить Rintawa", "Rintawa aktualisieren", "Mettre à jour Rintawa", "Actualizar Rintawa", "Atualizar Rintawa", "更新 Rintawa", "Rintawa を更新"],
+  ["Verify this build and restart Rintawa? All running worlds will stop.", "Проверить эту сборку и перезапустить Rintawa? Все запущенные миры остановятся.", "Build prüfen und Rintawa neu starten? Alle laufenden Welten werden gestoppt.", "Vérifier la version et redémarrer Rintawa ? Tous les mondes actifs seront arrêtés.", "¿Verificar y reiniciar Rintawa? Se detendrán todos los mundos activos.", "Verificar e reiniciar o Rintawa? Todos os mundos ativos serão interrompidos.", "验证此版本并重启 Rintawa？所有运行的世界将停止。", "このビルドを検証して再起動しますか？すべてのワールドが停止します。"],
+  ["Verify and restart", "Проверить и перезапустить", "Prüfen und neu starten", "Vérifier et redémarrer", "Verificar y reiniciar", "Verificar e reiniciar", "验证并重启", "検証して再起動"],
+  ["Update not confirmed. Check the installed build before retrying.", "Обновление не подтверждено. Проверьте установленную сборку перед повтором.", "Update nicht bestätigt. Installierte Version prüfen.", "Mise à jour non confirmée. Vérifiez la version installée.", "Actualización sin confirmar. Comprueba la versión instalada.", "Atualização não confirmada. Confira a versão instalada.", "更新未确认，请检查已安装的版本。", "更新は未確認です。インストール済みのバージョンを確認してください。"],
   ["Host shell", "Оболочка", "Host-Oberfläche", "Interface hôte", "Interfaz del anfitrión", "Interface do host", "主机界面", "ホストシェル"],
   ["Home UI", "Главный экран", "Startseite", "Écran d’accueil", "Pantalla de inicio", "Tela inicial", "主界面", "ホーム画面"],
   ["Package management", "Управление пакетами", "Paketverwaltung", "Gestion des paquets", "Gestión de paquetes", "Gerenciamento de pacotes", "软件包管理", "パッケージ管理"],

@@ -2,6 +2,16 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Use individually approved native actions", "Выполнять отдельно разрешённые нативные действия", "Einzeln genehmigte native Aktionen ausführen", "Exécuter les actions natives autorisées individuellement", "Usar acciones nativas autorizadas individualmente", "Usar ações nativas aprovadas individualmente", "使用单独授权的本机操作", "個別に承認されたネイティブ操作を実行"],
+  ["Unavailable or awaiting approval", "Недоступно или требуется одобрение", "Nicht verfügbar oder Freigabe erforderlich", "Indisponible ou en attente d’approbation", "No disponible o pendiente de aprobación", "Indisponível ou aguardando aprovação", "不可用或等待批准", "利用不可または承認待ち"],
+  ["Launch and exit", "Запуск и выход", "Start und Ende", "Démarrage et arrêt", "Inicio y salida", "Início e saída", "启动和退出", "起動と終了"],
+  ["On next launch", "При следующем запуске", "Beim nächsten Start", "Au prochain démarrage", "Al iniciar de nuevo", "Na próxima inicialização", "下次启动时", "次回起動時"],
+  ["Terminal", "Терминал", "Terminal", "Terminal", "Terminal", "Terminal", "终端", "ターミナル"],
+  ["No window", "Без окна", "Ohne Fenster", "Sans fenêtre", "Sin ventana", "Sem janela", "无窗口", "ウィンドウなし"],
+  ["Restarting or quitting stops all running worlds.", "При перезапуске или выходе все запущенные миры остановятся.", "Neustart oder Beenden stoppt alle laufenden Welten.", "Redémarrer ou quitter arrête tous les mondes actifs.", "Reiniciar o salir detiene todos los mundos activos.", "Reiniciar ou sair interrompe todos os mundos ativos.", "重启或退出将停止所有运行中的世界。", "再起動または終了すると、実行中のすべてのワールドが停止します。"],
+  ["Could not confirm the launcher change.", "Не удалось подтвердить изменение запуска.", "Änderung nicht bestätigt.", "Modification non confirmée.", "No se pudo confirmar el cambio.", "Não foi possível confirmar a alteração.", "无法确认启动器更改。", "変更を確認できませんでした。"],
+  ["Quit Rintawa", "Выйти из Rintawa", "Rintawa beenden", "Quitter Rintawa", "Salir de Rintawa", "Sair do Rintawa", "退出 Rintawa", "Rintawa を終了"],
+  ["Apply and restart", "Применить и перезапустить", "Anwenden und neu starten", "Appliquer et redémarrer", "Aplicar y reiniciar", "Aplicar e reiniciar", "应用并重启", "適用して再起動"],
   ["Save", "Сохранить", "Speichern", "Enregistrer", "Guardar", "Salvar", "保存", "保存"],
   ["World home", "Главная мира", "Weltstartseite", "Accueil du monde", "Portada del mundo", "Início do mundo", "世界主页", "ワールドホーム"],
   ["Changes saved", "Изменения сохранены", "Änderungen gespeichert", "Modifications enregistrées", "Cambios guardados", "Alterações salvas", "更改已保存", "変更を保存しました"],

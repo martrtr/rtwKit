@@ -185,6 +185,9 @@ pub enum Call {
     ListUi,
     Mount(String),
     Unmount(String),
+    LauncherSettings,
+    SelectLauncher(String, bool),
+    StopLauncher,
     GetLayout(String),
     WorkspaceViews(String),
     SetLayout(String, Layout),
@@ -212,6 +215,9 @@ impl Call {
                 | Self::ListUi
                 | Self::Mount(_)
                 | Self::Unmount(_)
+                | Self::LauncherSettings
+                | Self::SelectLauncher(_, _)
+                | Self::StopLauncher
                 | Self::GetLayout(_)
                 | Self::WorkspaceViews(_)
                 | Self::SetLayout(_, _)
@@ -330,6 +336,12 @@ struct Mount {
 #[serde(deny_unknown_fields)]
 struct Unmount {
     channel: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LaunchSelection {
+    entry: String,
+    restart: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -797,6 +809,18 @@ impl Request {
                     origin: a.origin,
                 }
             }
+            "ui.launcher.settings" => {
+                empty(value)?;
+                Call::LauncherSettings
+            }
+            "ui.launcher.select" => {
+                let selection = args::<LaunchSelection>(value)?;
+                Call::SelectLauncher(selection.entry, selection.restart)
+            }
+            "ui.launcher.stop" => {
+                empty(value)?;
+                Call::StopLauncher
+            }
             "ui.list" => {
                 empty(value)?;
                 Call::ListUi
@@ -1009,6 +1033,32 @@ mod tests {
             assert!(Request::decode(&request(method, invalid)).is_err());
         }
     }
+    #[test]
+    fn launcher_is_shell_only_and_accepts_no_commands() {
+        for (method, payload) in [
+            ("ui.launcher.settings", json!({})),
+            ("ui.launcher.stop", json!({})),
+            (
+                "ui.launcher.select",
+                json!({"entry":"headless","restart":true}),
+            ),
+        ] {
+            assert!(
+                Request::decode(&request(method, payload))
+                    .unwrap()
+                    .call
+                    .shell_only()
+            );
+            assert!(
+                Request::decode(&request(
+                    method,
+                    json!({"entry":"headless","restart":true,"command":"x"})
+                ))
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn workspace_metadata_is_shell_only_and_exact_world() {
         let world = "00000000-0000-4000-8000-000000000001";

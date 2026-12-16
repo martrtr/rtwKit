@@ -15,6 +15,7 @@ type Inspection = { request: PermissionRequest; snapshot: Snapshot };
 type Kind = 'runtime' | 'origin' | 'secret';
 type Choice = { key: string; kind: Kind; value: string; label: string };
 const labels: Record<string, string> = {
+  'native-action': 'Use individually approved native actions',
   'http-request': 'Connect to servers', 'shared-credential-read': 'Use shared provider credentials',
   'published-preference-read': 'Read shared configuration', 'published-preference-write': 'Change shared settings for all worlds',
   'user-resource-read': 'Read selected files', 'background-task': 'Run background work',

@@ -1033,6 +1033,12 @@ impl State {
             Call::LivePolicy{scope_id,instance_id,component_id}=>serde_json::from_str(&host_result(runtime_policy::live_component_policy(scope_id,instance_id,component_id))?).map_err(|_|Failure::reject("invalid-stored-data"))?,
             Call::ApplyLivePolicy(change)=>{host_result(runtime_policy::apply_live_change(change))?;Value::Null}
             Call::GrantHttpOrigin {scope_id,instance_id,component_id,origin}=>{host_result(runtime_policy::grant_http_origin(scope_id,instance_id,component_id,origin))?;Value::Null}
+            Call::LauncherSettings=>match host_result(runtime_policy::launcher_settings())?{
+                None=>Value::Null,
+                Some(options)=>json!({"selected":options.selected,"approved":options.approved,"stale":options.stale}),
+            },
+            Call::SelectLauncher(entry,restart)=>{host_result(runtime_policy::select_launcher(entry,*restart))?;Value::Null}
+            Call::StopLauncher=>{host_result(runtime_policy::stop_launcher())?;Value::Null}
             Call::ListUi=>{
                 let mut active: Vec<_> = self.bundles.values().filter_map(|bundle| bundle.bound.as_ref().map(|bound|(bundle,bound))).collect();
                 active.sort_by(|(a,ab),(b,bb)| (&ab.owner.key.world_id,&a.descriptor.title,&ab.owner.key.instance_id,&ab.owner.key.component_id).cmp(&(&bb.owner.key.world_id,&b.descriptor.title,&bb.owner.key.instance_id,&bb.owner.key.component_id)));
@@ -1171,37 +1177,45 @@ impl State {
         let listener_handle = listener.handle;
         let port = listener.port;
         let selected = self.shell().map(|(_, bound)| bound.owner.clone());
-        if self.launched != selected {
+        let reopen = selected.is_some() && network::take_launch_request();
+        let changed = self.launched != selected;
+        if changed {
             let sockets: Vec<_> = self.sockets.keys().copied().collect();
             for socket in sockets {
                 self.close_socket(socket);
             }
             self.sessions = Sessions::default();
             self.launched = selected.clone();
-            if selected.is_some() && self.access == AccessMode::Local {
-                host::log(
-                    host::LogLevel::Info,
-                    &format!("Rintawa browser ready: http://127.0.0.1:{port}/"),
-                );
-            }
+        }
+        if (changed || reopen) && selected.is_some() && self.access == AccessMode::Local {
+            let _ = network::launch_ready(listener_handle, None);
+            host::log(
+                host::LogLevel::Info,
+                &format!("Rintawa browser ready: http://127.0.0.1:{port}/"),
+            );
         }
         self.sessions.expire(time);
         // One current operator bootstrap, renewed only after consumption/expiry.
         // Reauthentication keeps the session token; fresh bootstraps allow up to four sessions.
         if self.access == AccessMode::Private
             && selected.is_some()
-            && self.sessions.needs_bootstrap()
+            && (reopen || self.sessions.needs_bootstrap())
         {
             let Ok(token) = fresh() else {
                 return;
             };
             self.sessions.bootstrap(token.clone(), time);
-            host::log(
-                host::LogLevel::Info,
-                &format!(
-                    "Rintawa browser launch (private; do not share): http://127.0.0.1:{port}/#{token}"
-                ),
-            );
+            if matches!(
+                network::launch_ready(listener_handle, Some(&token)),
+                Ok(false)
+            ) {
+                host::log(
+                    host::LogLevel::Info,
+                    &format!(
+                        "Rintawa browser launch (private; do not share): http://127.0.0.1:{port}/#{token}"
+                    ),
+                );
+            }
         }
         for _ in 0..4 {
             match network::accept(listener_handle) {

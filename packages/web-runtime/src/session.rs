@@ -181,10 +181,9 @@ impl Sessions {
             if self.sessions.contains_key(&new_token) {
                 return Err("channel-closed");
             }
-            // Local mode can replace a disconnected session when a new tab
-            // opens. Never evict an active session or reuse its authority.
-            if access == AccessMode::Local
-                && self.sessions.len() >= MAX_SESSIONS
+            // Only a new admission can replace an idle session. Private mode
+            // has already verified the fresh bootstrap above.
+            if self.sessions.len() >= MAX_SESSIONS
                 && let Some(oldest) = self
                     .sessions
                     .iter()
@@ -542,6 +541,41 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fresh.token, "b");
+    }
+
+    #[test]
+    fn explicit_private_reopen_replaces_only_idle_sessions() {
+        let mut state = Sessions::default();
+        for n in 0..MAX_SESSIONS {
+            shell(
+                &mut state,
+                &format!("first-{n}"),
+                &format!("session-{n}"),
+                n as u64,
+                &format!("shell-{n}"),
+            );
+        }
+        state.bootstrap("again".into(), 0);
+        let open = |state: &mut Sessions, token: &str| {
+            state.authenticate(
+                AccessMode::Private,
+                token,
+                10,
+                0,
+                &owner(),
+                Ready {
+                    token: "new".into(),
+                    channel: "new-channel".into(),
+                },
+            )
+        };
+        assert!(open(&mut state, "again").is_err());
+        state.disconnect(1, 0);
+        assert!(open(&mut state, "expired").is_err());
+        assert!(open(&mut state, "again").is_ok());
+        assert!(!state.sessions.contains_key("session-1"));
+        assert!(state.sessions.contains_key("session-0"));
+        assert!(state.bootstrap.is_none());
     }
 
     #[test]
