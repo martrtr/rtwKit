@@ -1,13 +1,13 @@
 import { t, useLocale } from './i18n.ts';
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Caller, Client } from '@rintawa/bridge';
 import { DomainClient, observeResource } from '@rintawa/domain';
 import { Dialog, Icon } from '@rintawa/ui';
 import { messageEstimate, validLimits, type Limits, type ReplyUsage } from './context-usage';
 
-export function ContextMeter({ client, entries, draft, older, last, running, disabled, onSend }: {
+export function ContextMeter({ client, entries, draft, older, last, running, hasContent, disabled, onSend }: {
   client: Client | null; entries: { entryId: string; messageId: string; attribution: { name: string } | null; message: { role: string; text: string } }[]; draft: string; older: boolean;
-  last: { messageId: string | null; usage: ReplyUsage } | null; running: boolean; disabled: boolean; onSend: () => void;
+  last: { messageId: string | null; usage: ReplyUsage } | null; running: boolean; hasContent: boolean; disabled: boolean; onSend: () => void;
 }) {
   const locale = useLocale();
   const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
@@ -40,12 +40,23 @@ export function ContextMeter({ client, entries, draft, older, last, running, dis
   const used = (projected ?? history) + pending;
   const fill = limits?.contextTokens ? Math.min(100, 100 * (used + limits.responseTokens) / limits.contextTokens) : 0;
   return <>
-    <button type="button" className="context-readout" onClick={() => setOpen(true)} aria-label={t('Inspect context usage')} title={t('Inspect context usage')}>≈{compact.format(used)}</button>
-    <button type="button" className={'send-button' + (limits?.contextTokens ? ' metered' : '')}
-      style={{ '--context-fill': fill + '%' } as CSSProperties} onClick={onSend}
-      disabled={disabled} aria-label={running ? t('Stop') : t('Send')} title={running ? t('Stop') : t('Send')}>
-      {running ? '■' : <Icon name="send" size={18}/>}
-    </button>
+    <div className="composer-send">
+      <button type="button" className="context-ring" onClick={() => setOpen(true)}
+        aria-label={t('Inspect context usage')} aria-haspopup="dialog">
+        <svg viewBox="0 0 46 46" aria-hidden="true">
+          <circle className="context-ring-hit" cx="23" cy="23" r="19.5"/>
+          <circle className="context-ring-track" cx="23" cy="23" r="19.5"/>
+          {fill > 0 && <circle className="context-ring-fill" cx="23" cy="23" r="19.5"
+            pathLength={100} strokeDasharray={`${fill} 100`} transform="rotate(-90 23 23)"/>}
+        </svg>
+        <span className="context-readout" aria-hidden="true">≈{compact.format(used)}</span>
+      </button>
+      <button type="button" className={`send-button${running || hasContent ? ' emphasized' : ''}`}
+        onClick={onSend} disabled={disabled} aria-label={running ? t('Stop') : t('Send')}
+        title={running ? t('Stop') : t('Send')}>
+        {running ? '■' : <Icon name="send" size={18}/>}
+      </button>
+    </div>
     <Dialog open={open} title={t('Context usage')} onClose={() => setOpen(false)}>
       <dl className="context-totals">
         <dt>{t('Loaded conversation · estimate')}</dt><dd>{number.format(history)}</dd>

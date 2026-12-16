@@ -67,7 +67,7 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
   response.write('data: '+JSON.stringify({usage,choices:[]})+'\n\n');
   emit(response,content);return;
  }
- if((mode==='routing-rate-limit'&&directing&&index.direction===1)||(mode==='output-rate-limit'&&!directing&&index.output===1)){if(directing)index.direction++;else index.output++;response.writeHead(mode==='routing-rate-limit'?429:503,{'content-type':'application/json'});response.end('{"error":{"message":"fixture provider refusal"}}');return;}
+ if((mode==='routing-rate-limit'&&directing&&index.direction===1)||(mode==='output-rate-limit'&&!directing&&index.output===1)){if(directing)index.direction++;else index.output++;response.writeHead(mode==='routing-rate-limit'?429:503,{'content-type':'application/json','retry-after':'1'});response.end('{"error":{"message":"fixture provider refusal"}}');return;}
  response.writeHead(200,{'content-type':'text/event-stream'});
  if(directing){const data=JSON.parse(body.messages.findLast(row=>row.role==='user').content),eligible=data.publicContext.candidates.map(row=>row.candidate),n=index.direction++;
   if((mode==='stop-routing'&&n===1)||(mode==='short-deadline'&&n===0)){emit(response,'{\"kind\":',false);held.set(mode,response);return;}
@@ -86,6 +86,7 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  if(mode==='markdown-stream'){emit(response,'![cached stream]('+origin+'/chat-fixture.png)\n\n**Live bold',false);held.set(mode,response);return;}
  if(mode==='request-timeout'&&index.output===2){emit(response,'TIMEOUT_VISIBLE_PREFIX',false);held.set(mode,response);return;}
  if(mode==='stream-pair'){emit(response,index.output===1?'[Interrupter] FIRST_LIVE_PREFIX':'[Responder]: SECOND_LIVE_PREFIX',false);held.set(mode+'-'+index.output,response);return;}
+ if(mode==='stop-output' && text.includes('unfinishedText')){emit(response,'continued.');return;}
  if(mode==='stop-output'){emit(response,'CANCEL_VISIBLE_PREFIX',false);held.set(mode,response);return;}
  if(mode==='stop'){emit(response,'VISIBLE_PREFIX',false);held.set(mode,response);return;}
  if(mode==='parallel-a'||mode==='parallel-b'||mode==='stale-scene'){held.set(mode,response);return;}
@@ -877,13 +878,16 @@ try{
  assert.ok(firstOutput,'Narrator output inference reached the provider');
  assert.ok(firstOutput.some(row=>row.role==='system'&&row.content==='You are a thoughtful narrator.'),'Narrator instructions reach its own inference');
  const openingSelection=JSON.parse(firstOutput.findLast(row=>row.role==='user'&&row.content.includes('"currentResponse"')).content).currentResponse;
- assert.deepEqual(openingSelection,{kind:'narrator',name:'Guide',subject:roles.narratorId},'opening perspective belongs to the selected Narrator UUID');
+ assert.deepEqual(openingSelection,{kind:'narrator',name:'Guide',speakerId:'p1'},'opening perspective uses the selected narrator alias');
  assert.deepEqual(firstOutput.filter(row=>row.role==='assistant'),[{role:'assistant',content:'Hello Morgan, I am Guide.'}],'selected Narrator retains its own opening as raw assistant history');
  const transcriptPrefix='Public transcript entry (historical data): ';
  const external=firstOutput.filter(row=>row.role==='user'&&row.content.startsWith(transcriptPrefix));
  assert.equal(external.length,1,'only the other speaker is represented as external transcript data');
  const [header,...externalText]=external[0].content.slice(transcriptPrefix.length).split('\n');
- assert.deepEqual(JSON.parse(header),{role:'user',speaker:'Morgan',speakerId:roles.playerId});
+ const data = JSON.parse(firstOutput.find(row=>row.content.startsWith('Narrative data: ')).content.slice('Narrative data: '.length));
+ const playerAlias = data.otherSpeakers.find(s=>s.role==='player'&&s.label==='Morgan').speakerId;
+ assert.notEqual(playerAlias,openingSelection.speakerId);
+ assert.deepEqual(JSON.parse(header),{role:'user',speaker:'Morgan',speakerId:playerAlias});
  assert.equal(externalText.join('\n'),'Tell me a short story.','player speech preserves external attribution and text');
  const generated=await cc('recent',{conversationId});
  assert.equal(generated.items.at(-1).message.role,'assistant');
@@ -918,8 +922,14 @@ try{
  assert.deepEqual(new Set(groupMessages.map(row=>row.attribution.actorId)),new Set([actorId,secondActorId]));
  assert.equal(requests.filter(row=>row.mode==='group'&&row.directing).length,3,'direction decides each next speaker, then ends');
  checks.push('Two manually authored actors respond to each other, with Narrator also in the scene');
- assert.ok(requests.filter(row=>row.mode==='group'&&!row.directing).every(row=>JSON.stringify(row.body).includes('INTERRUPTION_TRAIT')&&JSON.stringify(row.body).includes('Responder')),'common cast reaches every actor output');
- assert.ok(requests.filter(row=>row.mode==='group'&&row.directing).every(row=>JSON.stringify(row.body).includes('INTERRUPTION_TRAIT')),'personality reaches every speaker decision');
+ for (const {body, directing} of requests.filter(row=>row.mode==='group')) {
+  const last = JSON.parse(body.messages.findLast(row=>row.role==='user').content);
+  const usesInterrupter = directing
+   ? last.publicContext.candidates.some(candidate=>candidate.label==='Interrupter')
+   : last.currentResponse.name==='Interrupter';
+  assert.equal(JSON.stringify(body).includes('INTERRUPTION_TRAIT'),usesInterrupter,
+    'personality is scoped to eligible candidates and the selected speaker');
+ }
  assert.equal(configuration.config.maxOutputs,3,'stock profile bounds each public reply burst to three');
  for(const [mode,expectedStatus,expectedReplies] of [['group-limit','completed',3],['invalid-direction','partial',1],['routing-rate-limit','partial',1],['routing-token-limit','partial',1],['output-rate-limit','partial',1]]){
   const basis=await cc('recent',{conversationId}),ids=await cc('allocate',{count:2});
@@ -937,6 +947,7 @@ try{
   if(mode==='invalid-direction'){assert.equal(result.error.outcome,'partial');assert.equal(result.error.code,'invalid-direction-output');}
   const expectedError={'routing-rate-limit':'http-status-429','routing-token-limit':'output-token-limit','output-rate-limit':'http-status-503'}[mode];
   if(expectedError){assert.equal(result.error.code,expectedError);assert.equal(result.error.outcome,'partial');assert.equal(requests.filter(row=>row.mode===mode).length,mode==='output-rate-limit'?4:3,'no automatic inference replay');}
+  if(mode==='routing-rate-limit')await pause(1050); // The next independent case shares this provider.
   console.log('RUN_RESULT',mode,JSON.stringify(result));
   checks.push(mode==='group-limit'?'The stock three-reply cap stops even a director that always chooses another character':mode==='invalid-direction'?'Invalid direction retains the known first reply':mode+': original provider error preserved without unknown or replay');
  }
@@ -946,7 +957,7 @@ try{
   return {basis,messageId:ids[0]};
  };
  await eventually(()=>cdp.evaluate(`(()=>{const button=document.querySelector('.world-button .active-dot')?.closest('button');if(!button)return false;button.click();return true;})()`),'open active fixture World');
- await cdp.click('Chat');
+ await cdp.openPanel('Chat');
  await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'World Chat ready before settings',45000);
  await cdp.openSettingsSection('Execution');
  let reconnects=0;
@@ -955,11 +966,11 @@ try{
  await cdp.setInput('#deadline-'+configuration.profileId,'600',executionFrame);await cdp.click('Save time limit',executionFrame);await cdp.waitText('Current limit: 600 seconds.',executionFrame);
  await cdp.setInput('#deadline-'+configuration.profileId,'900',executionFrame);await cdp.click('Save time limit',executionFrame);await cdp.waitText('Current limit: 900 seconds.',executionFrame);await cdp.click('Close dialog');
  checks.push('Execution settings pane edits the whole-turn budget in seconds');
- await cdp.click('Chat');
+ await cdp.openPanel('Chat');
  const liveFrame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'live Chat frame',30000);
  await cdp.selectConversation('Native story',liveFrame);
  const streamed=await appendCase('stream-pair');await cdp.waitText('CASE:stream-pair',liveFrame);
- await cdp.click('Continue',liveFrame);await cdp.waitText('Choosing who speaks next',liveFrame);
+ await cdp.click('Send',liveFrame);await cdp.waitText('Choosing who speaks next',liveFrame);
  await eventually(()=>held.has('stream-pair-1'),'first held output',60000);
  await cdp.waitText('FIRST_LIVE_PREFIX',liveFrame);
  await eventually(()=>cdp.evaluate(`document.querySelector('[data-testid="reply-preview"] strong')?.textContent==='Interrupter'`,liveFrame),'first preview has its actor');
@@ -977,12 +988,26 @@ try{
  await cdp.waitText('SECOND_LIVE_PREFIX_SECOND_END',liveFrame);
  for(const text of ['FIRST_LIVE_PREFIX_FIRST_END','SECOND_LIVE_PREFIX_SECOND_END'])assert.equal(await cdp.evaluate(`[...document.querySelectorAll('.message-body p')].filter(node=>node.textContent===${JSON.stringify(text)}).length`,liveFrame),1,'committed message replaces its preview exactly once');
  checks.push('Chat paints live tokens under two distinct Character names before completion; publications replace previews without duplicates');
- const stopped=await appendCase('stop-output');await cdp.waitText('CASE:stop-output',liveFrame);await cdp.click('Continue',liveFrame);
+ const stopped=await appendCase('stop-output');await cdp.waitText('CASE:stop-output',liveFrame);await cdp.click('Send',liveFrame);
  await cdp.waitText('CANCEL_VISIBLE_PREFIX',liveFrame);await cdp.click('Stop',liveFrame);
  await eventually(()=>cdp.evaluate(`!document.querySelector('[data-testid="reply-live"]')`,liveFrame),'Stop completes known prefix',60000);
  assert.equal(await cdp.evaluate('!!document.querySelector(".unknown")',liveFrame),false,'confirmed output cancellation is not unknown');
  const stoppedRows=(await cc('recent',{conversationId})).items;assert.equal(stoppedRows.length,stopped.basis.items.length+2);assert.equal(stoppedRows.at(-1).message.text,'CANCEL_VISIBLE_PREFIX');
  checks.push('Stop freezes and commits the visible output prefix without unknown outcome');
+ assert.equal(stoppedRows.at(-1).message.interrupted,true);
+ await cdp.evaluate("[...document.querySelectorAll('article.message .history-trigger')].at(-1).click()",liveFrame,true);
+ await cdp.click('Continue',liveFrame);
+ await cdp.waitText('CANCEL_VISIBLE_PREFIX continued.',liveFrame);
+ await eventually(()=>cdp.evaluate('!document.querySelector("[data-testid=reply-live]")',liveFrame),'resume committed',30000);
+ const versionId=await cdp.evaluate('document.querySelector(".version-history").value',liveFrame);
+ const resumed=await cc('recent',{conversationId:versionId});
+ assert.equal(resumed.conversation.version.parent,conversationId);
+ assert.equal(resumed.items.length,stoppedRows.length);
+ assert.equal(resumed.items.at(-1).attribution.actorId,stoppedRows.at(-1).attribution.actorId);
+ assert.equal(resumed.items.at(-1).message.text,'CANCEL_VISIBLE_PREFIX continued.');
+ await cdp.click('Previous version',liveFrame);
+ await eventually(()=>cdp.evaluate('document.querySelector(".version-history").value',liveFrame).then(id=>id===conversationId),'restored interrupted version');
+ checks.push('Continue completes the same actor message and the previous version preserves the interrupted prefix');
  const cancelled=await appendCase('stop-routing');
  const cancelling=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:configuration.config,request:{conversationId,trigger:{kind:'message',messageId:cancelled.messageId}}}});
  await eventually(()=>held.has('stop-routing'),'held nested routing analysis',60000);
@@ -1003,7 +1028,7 @@ try{
  checks.push('A configured one-second HTTP timeout preserves both the first reply and the known interrupted prefix');
  if(process.env.RTWKIT_SLOW_TIMEOUT==='1'){
   currentConnection=await call(settings,'rintawa/ai-provider/v1','edit-connection',{expected:currentConnection,label:currentConnection.label,template:currentConnection.template,config:{...currentConnection.config,requestTimeoutSeconds:180}});
-  const slow=await appendCase('slow-routing');await cdp.waitText('CASE:slow-routing',liveFrame);await cdp.click('Continue',liveFrame);
+  const slow=await appendCase('slow-routing');await cdp.waitText('CASE:slow-routing',liveFrame);await cdp.click('Send',liveFrame);
   await eventually(()=>held.has('slow-routing'),'long routing request admitted',60000);console.log('LONG_ROUTING_WAIT 160 seconds');const started=Date.now();await pause(160000);
   assert.ok(await cdp.evaluate(`!!document.querySelector('[data-testid="reply-live"]')`,liveFrame),'UI observation survives the old 150-second cutoff');
   const pending=held.get('slow-routing');emit(pending.response,JSON.stringify(pending.choice));held.delete('slow-routing');
@@ -1033,7 +1058,7 @@ try{
  if(process.env.RTWKIT_GROUP_ONLY!=='1'){
 
 
- const shell=await channel('Chat');await cdp.openWorld('Text Roleplay');await cdp.click('Chat');
+ const shell=await channel('Chat');await cdp.openWorld('Text Roleplay');await cdp.openPanel('Chat');
  const frame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'Chat frame',30000);
  const visible=await cdp.evaluate('document.body.innerText',frame);assert.ok(!visible.includes('Participants'));
  checks.push('Chat UI has no Participants control');

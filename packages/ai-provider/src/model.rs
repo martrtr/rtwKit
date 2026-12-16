@@ -45,7 +45,7 @@ impl Config {
             || self.base_url.chars().any(|c| c.is_control() || c == '\\')
             || !(1..=rintawa_inference_contracts::execution::MAX_REQUEST_TIMEOUT_MILLIS / 1000)
                 .contains(&self.request_timeout_seconds)
-            || !(1..=4096).contains(&self.max_output_tokens)
+            || !(1..=crate::preset::MAX_TOKENS).contains(&self.max_output_tokens)
             || !self.temperature.is_finite()
             || !(0.0..=2.0).contains(&self.temperature)
         {
@@ -402,7 +402,11 @@ mod tests {
         c = config();
         c.max_output_tokens = 0;
         assert!(c.validate().is_err());
-        c.max_output_tokens = 4097;
+        for limit in [4097, 8192, crate::preset::MAX_TOKENS] {
+            c.max_output_tokens = limit;
+            assert!(c.validate().is_ok());
+        }
+        c.max_output_tokens = crate::preset::MAX_TOKENS + 1;
         assert!(c.validate().is_err());
     }
 }

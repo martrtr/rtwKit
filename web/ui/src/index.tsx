@@ -47,8 +47,22 @@ export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: num
 export function Dialog({ open, title, onClose, children, headerActions }: { open: boolean; title: string; onClose: () => void; children: ReactNode; headerActions?: ReactNode }) {
   useLocale();
   const ref = useRef<HTMLDialogElement>(null);
+  const backdropPress = useRef(false);
+  function onBackdrop(event: React.MouseEvent<HTMLDialogElement>) {
+    if (event.target !== event.currentTarget) return false;
+    const rect = event.currentTarget.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX >= rect.right ||
+      event.clientY < rect.top || event.clientY >= rect.bottom;
+  }
   useEffect(() => { if (open && !ref.current?.open) ref.current?.showModal(); else if (!open) ref.current?.close(); }, [open]);
-  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}><header><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label={t('Close dialog')} onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
+  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
+    onPointerDownCapture={event => { backdropPress.current = event.button === 0 && onBackdrop(event); }}
+    onPointerCancel={() => { backdropPress.current = false; }}
+    onClick={event => {
+      const dismiss = backdropPress.current && onBackdrop(event);
+      backdropPress.current = false;
+      if (dismiss) onClose();
+    }}><header><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label={t('Close dialog')} onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
 }
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) { return <input {...props} className="rtw-input" />; }
 export function Status({ children, error = false }: { children: ReactNode; error?: boolean }) {

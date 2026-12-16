@@ -6,8 +6,13 @@ the sole owner of context membership; Character resolves members to native
 profiles. The stock Narrator workflow creates or forks a Scene and then attaches
 Chat history to the same item. A generic Chat may also exist without a Scene.
 
+Send an empty message to advance the scene. For a saved interrupted reply,
+choose **Continue** in its menu. Arrows switch between message variants.
+The header lists all versions, including deletions. Only **Fork here** creates
+a separate sidebar chat.
+
 The current conversation property is `rintawa.chat.conversation@2`
-(`title,lastEntryId,revision`). Attribution `rintawa.chat.attribution@2` stores a
+(`title,lastEntryId,revision`, optional `version`). Attribution `rintawa.chat.attribution@2` stores a
 Character UUID and a snapshot of its name. Generated replies may record the
 Narrator UUID and configuration revision in `generatedBy`. Renaming a Character
 never rewrites historical messages. No roster or role binding is persisted by
@@ -48,7 +53,9 @@ to an existing Scene item and returns a completed result on an exact repeat.
 `begin-ensure-attributed-append` provides an exact repeat for initial openings.
 Normal `begin-attributed-append` stores an immutable message and speaker snapshot
 atomically with the history link. `begin-fork` links retained immutable messages, including attachments,
-to a new Chat history; the Narrator workflow prepares the new Scene.
+to a new history. Narrator prepares the Scene. Implicit versions record
+`root`, `parent`, `action`, `target` and nullable `alternative` message ID.
+`resume` requires an interrupted assistant message at the current head.
 Source and capture formats are `rintawa.chat.source@4` and
 `rintawa.chat.capture@2`. Every source-window row contains a required nullable
 `attribution` with `subject` (actor UUID), `label` (immutable historical name),

@@ -93,8 +93,10 @@ pub fn window(
                 Ok(json!({"subject":a.actor_id,"label":a.name,"kind":a.kind}))
             })
             .transpose()?;
+        // source@4 exposes only the transcript fields, never Chat UI state.
         let row = json!({"entryId": entry.entry_id, "messageId": entry.message_id,
-                "message": message, "attribution": attribution});
+            "message": {"revision":message.revision, "role":message.role,
+                "text":message.text, "attachments":message.attachments}, "attribution": attribution});
         // `complete:true` is precisely one byte shorter than `false`.
         // Count its final row against the same exact original wire bound.
         if !budget.try_push(&row, MAX_REPLY + usize::from(entry.entry_id == head_id))? {
@@ -126,6 +128,7 @@ mod tests {
     fn body(text: String) -> (Message, Option<Attribution>) {
         (
             Message {
+                interrupted: false,
                 role: "user".into(),
                 revision: "1".into(),
                 text,
@@ -139,6 +142,7 @@ mod tests {
         let page = window(id(99), Some(id(3)), None, &rows(1, 3), |message_id| {
             let (mut message, _) = body("hello".into());
             message.role = "assistant".into();
+            message.interrupted = true;
             let attribution = (message_id != id(103)).then(|| Attribution {
                 kind: Kind::Actor,
                 actor_id: message_id,
@@ -149,6 +153,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(page["format"], "rintawa.chat.source@4");
+        assert!(page["items"][0]["message"].get("interrupted").is_none());
         assert_eq!(
             page["items"][0]["attribution"],
             json!({"subject":id(101),"label":"Same Name","kind":"actor"})

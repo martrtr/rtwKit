@@ -41,6 +41,7 @@ fn initial(config: Config) -> x::PolicyRequest {
         input_schema: INPUT.into(),
         input: json!(Input {
             requested_subject: None,
+            response_prefix: None,
             config,
             request: json!({"opaque":"destination"})
         }),
@@ -558,6 +559,7 @@ fn review_state(bindings: Vec<ContextBinding>) -> State {
     c.context = bindings;
     let mut state = State::new(Input {
         requested_subject: None,
+        response_prefix: None,
         config: c,
         request: Value::Null,
     })
@@ -2077,6 +2079,7 @@ fn direction_context_applicability_uses_final_eligible_subjects() {
         assert!(matches!(
             State::new(Input {
                 requested_subject: None,
+                response_prefix: None,
                 config: c.clone(),
                 request: Value::Null
             }),
@@ -2572,4 +2575,38 @@ fn independent_output_contributions_are_typed_and_turn_local() {
     );
     state.context.clear();
     assert_eq!(decode(&state), json!({"emotion":"joy"}));
+}
+
+#[test]
+fn resume_requires_one_eligible_speaker_and_publishes_the_joined_reply() {
+    let mut request = initial(config());
+    request.input["responsePrefix"] = json!("I was");
+    let input: Input = parse(&request.input).unwrap();
+    assert_eq!(State::new(input).unwrap_err(), "invalid-response-prefix");
+    request.input["requestedSubject"] = json!(Uuid::from_u128(2));
+    let reply = step(request.clone()).unwrap();
+    let r = result(&reply, SOURCE, captured());
+    let reply = advance(&mut request, reply, vec![r]);
+    let r = result(
+        &reply,
+        DIRECTION,
+        json!({"finish":false,"continueAfterReply":true,"subject":Uuid::from_u128(2),"attribution":{"label":"Ada"},"instruction":"Respond"}),
+    );
+    let reply = advance(&mut request, reply, vec![r]);
+    let x::Next::Calls { calls } = &reply.next else {
+        panic!()
+    };
+    let prompt = calls[0].input["messages"].to_string();
+    assert!(prompt.contains("I was") && !prompt.contains("Take the initiative"));
+    let r = result(&reply, INFERENCE, json!({"text":"waiting."}));
+    let reply = advance(&mut request, reply, vec![r]);
+    assert_eq!(operation(&reply), "revalidate");
+    let r = result(&reply, SOURCE, json!({"valid":true}));
+    let reply = advance(&mut request, reply, vec![r]);
+    let x::Next::Calls { calls } = &reply.next else {
+        panic!()
+    };
+    assert_eq!(calls[0].input["text"], "I was waiting.");
+    assert_eq!(prompt::join_response("Hi".into(), "Hi there"), "Hi there");
+    assert_eq!(prompt::join_response("Hi".into(), "!"), "Hi!");
 }

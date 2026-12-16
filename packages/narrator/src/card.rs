@@ -189,7 +189,7 @@ impl Analyze {
             self.inference = Some(Inference::with_limit(
                 analysis::messages(&self.source, &self.owners.definitions, &self.comment),
                 24000,
-                Some(1800),
+                None,
                 None,
                 GenerationClass::Interactive,
             )?);

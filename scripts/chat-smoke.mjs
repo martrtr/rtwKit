@@ -161,14 +161,14 @@ try{
   checks.push('atomic forks, shared-prefix editing, single deletion and truncation preserve original; stale/nonmember/collision/invalid-regeneration writes fail');
   checks.push('more than 32 referencing chats remain readable; direct entry proof rejects another chat membership');
   // Exercise the actual editor and sidebar, including a newly created chat beyond the first list page.
-  await cdp.evaluate('document.querySelector("article.message details summary").click()',panel);await cdp.click('Edit',panel);
-  await cdp.waitText('Edit message in a new chat',panel);await setValue('#replacement-message','Edited through actual Chat UI.',panel);await cdp.click('Save as new chat',panel);
+  await cdp.evaluate('document.querySelector("article.message .history-trigger").click()',panel);await cdp.click('Edit',panel);
+  await cdp.waitText('Edit message',panel);await setValue('.history-editor','Edited through actual Chat UI.',panel);await cdp.click('Save',panel);
   await cdp.waitText('Edited through actual Chat UI.',panel);await eventually(()=>cdp.evaluate('document.querySelectorAll("article.message").length===1',panel),'edited prefix only');
   const editedTitle=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',panel);
-  assert.match(editedTitle,/^Acceptance conversation · #[0-9A-F]{6}$/);
-  await cdp.selectConversation('Acceptance conversation',panel);await cdp.waitText('Saved through real WASM and SQL COMMIT.',panel);
+  assert.equal(editedTitle,'Acceptance conversation');
+  await cdp.click('Previous version',panel);await cdp.waitText('Saved through real WASM and SQL COMMIT.',panel);
   assert.equal((await cdp.body(panel)).includes('Edited through actual Chat UI.'),false);
-  checks.push('real editor selects separately listed chat with replacement; selecting original restores unchanged messages');
+  checks.push('editor retains one title and version arrows restore unchanged messages');
 
   await cdp.call('Page.reload');await cdp.waitShell();
   panel=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'Chat after reload');

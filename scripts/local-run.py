@@ -102,8 +102,10 @@ def package_inputs(kit, packages, metadata, files, env_key):
         directory = config.parent
         prefixes = common | {directory.relative_to(kit).as_posix() + '/', '.cargo/'}
         names = set(root_files)
-        if (directory / 'Cargo.toml').is_file():
-            prefixes |= closure(directory) | closure(kit / 'tools/componentize') | {'wit/'}
+        # Some RTWs wrap a workspace crate instead of owning a Cargo manifest.
+        crate = directory if (directory / 'Cargo.toml').is_file() else kit / 'crates' / directory.name
+        if (crate / 'Cargo.toml').is_file():
+            prefixes |= closure(crate) | closure(kit / 'tools/componentize') | {'wit/'}
         if (directory / 'package.json').is_file():
             prefixes |= {'web/bridge/src/', 'web/domain/src/', 'web/ui/src/'}
             names |= {'web/bridge/package.json', 'web/domain/package.json', 'web/ui/package.json', 'web/bridge/build.mjs'}

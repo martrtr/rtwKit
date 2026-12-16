@@ -35,7 +35,7 @@ export async function generateDraft<Key extends string>(
   let reply = await domain.request<Reply>('invoke', {
     runId: crypto.randomUUID(), callId:'generate', operation:'generate',
     inputSchema:'rintawa.inference.request@3',
-    input:{ messages, modelChoice:null, maxOutputTokens:1024, responseSchema:null },
+    input:{ messages, modelChoice:null, maxOutputTokens:null, responseSchema:null },
   });
   const operation = reply.operation;
   const deadline = performance.now() + 320000;

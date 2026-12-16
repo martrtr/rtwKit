@@ -18,6 +18,7 @@ pub enum Action {
     Delete,
     Truncate,
     Regenerate,
+    Resume,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -45,6 +46,31 @@ pub struct Fork {
     pub expected_message_revision: String,
     pub action: Action,
     pub replacement: Option<Replacement>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Version {
+    pub root: Uuid,
+    pub parent: Uuid,
+    pub target: Uuid,
+    pub alternative: Option<Uuid>,
+    pub action: Action,
+}
+
+impl Fork {
+    pub fn version(&self, source: &Conversation) -> Option<Version> {
+        (self.action != Action::Fork).then(|| Version {
+            root: source
+                .version
+                .as_ref()
+                .map_or(self.source_conversation_id, |v| v.root),
+            parent: self.source_conversation_id,
+            target: self.target_message_id,
+            alternative: self.replacement.as_ref().map(|r| r.message_id),
+            action: self.action,
+        })
+    }
 }
 
 /// Chat-owned, tagged source relation facts from one pinned World snapshot.
@@ -79,7 +105,7 @@ pub fn command_schemas() -> Vec<(&'static str, Value)> {
                 "targetEntryId":{"type":"string","format":"uuid"},
                 "targetMessageId":{"type":"string","format":"uuid"},
                 "expectedMessageRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},
-                "action":{"type":"string","enum":["fork","edit","delete","truncate","regenerate"]},
+                "action":{"type":"string","enum":["fork","edit","delete","truncate","regenerate","resume"]},
                 "replacement":{"type":["object","null"],"properties":{
                     "messageId":{"type":"string","format":"uuid"},
                     "text":{"type":"string","maxLength":model::MAX_MESSAGE_TEXT_BYTES},"attachments":model::attachments_schema()
@@ -146,7 +172,7 @@ pub fn retained(input: &Fork, entries: &[Entry]) -> Result<Vec<Uuid>, &'static s
             .iter()
             .map(|entry| entry.message_id)
             .collect(),
-        Action::Edit | Action::Truncate | Action::Regenerate => entries[..target]
+        Action::Edit | Action::Truncate | Action::Regenerate | Action::Resume => entries[..target]
             .iter()
             .map(|entry| entry.message_id)
             .collect(),
@@ -214,6 +240,13 @@ pub fn changes(
     if input.action == Action::Regenerate && target.role != "assistant" {
         return Err("invalid-request");
     }
+    if input.action == Action::Resume
+        && (source.last_entry_id != Some(input.target_entry_id)
+            || target.role != "assistant"
+            || !target.interrupted)
+    {
+        return Err("resume-unavailable");
+    }
     let messages = retained(input, entries)?;
     if messages.len() != command.entry_ids.len() {
         return Err("invalid-request");
@@ -240,6 +273,7 @@ pub fn changes(
                 return Err("item-exists");
             }
             let body = Message {
+                interrupted: false,
                 revision: "1".into(),
                 role: target.role.clone(),
                 text: value.text.clone(),
@@ -272,6 +306,7 @@ pub fn changes(
         changes.push(json!({"operation":"set-property","item":entry_id,"key":property("rintawa.chat.entry"),"data":{}}));
     }
     let conversation = Conversation {
+        version: input.version(source),
         title: input.title.clone(),
         last_entry_id: command.entry_ids.last().copied(),
         revision: "1".into(),
@@ -319,6 +354,7 @@ mod tests {
     }
     fn source(n: usize) -> Conversation {
         Conversation {
+            version: None,
             title: "Original".into(),
             last_entry_id: Some(entries(n).last().unwrap().entry_id),
             revision: "7".into(),
@@ -326,6 +362,7 @@ mod tests {
     }
     fn target(role: &str) -> Message {
         Message {
+            interrupted: false,
             revision: "1".into(),
             role: role.into(),
             text: "old".into(),
@@ -462,6 +499,35 @@ mod tests {
                         && r["data"]["role"] == "assistant")
             );
         }
+    }
+    #[test]
+    fn versions_keep_root_and_resume_requires_interrupted_assistant_head() {
+        let mut source = source(3);
+        source.version = input(Action::Delete, 0, 4).version(&source);
+        source.version.as_mut().unwrap().root = id(555);
+        let mut body = target("assistant");
+        let resume = |at, message: &Message| {
+            changes(
+                &command(Action::Resume, at, 3),
+                &source,
+                message,
+                &scanned(Action::Resume, at, 3),
+                false,
+                false,
+            )
+        };
+        assert_eq!(resume(2, &body), Err("resume-unavailable"));
+        body.interrupted = true;
+        assert_eq!(resume(1, &body), Err("resume-unavailable"));
+        let tx = resume(2, &body).unwrap();
+        let data = &changes_of(&tx).last().unwrap()["data"];
+        let version = &data["version"];
+        assert_eq!(version["root"], json!(id(555)));
+        assert_eq!(version["parent"], json!(id(1)));
+        assert_eq!(version["target"], json!(entries(3)[2].message_id));
+        assert_eq!(version["action"], "resume");
+        assert_eq!(data["lastEntryId"], json!(id(10_001)));
+        assert!(input(Action::Fork, 2, 3).version(&source).is_none());
     }
     #[test]
     fn repeated_body_references_are_distinct_transcript_entries() {

@@ -38,7 +38,7 @@ export function OpeningControls({client, conversationId, revision, entryId, mess
   if(!selection)return null;
   const index=selection.options.findIndex(o=>o.id===selection.marker.id);
   const select=(delta:number)=>onSelect(selection.options[(index+delta+selection.options.length)%selection.options.length].id);
-  return <div className="opening-controls" aria-label={t('Choose first greeting')}>
+  return <div className="opening-controls version-controls" aria-label={t('Choose first greeting')}>
     <Button aria-label={t('Previous greeting')} title={t('Previous greeting')} disabled={disabled} onClick={()=>select(-1)}>‹</Button>
     <span>{t('Greeting {index} / {count}', {index:index+1, count:selection.options.length})}</span>
     <Button aria-label={t('Next greeting')} title={t('Next greeting')} disabled={disabled} onClick={()=>select(1)}>›</Button>

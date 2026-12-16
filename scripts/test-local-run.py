@@ -94,11 +94,11 @@ class LocalRunTests(unittest.TestCase):
     def test_package_fingerprints_follow_local_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             kit = Path(directory).resolve()
-            locations = ['packages/chat', 'packages/web-ui', 'packages/tavern',
+            locations = ['packages/chat', 'packages/web-ui', 'packages/tavern', 'crates/tavern',
                          'crates/shared', 'crates/leaf', 'tools/registry-tool']
             for location in locations:
                 (kit / location).mkdir(parents=True)
-            for location in ('packages/chat', 'packages/tavern'):
+            for location in ('packages/chat', 'crates/tavern'):
                 (kit / location / 'Cargo.toml').touch()
             for location in ('packages/chat', 'packages/web-ui'):
                 (kit / location / 'package.json').touch()
@@ -108,13 +108,14 @@ class LocalRunTests(unittest.TestCase):
                  'dependencies': [{'path': str(kit / dependency)} for dependency in dependencies]}
                 for location, dependencies in (
                     ('packages/chat', ['crates/shared']), ('crates/shared', ['crates/leaf']),
-                    ('crates/leaf', []), ('packages/tavern', []), ('tools/registry-tool', []))]}
+                    ('crates/leaf', []), ('crates/tavern', []), ('tools/registry-tool', []))]}
             files = {'packages/chat/src/main.tsx': 'a', 'packages/web-ui/src/App.tsx': 'b',
                      'crates/leaf/src/lib.rs': 'c', 'web/ui/src/style.css': 'd',
                      'scripts/preview/Preview.tsx': 'e', 'Cargo.lock': 'f'}
             baseline = local.package_inputs(kit, configs, metadata, files, {})
             for name, affected in (
                     ('packages/chat/src/main.tsx', {'chat.rtw'}),
+                    ('crates/tavern/src/lib.rs', {'tavern.rtw'}),
                     ('packages/web-ui/src/App.tsx', {'web-ui.rtw'}),
                     ('crates/leaf/src/lib.rs', {'chat.rtw'}),
                     ('web/ui/src/style.css', {'chat.rtw', 'web-ui.rtw'}),

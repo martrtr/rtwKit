@@ -281,7 +281,7 @@ async function begin(c,message){
   turn++;const row={turn,mode,started:Date.now(),message};turns.push(row);
   await ready(c);
   if(message){await cdp.setInput('.composer textarea',message,c);await cdp.click('Send',c);}
-  else await cdp.click('Continue',c);
+  else await cdp.click('Send',c);
   return row;
 }
 async function assertMemoryCardsVisible(panelContext){
@@ -955,14 +955,14 @@ try{
     await shot('restarted-stopped-world-logo');
     await cdp.click('Start World');await cdp.waitText('Stop World');
     chat=await panel('.chat');await ready(chat);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.textContent==="Continue"&&!b.disabled)',chat),'restored execution ready',30000);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.getAttribute("aria-label")==="Send"&&!b.disabled)',chat),'restored execution ready',30000);
     log('Tab popup follows shared palette and stopped World package logo survives a cold Host restart without activation');
   }
   if(process.env.RTWKIT_RECOVERY_PANEL_SHELF==='1'){
     assert.ok(!externalCard,'shelf regression uses synthetic cards only');
     await verifyPanelShelf({cdp,shot,log});
     chat=await panel('.chat');await ready(chat);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.textContent==="Continue"&&!b.disabled)',chat),'reopened Chat execution ready',30000);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.getAttribute("aria-label")==="Send"&&!b.disabled)',chat),'reopened Chat execution ready',30000);
   }
   if(process.env.RTWKIT_RECOVERY_WORKSPACES==='1'){
     assert.ok(!externalCard,'workspace regression uses synthetic cards only');
@@ -992,7 +992,7 @@ try{
         cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();
       }});
     chat=await panel('.chat');await ready(chat);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.textContent==="Continue"&&!b.disabled)',chat),'restored Chat execution ready',30000);
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.getAttribute("aria-label")==="Send"&&!b.disabled)',chat),'restored Chat execution ready',30000);
   }
   if(process.env.RTWKIT_RECOVERY_ATLAS_NAV==='1'){
     assert.ok(!externalCard,'Atlas navigation uses an isolated synthetic fixture');
@@ -1087,17 +1087,18 @@ try{
   await shot('05-normal');log(normalCount+' visible streamed turns committed without duplicate previews');
   if(process.env.RTWKIT_RECOVERY_BRANCH_TITLES==='1'){
     const original=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',chat);
-    const titles=[];
+    const versions=[];
     for(let i=0;i<2;i++){
       turn++;const regen={turn,mode,started:Date.now(),message:'Regenerate'};turns.push(regen);
-      await cdp.evaluate('[...document.querySelectorAll("article.message details summary")].at(-1).click()',chat,true);
+      await cdp.evaluate('[...document.querySelectorAll("article.message .history-trigger")].at(-1).click()',chat,true);
       await cdp.click('Regenerate',chat);
       await observe(chat,regen);
       const title=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',chat);
-      assert.equal(title.slice(0,-10),original);assert.match(title,/ · #[0-9A-F]{6}$/);titles.push(title);
+      assert.equal(title,original);
+      versions.push(await cdp.evaluate('document.querySelector(".version-history").value',chat));
     }
-    assert.notEqual(titles[0],titles[1]);await shot('chat-branch-titles');
-    log('Consecutive real regenerations retain one short suffix: '+titles.join(', '));
+    assert.notEqual(versions[0],versions[1]);await shot('chat-versions');
+    log('Consecutive regenerations keep the title and create distinct versions');
   }
 
   if(process.env.RTWKIT_RECOVERY_RATE_COOLDOWN==='1'){
@@ -1362,8 +1363,8 @@ assert any(index>=64 and 'The copper key is inside the blue cup' in json.loads(d
   await shot('06-stopped');
   mode='normal';turn++;
   const regen={turn,mode,started:Date.now(),message:'Regenerate'};turns.push(regen);
-  await cdp.evaluate('[...document.querySelectorAll("article.message details summary")].at(-1).click()',chat,true);
-  await eventually(()=>cdp.evaluate(`(()=>{const menu=[...document.querySelectorAll("article.message details")].at(-1);const button=[...menu.querySelectorAll("button")].find(b=>b.textContent==="Regenerate");if(!menu.open||!button||button.disabled)return false;button.click();return true;})()`,chat,true),'Regenerate in the selected last message menu');
+  await cdp.evaluate('[...document.querySelectorAll("article.message .history-trigger")].at(-1).click()',chat,true);
+  await eventually(()=>cdp.evaluate(`(()=>{const menu=[...document.querySelectorAll("article.message .history-menu")].at(-1);const button=[...menu.querySelectorAll("button")].find(b=>b.textContent==="Regenerate");if(!menu.matches(":popover-open")||!button||button.disabled)return false;button.click();return true;})()`,chat,true),'Regenerate in the selected last message menu');
   await observe(chat,regen);log('Stop preserves prefix; Regenerate creates a working alternate reply');
   mark('reload and resume');
   const last=(await contents(chat)).at(-1);

@@ -236,7 +236,7 @@ impl Work {
                 Inference::with_limit(
                     batch.messages(),
                     24576,
-                    Some(2048),
+                    None,
                     None,
                     GenerationClass::Interactive,
                 )?

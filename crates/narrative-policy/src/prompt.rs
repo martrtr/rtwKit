@@ -91,6 +91,16 @@ fn after_speaker_header<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .and_then(|rest| rest.strip_prefix(':'))
         .map(str::trim_start)
 }
+pub(super) fn join_response(mut prefix: String, suffix: &str) -> String {
+    if suffix.starts_with(&prefix) {
+        return suffix.to_owned();
+    }
+    if prefix.ends_with(char::is_alphanumeric) && suffix.starts_with(char::is_alphanumeric) {
+        prefix.push(' ');
+    }
+    prefix.push_str(suffix);
+    prefix
+}
 pub(super) fn response_text<'a>(
     state: &State,
     text: &'a str,
@@ -724,7 +734,10 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             current["subject"] = selection["subject"].clone();
         }
         let mut direction = selection["instruction"].as_str().unwrap_or("").to_owned();
-        if state.requested_subject.is_some() {
+        if let Some(prefix) = &state.response_prefix {
+            current["unfinishedText"] = json!(prefix);
+            direction = "Continue the selected speaker’s unfinishedText from the exact interruption. Return only the missing continuation without repeating the prefix or starting another turn.".into();
+        } else if state.requested_subject.is_some() {
             direction.push_str(" Take the initiative. Start a new exchange in character, drawing on relevant recent observations and the current situation. Leave the other participants free to respond.");
         } else if latest_player {
             direction.push_str(" React to the player’s report as a report of the player’s own action, not an action you performed.");
@@ -747,7 +760,7 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
         let schema = response_schema(structured);
         let guard = if structured {
             let mut instructions = format!(
-                "{guard} Return JSON with the full reply in text. Use expression for the selected speaker’s visible or audible reaction, including when the narrator speaks in character. For purely environmental narration set expression to null. Use short tags, null for unused fields or groups, and null for expression when no cues apply. Voice rate and pitch are multipliers (1 is normal). Use custom for additional descriptive tags only."
+                "{guard} Return JSON with the requested output in text. Use expression for the selected speaker’s visible or audible reaction, including when the narrator speaks in character. For purely environmental narration set expression to null. Use short tags, null for unused fields or groups, and null for expression when no cues apply. Voice rate and pitch are multipliers (1 is normal). Use custom for additional descriptive tags only."
             );
             let hints = all
                 .iter()

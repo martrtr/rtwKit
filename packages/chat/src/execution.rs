@@ -346,6 +346,9 @@ pub fn publication_changes(
         message_exists,
         entry_exists,
     )?;
+    if p.interrupted {
+        tx["changes"][1]["data"]["interrupted"] = json!(true);
+    }
     if let Some(expression) = p.expression.as_ref().filter(|cue| !cue.is_empty()) {
         if p.interrupted {
             return Err("invalid-expression");
@@ -437,6 +440,7 @@ mod tests {
             }
         })).unwrap();
         let conversation = Conversation {
+            version: None,
             title: "Story".into(),
             last_entry_id: None,
             revision: "1".into(),

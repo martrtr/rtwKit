@@ -18,6 +18,10 @@ chooses three public replies, including Narrator. Every explicit message or
 Continue starts a new bounded run; direction or the run budget can end it
 earlier. Reaching the limit never starts another run automatically.
 
+To complete an interrupted reply, supply `responsePrefix`, an eligible
+`requestedSubject` and `maxOutputs: 1` in config. The policy requests only
+the suffix and revalidates before publishing the combined text.
+
 Data flows through source capture/pages, reference and eligibility contributors,
 direction contributors, direction, selected-subject contributors, inference,
 required source/contributor revalidation and guarded output. Only the destination

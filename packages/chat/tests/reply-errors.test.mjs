@@ -6,7 +6,7 @@ test('context changes explain what happened and how to continue', () => {
   const message=generationError('stale-context');
   assert.match(message,/scene or conversation changed/);
   assert.match(message,/unfinished reply was not saved/);
-  assert.match(message,/Use Continue/);
+  assert.match(message,/Send an empty message/);
   assert.doesNotMatch(message,/stale-context/);
 });
 test('provider failures preserve useful recovery guidance', () => {

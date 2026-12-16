@@ -71,6 +71,8 @@ pub struct Input {
         skip_serializing_if = "Option::is_none"
     )]
     pub requested_subject: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_prefix: Option<String>,
     pub config: Config,
     pub request: Value,
 }
@@ -115,6 +117,7 @@ struct ContextSource {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct State {
     requested_subject: Option<uuid::Uuid>,
+    response_prefix: Option<String>,
     config: Config,
     #[serde(skip)] // Already bounded by the owner wire reply; not part of context-state quota.
     preset: Value,
@@ -185,6 +188,14 @@ fn call(
 impl State {
     fn new(input: Input) -> Result<Self, &'static str> {
         let c = &input.config;
+        if let Some(prefix) = &input.response_prefix
+            && (input.requested_subject.is_none()
+                || c.max_outputs != 1
+                || prefix.trim().is_empty()
+                || prefix.len() >= 44 * 1024)
+        {
+            return Err("invalid-response-prefix");
+        }
         if x::encode(c)?.len() > 56 * 1024 {
             return Err("invalid-policy-config");
         }
@@ -224,6 +235,7 @@ impl State {
         };
         Ok(Self {
             requested_subject: input.requested_subject,
+            response_prefix: input.response_prefix,
             config: input.config,
             preset: Value::Null,
             preset_revision: Value::Null,
@@ -1376,6 +1388,18 @@ impl State {
                 ) {
                     Ok(text) => text,
                     Err(code) => return Ok(x::Next::Fail { code: code.into() }),
+                };
+                let joined;
+                let text = if let Some(prefix) = self.response_prefix.take() {
+                    if text.trim().is_empty() || text == prefix {
+                        return Ok(x::Next::Fail {
+                            code: "empty-answer".into(),
+                        });
+                    }
+                    joined = prompt::join_response(prefix, text);
+                    joined.as_str()
+                } else {
+                    text
                 };
                 if serde_json::to_vec(text)
                     .map_err(|_| "invalid-answer")?

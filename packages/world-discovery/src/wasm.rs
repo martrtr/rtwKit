@@ -720,7 +720,7 @@ impl Job {
                     self.inference = Some(inference::Inference::with_limit(
                         input,
                         8192,
-                        Some(512),
+                        None,
                         Some(response_schema(self.rows.len(), &self.definitions())),
                         rintawa_inference_contracts::execution::GenerationClass::Background,
                     )?);

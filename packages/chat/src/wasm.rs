@@ -1391,7 +1391,8 @@ fn exact_fork(input: &history::Fork) -> Result<bool, &'static str> {
     )?;
     let expected = history::retained(input, &source_entries)?;
     let actual = entries(input.conversation_id, None)?;
-    if target.title != input.title
+    if target.version != input.version(&source)
+        || target.title != input.title
         || target.revision != "1"
         || target.last_entry_id != actual.last().map(|entry| entry.entry_id)
         || actual

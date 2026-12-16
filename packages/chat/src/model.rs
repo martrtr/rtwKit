@@ -26,6 +26,8 @@ pub struct Append {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Conversation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<crate::history::Version>,
     pub title: String,
     pub last_entry_id: Option<Uuid>,
     #[serde(deserialize_with = "deserialize_revision")]
@@ -34,6 +36,8 @@ pub struct Conversation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
     #[serde(deserialize_with = "deserialize_revision")]
     pub revision: String,
     pub role: String,
@@ -159,6 +163,7 @@ pub fn create_changes(
         return Err("conflicting-initialization");
     }
     let data = Conversation {
+        version: None,
         title: input.title.clone(),
         last_entry_id: None,
         revision: "0".into(),
@@ -177,6 +182,7 @@ pub fn append_changes(
     entry_exists: bool,
 ) -> Result<Value, &'static str> {
     let message = Message {
+        interrupted: false,
         revision: "1".into(),
         role: "user".into(),
         text: input.text.clone(),
@@ -205,6 +211,15 @@ pub fn append_changes(
         return Err("stale-entry-id");
     }
     let mut updated = conversation.clone();
+    if let Some(version) = &mut updated.version
+        && conversation.revision == "1"
+        && matches!(
+            version.action,
+            crate::history::Action::Regenerate | crate::history::Action::Resume
+        )
+    {
+        version.alternative = Some(input.message_id);
+    }
     updated.last_entry_id = Some(input.entry_id);
     updated.revision = revision(&conversation.revision)?
         .checked_add(1)
@@ -223,12 +238,18 @@ pub fn property_schemas() -> Vec<(&'static str, u32, Value)> {
         (
             "rintawa.chat.conversation",
             2,
-            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"title":{"type":"string","minLength":1,"maxLength":256},"lastEntryId":{"type":["string","null"],"format":"uuid"}},"required":["title","revision","lastEntryId"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"title":{"type":"string","minLength":1,"maxLength":256},"version":{
+                "type":"object","properties":{
+                "root":{"type":"string","format":"uuid"},"parent":{"type":"string","format":"uuid"},
+                "target":{"type":"string","format":"uuid"},"alternative":{"type":["string","null"],"format":"uuid"},
+                "action":{"type":"string","enum":["edit","regenerate","resume","delete","truncate"]}},
+                "required":["root","parent","target","alternative","action"],"additionalProperties":false},
+                "lastEntryId":{"type":["string","null"],"format":"uuid"}},"required":["title","revision","lastEntryId"],"additionalProperties":false}),
         ),
         (
             "rintawa.chat.message",
             2,
-            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"role":{"type":"string","enum":["user","assistant"]},"text":{"type":"string"},"attachments":attachments_schema()},"required":["revision","role","text","attachments"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"interrupted":{"type":"boolean"},"role":{"type":"string","enum":["user","assistant"]},"text":{"type":"string"},"attachments":attachments_schema()},"required":["revision","role","text","attachments"],"additionalProperties":false}),
         ),
         (
             "rintawa.chat.entry",
@@ -267,6 +288,7 @@ mod tests {
             attachments: vec![item.clone()],
         };
         let c = Conversation {
+            version: None,
             title: "chat".into(),
             last_entry_id: None,
             revision: "0".into(),
@@ -294,6 +316,7 @@ mod tests {
         let tx = create_changes(&input, true, None).unwrap().unwrap();
         assert_eq!(tx["changes"].as_array().unwrap().len(), 1);
         let existing = Conversation {
+            version: None,
             title: "Story".into(),
             last_entry_id: Some(Uuid::from_u128(2)),
             revision: "1".into(),

@@ -14,7 +14,7 @@ owner operations.
 - One shared, structured inference proposes up to three previously unknown,
   literally evidenced names of present fictional characters or occupied
   locations, with public descriptions. It uses the selected inference
-  contract, at most 512 completion tokens. No tools, private psychology or
+  provider’s output token limit. No tools, private psychology or
   direct World storage from inference; empty results are normal. Exact
   normalized names are deduplicated against bounded owner catalogs.
 - A durable observation journal on the conversation stores the attempted
