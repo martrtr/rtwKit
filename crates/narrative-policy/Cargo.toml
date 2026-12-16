@@ -18,3 +18,4 @@ wit-bindgen = "=0.57.1"
 rintawa-execution-contracts = { path = "../execution-contracts" }
 
 rintawa-domain-operations = {path="../domain-operations"}
+rintawa-discovery-contracts = { path = "../discovery-contracts" }

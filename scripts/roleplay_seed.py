@@ -91,6 +91,13 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
     policy = {'source': 'source', 'context': context, 'direction': 'direction',
               'preset': 'preset', 'inference': 'inference', 'output': 'output', 'modelChoice': None,
               'maxOutputs': 3, 'allowUnattributed': False}
+    if 'world-discovery' in slots:
+        bind('introductions', 'world-discovery', 'rintawa.discovery', ['introduce'], 'effect',
+             'rintawa.discovery.introductions@1', 'rintawa.discovery.joined@1')
+        bind('perspective', 'world-discovery', 'rintawa.discovery', ['perspective'], 'read',
+             'rintawa.discovery.subject@1', 'rintawa.discovery.perspective@1')
+        policy['introductions'] = {'binding': 'introductions', 'perspective': 'perspective', 'actorKind': 'rintawa.character.actor',
+                                   'placeKind': 'rintawa.world-atlas.location'}
     if structured:
         policy['characterExpressions'] = True
     if tags:
@@ -180,7 +187,7 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
     if 'world-discovery' in slots:
         values.extend([
             ('world-discovery', ROOT, 'rintawa.discovery.policy@1', {'revision':'1','enabled':True}),
-            ('world-discovery', ROOT, 'rintawa.discovery.admission@1', acl([rule('world-discovery',['begin-set-enabled','begin-keep','begin-retire'],'ui')]))
+            ('world-discovery', ROOT, 'rintawa.discovery.admission@1', acl([rule('execution', ['introduce', 'perspective']), rule('world-discovery',['begin-set-enabled','begin-keep','begin-retire'],'ui')]))
         ])
         grants = {
             'character': rule('world-discovery',['begin-ensure-discovered']),

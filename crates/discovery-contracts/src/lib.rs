@@ -138,6 +138,51 @@ pub struct Page {
     pub next: Option<Uuid>,
 }
 
+/// Bounded public proposals from a committed narrator response. Only the
+/// discovery owner allocates IDs and decides which entities actually joined.
+pub mod introductions {
+    use super::*;
+    pub const OPERATION: &str = "introduce";
+    pub const INPUT: &str = "rintawa.discovery.introductions@1";
+    pub const OUTPUT: &str = "rintawa.discovery.joined@1";
+    pub const LIMIT: usize = 3;
+    pub const PERSPECTIVE: &str = "perspective";
+    pub const VIEW_INPUT: &str = "rintawa.discovery.subject@1";
+    pub const VIEW_OUTPUT: &str = "rintawa.discovery.perspective@1";
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Perspective {
+        pub enabled: bool,
+        pub after_entry_id: Option<Uuid>,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Proposal {
+        pub kind: String,
+        pub name: String,
+        pub description: String,
+        pub speak: bool,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Request {
+        pub conversation_id: Uuid,
+        pub entry_id: Uuid,
+        pub message_id: Uuid,
+        pub proposals: Vec<Proposal>,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct Speaker {
+        pub item_id: Uuid,
+        pub name: String,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

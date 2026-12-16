@@ -1,7 +1,7 @@
 //! World-owned default enrollment; initializes missing character state and sources.
 use crate::{
     automatic, cognition, extraction,
-    model::{self, Graph, Mutation, Result, SourceState, Subscription},
+    model::{self, Graph, Result, SourceState, Subscription},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ pub struct Enroll {
     pub conversation_id: Uuid,
     pub expected_policy_revision: String,
     pub captured: SourceState,
+    pub after_entry_id: Option<Uuid>,
 }
 pub fn policy(g: &impl Graph) -> Result<Option<Policy>> {
     let Some(v) = g.property(ROOT, POLICY)? else {
@@ -80,18 +81,12 @@ pub fn enroll(g: &impl Graph, c: Enroll) -> Result<Value> {
     if p.revision != c.expected_policy_revision {
         return Err("revision-conflict");
     }
-    let sub = Subscription::new(c.observer_id, c.conversation_id);
+    let mut sub = Subscription::new(c.observer_id, c.conversation_id);
+    sub.last_entry_id = c.after_entry_id;
     c.captured.validate(&sub)?;
     // Reuse the owner's existing snapshot uniqueness check; never mutate a
     // previously configured pair, including a paused one.
-    let mut tx = model::changes(
-        g,
-        Mutation::CreateSubscription {
-            subscription_id: c.subscription_id,
-            observer_id: c.observer_id,
-            conversation_id: c.conversation_id,
-        },
-    )?;
+    let mut tx = model::create_subscription(g, c.subscription_id, sub)?;
     tx["changes"].as_array_mut().unwrap().extend([
         model::set(
             c.subscription_id,
@@ -151,7 +146,7 @@ pub fn configure_schema() -> Value {
 pub fn enroll_schema() -> Value {
     obj(
         json!({"subscriptionId":id(),"observerId":id(),"conversationId":id(),"expectedPolicyRevision":rev(),
-          "captured":obj(json!({"format":{"const":model::FORMAT},"conversationId":id(),"headEntryId":{"oneOf":[id(),{"type":"null"}]}}))
+          "afterEntryId":{"oneOf":[id(),{"type":"null"}]}, "captured":obj(json!({"format":{"const":model::FORMAT},"conversationId":id(),"headEntryId":{"oneOf":[id(),{"type":"null"}]}}))
         }),
     )
 }
@@ -159,6 +154,7 @@ pub fn enroll_schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Mutation;
     use std::collections::BTreeMap;
     #[derive(Default)]
     struct Store(BTreeMap<(Uuid, String), Value>);
@@ -205,6 +201,7 @@ mod tests {
             observer_id: id(2),
             conversation_id: id(3),
             expected_policy_revision: "1".into(),
+            after_entry_id: None,
             captured: SourceState {
                 format: model::FORMAT.into(),
                 conversation_id: id(3),
@@ -212,6 +209,31 @@ mod tests {
             },
         }
     }
+    #[test]
+    fn discovered_observer_starts_at_first_encounter() {
+        let mut g = Store::default();
+        let tx = configure(
+            &g,
+            Configure {
+                expected_revision: None,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        apply(&mut g, tx);
+        let mut late = request();
+        late.after_entry_id = Some(id(5));
+        assert_eq!(enroll(&g, late), Err("source-unavailable"));
+        let mut first = request();
+        first.after_entry_id = Some(id(3));
+        let tx = enroll(&g, first).unwrap();
+        apply(&mut g, tx);
+        assert_eq!(
+            model::subscription(&g, id(1)).unwrap().last_entry_id,
+            Some(id(3))
+        );
+    }
+
     #[test]
     fn atomic_defaults_only_for_absent_pair_under_current_enabled_policy() {
         let mut g = Store::default();

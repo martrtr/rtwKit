@@ -25,6 +25,7 @@ fn config() -> Config {
         inference: "inference".into(),
         preset: None,
         output: "output".into(),
+        introductions: None,
         model_choice: Value::Null,
         max_outputs: 1,
         allow_unattributed: false,
@@ -1330,18 +1331,9 @@ fn group_transcript_is_historical_data_with_exact_own_perspective() {
         messages.to_string().matches("A new player action").count(),
         1
     );
-    assert!(
-        rows.last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("Do not repeat previous replies")
-    );
-    assert!(
-        rows.last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("Answer the actual request")
-    );
+    let guard = rows.last().unwrap()["content"].as_str().unwrap();
+    assert!(guard.contains("Never address yourself or repeat previous replies"));
+    assert!(guard.contains("Answer the actual request"));
 }
 
 #[test]
@@ -2609,4 +2601,331 @@ fn resume_requires_one_eligible_speaker_and_publishes_the_joined_reply() {
     assert_eq!(calls[0].input["text"], "I was waiting.");
     assert_eq!(prompt::join_response("Hi".into(), "Hi there"), "Hi there");
     assert_eq!(prompt::join_response("Hi".into(), "!"), "Hi!");
+}
+
+fn encounter_state() -> State {
+    let n = review_binding("narrator", false, Phase::Output);
+    let mut state = review_state(vec![n.clone()]);
+    state.discovery_enabled = true;
+    state.config.introductions = Some(Introductions {
+        binding: "discovery".into(),
+        perspective: "perspective".into(),
+        actor_kind: "example.person".into(),
+        place_kind: "example.site".into(),
+    });
+    state.config.max_outputs = 3;
+    state.merge_collection(&n,review_collection(vec![Contribution{id:"narrator".into(),schema:"rintawa.context.narrator@1".into(),revision:"0".into(),provenance:Value::Null,value:json!({"narratorId":Uuid::from_u128(2),"revision":"0","narratorName":"Ada","playerName":"Player","instructions":"","postHistoryInstructions":"","dialogueExamples":"","scenario":""})}])).unwrap();
+    state
+}
+
+#[test]
+fn only_narrator_can_introduce_speakers_and_places() {
+    let mut state = encounter_state();
+    let text = r#"У входа в «[Лису](place "гостиница")» [Стражник](speak "в синем") и [Вера](silent "кухарка"). ![a](speak) [map](https://example.org)"#;
+    let (plain, proposals) = state.narrator_introductions().unwrap().extract(text);
+    assert_eq!(
+        plain,
+        "У входа в «Лису» Стражник и Вера. ![a](speak) [map](https://example.org)"
+    );
+    assert_eq!(proposals.len(), 3);
+    assert_eq!(proposals[0].kind, "example.site");
+    assert_eq!(proposals[1].description, "в синем");
+    assert_eq!(proposals.iter().filter(|p| p.speak).count(), 1);
+    state.selection.as_mut().unwrap().subject = Some(Uuid::from_u128(3));
+    assert!(state.narrator_introductions().is_none());
+    state.selection.as_mut().unwrap().subject = Some(Uuid::from_u128(2));
+    state.response_prefix = Some("unfinished".into());
+    assert!(state.narrator_introductions().is_none());
+}
+
+#[test]
+fn introduction_waits_for_publication_and_checks_fresh_eligibility() {
+    let mut s = encounter_state();
+    s.stage = Stage::Inference;
+    s.selection.as_mut().unwrap().continue_after_reply = false;
+    let advance = |s: &mut State, schema: &str, value: Value| {
+        let r = x::CallResult {
+            id: format!("step-{}", s.sequence - 1),
+            status: x::Status::Completed,
+            output_schema: schema.into(),
+            value,
+            error: None,
+            receipt: Value::Null,
+        };
+        s.advance(&[r], false).unwrap()
+    };
+    let x::Next::Calls { calls } = advance(
+        &mut s,
+        INFERENCE,
+        json!({"text":"У ворот [Стражник](speak)."}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "revalidate");
+    let x::Next::Calls { calls } = advance(&mut s, SOURCE, json!({"valid":true})) else {
+        panic!()
+    };
+    assert_eq!(calls[0].input["text"], "У ворот Стражник.");
+    let x::Next::Calls { calls } = advance(
+        &mut s,
+        OUTPUT,
+        json!({"capture":"fresh","conversationId":Uuid::from_u128(4),"entryId":Uuid::from_u128(5),"messageId":Uuid::from_u128(6)}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "introduce");
+    assert_eq!(calls[0].input["proposals"][0]["name"], "Стражник");
+    let actor = Uuid::from_u128(7);
+    let x::Next::Calls { calls } = advance(
+        &mut s,
+        intro::OUTPUT,
+        json!({"speakers":[{"itemId":actor,"name":"Стражник"}]}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "capture");
+    assert_eq!(calls[0].input, json!({"capture":"fresh"}));
+    assert!(s.selection.is_none() && s.context.is_empty());
+    s.capture = Some(parse(&captured()).unwrap());
+    s.labels.insert(actor, "Стражник".into());
+    assert!(
+        matches!(s.plan_context(Phase::Direction).unwrap(),x::Next::Fail{code} if code=="subject-not-eligible")
+    );
+    s.eligible = Some(vec![actor]);
+    let x::Next::Calls { calls } = s.plan_context(Phase::Direction).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].input["subjects"], json!([actor]));
+}
+
+#[test]
+fn narrator_stops_at_marked_dialogue_and_respects_discovery_switch() {
+    let mut s = encounter_state();
+    let (plain, proposals) = s
+        .narrator_introductions()
+        .unwrap()
+        .extract("У ворот [Стражник](speak) кричит: — Эй! [Лада](silent)!");
+    assert_eq!(plain, "У ворот Стражник кричит.");
+    assert_eq!(proposals.len(), 1);
+    let (plain, _) = s
+        .narrator_introductions()
+        .unwrap()
+        .extract("[Стражник](speak) кричит. Его голос разносится по улице. \n\n— Эй, ты!");
+    assert_eq!(plain, "Стражник кричит. Его голос разносится по улице.");
+    s.discovery_enabled = false;
+    assert!(s.narrator_introductions().is_none());
+}
+
+#[test]
+fn perspective_keeps_first_sighting_before_direct_address_and_filters_older_pages() {
+    let mut s = review_state(vec![]);
+    s.stage = Stage::Perspective;
+    s.selection.as_mut().unwrap().instruction = "gate secret".into();
+    let row = |n, text: &str| json!({"entryId":Uuid::from_u128(n),"role":"user","text":text});
+    let older = [
+        row(1, "unheard"),
+        row(2, "outside-secret"),
+        row(3, "Boris hid the key"),
+    ];
+    s.older_history.push(std::rc::Rc::new(
+        older
+            .iter()
+            .map(|r| prompt::HistoryRow::parse(r).unwrap())
+            .collect(),
+    ));
+    s.capture.as_mut().unwrap().history.items =
+        vec![row(4, "Boris wipes the bar"), row(5, "Where is it?")];
+    let r = x::CallResult {
+        id: "step-0".into(),
+        status: x::Status::Completed,
+        output_schema: intro::VIEW_OUTPUT.into(),
+        value: json!({"enabled":false,"afterEntryId":Uuid::from_u128(2)}),
+        error: None,
+        receipt: Value::Null,
+    };
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    let sent = calls[0].input["messages"].to_string();
+    for expected in ["Boris hid the key", "Boris wipes the bar", "Where is it?"] {
+        assert!(sent.contains(expected), "{sent}");
+    }
+    for excluded in ["unheard", "outside-secret", "gate secret"] {
+        assert!(!sent.contains(excluded), "{sent}");
+    }
+}
+
+#[test]
+fn actor_question_only_transfers_to_one_other_eligible_actor_once() {
+    let mut s = encounter_state();
+    let narrator = Uuid::from_u128(2);
+    let lada = Uuid::from_u128(3);
+    let miron = Uuid::from_u128(4);
+    s.eligible = Some(vec![narrator, lada, miron]);
+    s.labels = [
+        (narrator, "Ada".into()),
+        (lada, "Лада".into()),
+        (miron, "Мирон".into()),
+    ]
+    .into();
+    s.selection.as_mut().unwrap().subject = Some(lada);
+    s.outputs = 1;
+    s.answer = Some("— Мирон, давай возьмём в залог его плащ.".into());
+    assert_eq!(s.exchange_recipient().unwrap().item_id, miron);
+    s.selection.as_mut().unwrap().continue_after_reply = false;
+    assert!(s.exchange_recipient().is_none());
+    for message in [
+        "Ada, стой?",
+        "Лада, что?",
+        "Вы видели Мирона?",
+        "Мирон, Лада, сколько?",
+        "Мирон, он здесь.",
+    ] {
+        s.answer = Some(message.into());
+        assert!(s.exchange_recipient().is_none(), "{message}");
+    }
+    s.answer = Some("*поднимает бровь* — Мирон, мы дадим ему флейту в долг?".into());
+    assert_eq!(s.exchange_recipient().unwrap().item_id, miron);
+    s.outputs = 2;
+    assert!(s.exchange_recipient().is_none());
+    s.outputs = 1;
+    s.labels.insert(lada, "Мирон".into());
+    assert!(s.exchange_recipient().is_none());
+    s.eligible = Some(vec![narrator]);
+    assert!(s.exchange_recipient().is_none());
+}
+
+#[test]
+fn repeated_and_new_speakers_keep_narrator_order_and_require_unique_eligible_names() {
+    let mut s = encounter_state();
+    let narrator = Uuid::from_u128(2);
+    let lida = Uuid::from_u128(3);
+    let courier = Uuid::from_u128(4);
+    s.labels = [(narrator, "Ada".into()), (lida, "Лида".into())].into();
+    s.eligible = Some(vec![narrator, lida]);
+    s.stage = Stage::Inference;
+    let r = x::CallResult {
+        id: "step-0".into(),
+        status: x::Status::Completed,
+        output_schema: INFERENCE.into(),
+        value: json!({"text":"[Лида](silent) и [Посыльный](speak) встречаются. [Лида](speak) кивает."}),
+        error: None,
+        receipt: Value::Null,
+    };
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "revalidate");
+    assert_eq!(
+        s.answer.as_deref(),
+        Some("Лида и Посыльный встречаются. Лида кивает.")
+    );
+    let new = intro::Speaker {
+        item_id: courier,
+        name: "Посыльный".into(),
+    };
+    assert!(s.resolve_speakers(vec![new.clone(), new.clone()]).is_err());
+    assert!(
+        s.resolve_speakers(vec![intro::Speaker {
+            item_id: lida,
+            name: "Посыльный".into()
+        }])
+        .is_err()
+    );
+    s.resolve_speakers(vec![new]).unwrap();
+    assert_eq!(
+        s.speakers.iter().map(|s| s.item_id).collect::<Vec<_>>(),
+        [lida, courier]
+    );
+    s.speakers.clear();
+    s.eligible = Some(vec![narrator]);
+    s.resolve_speakers(vec![]).unwrap();
+    assert!(s.speakers.is_empty());
+    s.eligible = Some(vec![narrator, lida, courier]);
+    s.labels.insert(courier, "лида".into());
+    s.resolve_speakers(vec![]).unwrap();
+    assert!(s.speakers.is_empty());
+}
+
+#[test]
+fn introduced_courier_can_call_out_to_a_present_actor_without_starting_a_loop() {
+    let mut s = encounter_state();
+    let narrator = Uuid::from_u128(2);
+    let lida = Uuid::from_u128(3);
+    let courier = Uuid::from_u128(4);
+    s.labels = [
+        (narrator, "Ada".into()),
+        (lida, "Лида".into()),
+        (courier, "Посыльный".into()),
+    ]
+    .into();
+    s.eligible = Some(vec![narrator, lida, courier]);
+    s.selection.as_mut().unwrap().subject = Some(courier);
+    s.selection.as_mut().unwrap().continue_after_reply = false;
+    s.requested_subject = Some(courier);
+    s.capture.as_mut().unwrap().history.items =
+        vec![json!({"role":"assistant","subject":narrator})];
+    s.outputs = 2;
+    for text in [
+        "*показывает конверт* — Лида! Вам письмо!",
+        "Лида, вы здесь?",
+    ] {
+        s.answer = Some(text.into());
+        assert_eq!(s.exchange_recipient().unwrap().item_id, lida);
+    }
+    s.speakers.push_back(intro::Speaker {
+        item_id: lida,
+        name: "Лида".into(),
+    });
+    assert!(s.exchange_recipient().is_none());
+    s.speakers.clear();
+    s.capture.as_mut().unwrap().history.items[0]["subject"] = json!(lida);
+    assert!(s.exchange_recipient().is_none());
+}
+
+#[test]
+fn a_quoted_destination_guides_narration_but_only_a_link_can_register_it() {
+    let mut s = encounter_state();
+    s.eligible = Some(vec![Uuid::from_u128(2), Uuid::from_u128(3)]);
+    s.capture.as_mut().unwrap().history.items =
+        vec![json!({"role":"user","text":"Захожу в трактир «Золотой гусь»."})];
+    let messages = prompt::messages(&mut s).unwrap().to_string();
+    assert!(messages.contains("Ignore mere mentions"));
+    assert_eq!(messages.matches("Золотой гусь").count(), 1);
+    let config = s.narrator_introductions().unwrap();
+    assert!(config.extract("Внутри тепло.").1.is_empty());
+    let (plain, proposals) =
+        config.extract("[В трактире «Золотой гусь»](place) за стойкой [Хозяин](speak).");
+    assert_eq!(plain, "В трактире «Золотой гусь» за стойкой Хозяин.");
+    assert_eq!(proposals[0].name, "Золотой гусь");
+    assert!(proposals[1].speak);
+    s.selection.as_mut().unwrap().subject = Some(Uuid::from_u128(3));
+    assert!(
+        !prompt::messages(&mut s)
+            .unwrap()
+            .to_string()
+            .contains("Ignore mere mentions")
+    );
+}
+
+#[test]
+fn generic_place_words_are_plain_text_but_roles_and_titles_are_preserved() {
+    let s = encounter_state();
+    let config = s.narrator_introductions().unwrap();
+    let (plain, proposals) = config.extract(
+        "[стражник](speak) у ворот [города](place). Вдали «[маяк](place)» и [京都](place).",
+    );
+    assert_eq!(plain, "стражник у ворот города. Вдали «маяк» и 京都.");
+    assert_eq!(
+        proposals
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["стражник", "маяк", "京都"]
+    );
+    assert!(proposals[0].speak);
+    assert_eq!(
+        config.extract(r#"[The inn "moss"](place)"#).1[0].name,
+        "moss"
+    );
 }

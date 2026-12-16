@@ -61,6 +61,8 @@ Source and capture formats are `rintawa.chat.source@4` and
 `attribution` with `subject` (actor UUID), `label` (immutable historical name),
 and `kind` (`player` or `actor`); null means genuinely unattributed. Attribution
 must match the message role. It participates in exact source revalidation.
+Execution history pages include each committed row's `entryId` so a policy
+can apply observer-specific history boundaries across pages.
 Capture `subjects` is empty; the current Chat item is
 returned in `contextRefs` for scene-cast collection by Character.
 

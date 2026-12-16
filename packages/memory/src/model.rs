@@ -427,6 +427,29 @@ pub fn changes(g: &impl Graph, m: Mutation) -> Result<Value> {
     }
     process_changes(g, m)
 }
+pub(crate) fn create_subscription(
+    g: &impl Graph,
+    subscription_id: Uuid,
+    pair: Subscription,
+) -> Result<Value> {
+    fresh(g, subscription_id)?;
+    // The pinned snapshot decides uniqueness for both manual and automatic subscriptions.
+    let mut after = None;
+    loop {
+        let ids = g.page(SUBSCRIPTION, after)?;
+        for id in &ids {
+            let s = subscription(g, *id)?;
+            if s.observer_id == pair.observer_id && s.conversation_id == pair.conversation_id {
+                return Err("duplicate-subscription");
+            }
+            after = Some(*id);
+        }
+        if ids.len() < PAGE as usize {
+            break;
+        }
+    }
+    Ok(json!({"changes":[create(subscription_id),set(subscription_id,SUBSCRIPTION,pair)]}))
+}
 pub(crate) fn process_changes(g: &impl Graph, m: Mutation) -> Result<Value> {
     let mut tx = Vec::new();
     match m {
@@ -445,30 +468,11 @@ pub(crate) fn process_changes(g: &impl Graph, m: Mutation) -> Result<Value> {
             observer_id,
             conversation_id,
         } => {
-            fresh(g, subscription_id)?;
-            // The pinned snapshot, not a live UI lookup, decides uniqueness.
-            let mut after = None;
-            loop {
-                let ids = g.page(SUBSCRIPTION, after)?;
-                for id in &ids {
-                    let s = subscription(g, *id)?;
-                    if s.observer_id == observer_id && s.conversation_id == conversation_id {
-                        return Err("duplicate-subscription");
-                    }
-                    after = Some(*id);
-                }
-                if ids.len() < PAGE as usize {
-                    break;
-                }
-            }
-            tx.extend([
-                create(subscription_id),
-                set(
-                    subscription_id,
-                    SUBSCRIPTION,
-                    Subscription::new(observer_id, conversation_id),
-                ),
-            ]);
+            return create_subscription(
+                g,
+                subscription_id,
+                Subscription::new(observer_id, conversation_id),
+            );
         }
         Mutation::SetEnabled {
             subscription_id,

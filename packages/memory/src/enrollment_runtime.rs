@@ -10,6 +10,7 @@ enum Phase {
     Members,
     Existing,
     Actor,
+    Perspective,
     CheckRoles,
     CheckMembers,
     Source,
@@ -51,6 +52,7 @@ pub(super) struct Worker {
     candidates: VecDeque<Uuid>,
     existing_after: Option<Uuid>,
     allocated: Option<Uuid>,
+    after_entry_id: Option<Uuid>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -258,10 +260,35 @@ impl Worker {
                         .as_str()
                         .is_some_and(|s| !s.trim().is_empty())
                 {
-                    self.phase = Phase::CheckRoles;
+                    self.after_entry_id = None;
+                    // An uninstalled optional contract is reported as Rejected.
+                    // A selected but unavailable owner must not expose earlier history.
+                    self.phase = match runtime_context::selected_providers("rintawa.discovery", 1) {
+                        Ok(peers) if peers.len() == 1 => Phase::Perspective,
+                        Ok(peers) if peers.is_empty() => Phase::CheckRoles,
+                        Err(runtime_context::Error::Rejected) => Phase::CheckRoles,
+                        _ => return Err("owner-unavailable"),
+                    };
                 } else {
                     return Err("invalid-actors");
                 }
+            }
+            Phase::Perspective => {
+                let observer = *self.candidates.front().ok_or("invalid-enrollment")?;
+                let Some(value) = owner_query(
+                    &mut self.query,
+                    "rintawa.discovery",
+                    1,
+                    "rintawa/discovery/v1",
+                    json!({"method":"perspective","subject":observer,"contextRefs":[conversation]}),
+                )?
+                else {
+                    return Ok(());
+                };
+                let view: discovery::introductions::Perspective =
+                    model::decode(value, "invalid-perspective")?;
+                self.after_entry_id = view.after_entry_id;
+                self.phase = Phase::CheckRoles;
             }
             Phase::CheckRoles => {
                 let Some(v) = owner_query(
@@ -321,6 +348,7 @@ impl Worker {
                     conversation_id: conversation,
                     expected_policy_revision: self.policy_revision.clone(),
                     captured,
+                    after_entry_id: self.after_entry_id,
                 };
                 self.ticket = Some(
                     world_data::submit(

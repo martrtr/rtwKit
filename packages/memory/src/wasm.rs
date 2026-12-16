@@ -326,6 +326,11 @@ fn owner_query(
             2,
             "rintawa/scenes/v2",
             Some("get-context-members")
+        ) | (
+            "rintawa.discovery",
+            1,
+            "rintawa/discovery/v1",
+            Some("perspective")
         )
     ) {
         return Err("invalid-request");

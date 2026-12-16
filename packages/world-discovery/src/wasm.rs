@@ -2,7 +2,8 @@
 //! exact selected owner APIs; this component only writes its own journal.
 use crate::{Descriptor, Evidence, interpret, journal::*, messages, response_schema};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rintawa_discovery_contracts as discovery;
+use rintawa_discovery_contracts::{self as discovery, introductions as intro};
+use rintawa_execution_contracts as x;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -250,6 +251,7 @@ impl Maintenance {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Recent,
+    Finished,
     SourceWindow,
     Scene,
     Contributors,
@@ -334,7 +336,14 @@ struct Contributor {
     owner: runtime_context::Principal,
     definition: Descriptor,
 }
+struct Foreground {
+    token: String,
+    request: intro::Request,
+    after_entry_id: Option<Uuid>,
+    speakers: Vec<intro::Speaker>,
+}
 struct Job {
+    foreground: Option<Foreground>,
     id: Uuid,
     step: Step,
     lane: Lane,
@@ -343,6 +352,7 @@ struct Job {
     checkpoint: Option<Checkpoint>,
     rows: Vec<Evidence>,
     captured_head: Option<Uuid>,
+    previous_head: Option<Uuid>,
     recent_fallback: Option<Value>,
     known: Vec<(String, String)>,
     providers: Option<Vec<runtime_context::Principal>>,
@@ -377,10 +387,12 @@ impl Job {
             Step::Recent
         };
         Ok(Self {
+            foreground: None,
             id,
             step,
             lane: Lane::default(),
             maintenance: Maintenance::default(),
+            previous_head: current.as_ref().and_then(|j| j.head),
             current,
             checkpoint: None,
             rows: vec![],
@@ -469,7 +481,8 @@ impl Job {
         self.step = Step::Contributors;
     }
     fn set_rows(&mut self, value: Value) -> Result<bool> {
-        let previous = self.current.as_ref().map(|j| j.head);
+        let previous = self.current.as_ref().and_then(|j| j.head);
+        self.previous_head = previous;
         let items = value["items"].as_array().ok_or("invalid-source-response")?;
         let mut rows = Vec::new();
         for item in items {
@@ -486,11 +499,13 @@ impl Job {
                     .ok_or("invalid-source-response")?
                     .to_owned(),
                 role: role.to_owned(),
-                text: message["text"]
-                    .as_str()
-                    .ok_or("invalid-source-response")?
-                    .to_owned(),
+                text: crate::observation_text(item)?.to_owned(),
             });
+        }
+        // Direct registration already handled the early encounter. Batch
+        // the passive scan normally without dropping the opening or backlog.
+        if self.current.is_some() && previous.is_none() && rows.len() < crate::MAX_WINDOW {
+            return Ok(false);
         }
         if let Some(selected) = crate::select_window(rows, previous)? {
             self.rows = selected;
@@ -520,6 +535,7 @@ impl Job {
             }
         }
         match self.step {
+            Step::Finished => return Ok(true),
             Step::Recent => {
                 if self
                     .current
@@ -544,6 +560,12 @@ impl Job {
                 else {
                     return Ok(false);
                 };
+                if let Some(foreground) = &mut self.foreground {
+                    foreground.after_entry_id = crate::encounter_boundary(&v)?;
+                    self.rows = vec![crate::introduced_entry(&foreground.request, &v)?];
+                    self.step = Step::Scene;
+                    return Ok(false);
+                }
                 let Some(head) = v["head"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
                     return Ok(true);
                 };
@@ -559,12 +581,12 @@ impl Job {
                 {
                     return Ok(true);
                 }
-                if self.current.as_ref().is_some_and(|j| j.head >= head) {
+                if self.current.as_ref().is_some_and(|j| j.head >= Some(head)) {
                     return Ok(true);
                 }
                 // When the visible recent page cannot contain the whole gap,
                 // ask the Chat owner for the captured forward source window.
-                let previous = self.current.as_ref().map(|j| j.head);
+                let previous = self.current.as_ref().and_then(|j| j.head);
                 let prior_visible = previous.is_some_and(|id| {
                     v["items"]
                         .as_array()
@@ -582,7 +604,7 @@ impl Job {
             }
             Step::SourceWindow => {
                 let captured = self.captured_head.ok_or("invalid-source-response")?;
-                let previous = self.current.as_ref().map(|j| j.head);
+                let previous = self.current.as_ref().and_then(|j| j.head);
                 match self.lane.read(CHAT,json!({"method":"source-window","conversationId":self.id,"format":"rintawa.chat.source@4","headEntryId":captured,"afterEntryId":previous}),now){
                     Ok(None)=>return Ok(false),
                     Ok(Some(v))=>{
@@ -666,7 +688,31 @@ impl Job {
                     if self.contributors.is_empty() {
                         return Err("no-discovery-contributors");
                     }
-                    self.start_analysis()?;
+                    if let Some(foreground) = &self.foreground {
+                        let proposals = foreground
+                            .request
+                            .proposals
+                            .iter()
+                            .map(|p| crate::Proposal {
+                                kind: p.kind.clone(),
+                                name: p.name.clone(),
+                                description: p.description.clone(),
+                                source_indices: vec![0],
+                            })
+                            .collect();
+                        let list = crate::qualify(
+                            proposals,
+                            &self.rows,
+                            &self.known,
+                            &self.definitions(),
+                        )?;
+                        if list.is_empty() {
+                            return Ok(true);
+                        }
+                        self.plan_entities(list)?;
+                    } else {
+                        self.start_analysis()?;
+                    }
                     return Ok(false);
                 }
                 let c = &self.contributors[self.contributor_index];
@@ -715,6 +761,11 @@ impl Job {
                 }
             }
             Step::Analyze => {
+                if !crate::has_evidence(&self.rows) {
+                    let old = self.current.as_ref().ok_or("journal-missing")?;
+                    self.commit(old.next(Phase::Idle, None)?, Step::Recent)?;
+                    return Ok(false);
+                }
                 if self.inference.is_none() {
                     let input = messages(&self.rows, &self.known, &self.definitions())?;
                     self.inference = Some(inference::Inference::with_limit(
@@ -736,21 +787,7 @@ impl Job {
                     Err(_) => Err("discovery-analysis-failed"),
                 };
                 match entities {
-                    Ok(list) if !list.is_empty() => {
-                        let ids = world_data::new_item_ids(list.len() as u32)
-                            .map_err(|_| "allocation-failed")?;
-                        if ids.len() != list.len() {
-                            return Err("allocation-failed");
-                        }
-                        let mut intents = Vec::new();
-                        for (id, e) in ids.into_iter().zip(list) {
-                            intents.push(Intent::from_entity(
-                                Uuid::parse_str(&id).map_err(|_| "allocation-failed")?,
-                                e,
-                            ));
-                        }
-                        self.commit(old.next(Phase::Applying { intents }, None)?, Step::Apply)?;
-                    }
+                    Ok(list) if !list.is_empty() => self.plan_entities(list)?,
                     other => {
                         let error = other.err().map(str::to_owned);
                         self.commit(old.next(Phase::Idle, error)?, Step::Recent)?;
@@ -767,7 +804,25 @@ impl Job {
                     .enumerate()
                     .find(|(_, i)| !matches!(i.stage, Stage::Done | Stage::Failed))
                 else {
-                    self.commit(old.next(Phase::Idle, old.error.clone())?, Step::Recent)?;
+                    let after = if let Some(foreground) = &mut self.foreground {
+                        for intent in intents {
+                            if intent.stage == Stage::Done
+                                && intent.attach_to_scene
+                                && foreground.request.proposals.iter().any(|p| {
+                                    p.speak && p.kind == intent.kind && p.name == intent.name
+                                })
+                            {
+                                foreground.speakers.push(intro::Speaker {
+                                    item_id: intent.item_id,
+                                    name: intent.name.clone(),
+                                });
+                            }
+                        }
+                        Step::Finished
+                    } else {
+                        Step::Recent
+                    };
+                    self.commit(old.next(Phase::Idle, old.error.clone())?, after)?;
                     return Ok(false);
                 };
                 self.index = index;
@@ -883,7 +938,9 @@ impl Job {
                 }
             }
             Step::AcquireJoin => {
-                if self.maintenance.acquire(now)? {
+                // The foreground effect is itself a step of the active execution.
+                // Background and recovered work still require the exclusive lease.
+                if self.foreground.is_some() || self.maintenance.acquire(now)? {
                     self.step = Step::Members;
                 }
             }
@@ -921,16 +978,18 @@ impl Job {
                 } else if self.step == Step::JoinReadPage {
                     self.failure("scene-membership-unconfirmed")?
                 } else {
-                    if self.maintenance.prepare_write(now)? {
+                    if self.foreground.is_some() || self.maintenance.prepare_write(now)? {
                         self.stage(Stage::Joining, Step::Join)?;
                     }
                 }
             }
             Step::Join => {
-                self.maintenance.valid(now)?;
+                if self.foreground.is_none() {
+                    self.maintenance.valid(now)?;
+                }
                 let intent = self.intent()?;
                 if self.op.is_none() {
-                    if !self.maintenance.prepare_write(now)? {
+                    if self.foreground.is_none() && !self.maintenance.prepare_write(now)? {
                         return Ok(false);
                     }
                     self.op = Some(OwnerOp::new(
@@ -950,6 +1009,43 @@ impl Job {
             }
         }
         Ok(false)
+    }
+    fn plan_entities(&mut self, list: Vec<crate::Entity>) -> Result<()> {
+        let ids = world_data::new_item_ids(list.len() as u32).map_err(|_| "allocation-failed")?;
+        if ids.len() != list.len() {
+            return Err("allocation-failed");
+        }
+        let mut intents = Vec::new();
+        for (id, e) in ids.into_iter().zip(list) {
+            let mut intent =
+                Intent::from_entity(Uuid::parse_str(&id).map_err(|_| "allocation-failed")?, e);
+            intent.after_entry_id = if let Some(foreground) = &self.foreground {
+                foreground.after_entry_id
+            } else {
+                let mut preceding = self
+                    .rows
+                    .iter()
+                    .rev()
+                    .filter(|r| r.entry_id < intent.evidence[0].entry_id)
+                    .peekable();
+                if preceding.peek().is_some_and(|r| r.role == "user") {
+                    preceding.next();
+                }
+                preceding.next().map(|r| r.entry_id).or(self.previous_head)
+            };
+            intents.push(intent);
+        }
+        let phase = Phase::Applying { intents };
+        let next = match &self.current {
+            Some(journal) => journal.next(phase, None)?,
+            None => Journal {
+                revision: "1".into(),
+                head: None,
+                phase,
+                error: None,
+            },
+        };
+        self.commit(next, Step::Apply)
     }
     fn start_analysis(&mut self) -> Result<()> {
         let head = self
@@ -972,7 +1068,7 @@ impl Job {
         self.commit(
             Journal {
                 revision: revision.to_string(),
-                head,
+                head: Some(head),
                 phase: Phase::Analyzing,
                 error: None,
             },
@@ -1185,6 +1281,8 @@ struct State {
     dirty: std::collections::VecDeque<Uuid>,
     last_error: Option<String>,
     reviews: Operations<Review>,
+    calls: Operations<(), (u64, Value)>,
+    call_declaration: Option<u64>,
     task: Option<u64>,
     declaration: Option<u64>,
     replies: replies::Replies,
@@ -1194,6 +1292,25 @@ struct State {
     next_scan: u64,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
+fn perspective(input: &Value) -> Result<Value> {
+    let subject = decode(input["subject"].clone())?;
+    let refs: Vec<Uuid> = decode(input["contextRefs"].clone())?;
+    let after_entry_id = provenance(subject)?
+        .filter(|p| p.intent.item_id == subject && refs.contains(&p.conversation_id))
+        .and_then(|p| p.intent.after_entry_id);
+    Ok(json!(intro::Perspective {
+        enabled: policy()?.is_some_and(|p| p.enabled),
+        after_entry_id
+    }))
+}
+fn completed(speakers: Vec<intro::Speaker>, error: Option<&str>) -> Value {
+    let value = json!({"speakers":speakers,"error":error});
+    json!(x::ProviderReply::completed(
+        intro::OUTPUT,
+        value.clone(),
+        value
+    ))
+}
 impl State {
     fn tick(&mut self, now: u64) {
         // Notifications are hints only. They schedule an exact owner read
@@ -1243,22 +1360,39 @@ impl State {
                 let _ = self.reviews.finish(&token, result);
             }
         }
+        self.calls.retain_terminal(|(expires, _)| *expires > now);
         if let Some(job) = self.job.as_mut() {
-            match job.tick(now) {
-                Ok(false) => return,
-                Ok(true) => {
-                    if let Some(journal) = &job.current {
-                        self.last_error = journal.error.clone();
-                    }
-                    self.job = None;
-                    return;
-                }
-                Err(error) => {
-                    self.last_error = Some(error.into());
-                    self.job = None;
-                    return;
-                }
+            let outcome = job.tick(now);
+            if matches!(outcome, Ok(false)) {
+                return;
             }
+            let mut job = self.job.take().unwrap();
+            self.last_error = outcome
+                .err()
+                .map(str::to_owned)
+                .or_else(|| job.current.as_ref().and_then(|j| j.error.clone()));
+            if let Some(foreground) = job.foreground.take() {
+                let reply = match outcome {
+                    Ok(_) => completed(foreground.speakers, self.last_error.as_deref()),
+                    Err(code) => json!(x::ProviderReply {
+                        status: x::Status::Failed,
+                        operation: None,
+                        output_schema: intro::OUTPUT.into(),
+                        value: Value::Null,
+                        receipt: Value::Null,
+                        progress: vec![],
+                        next: None,
+                        error: Some(x::Failure {
+                            code: code.into(),
+                            outcome: x::Outcome::Unknown
+                        })
+                    }),
+                };
+                let _ = self
+                    .calls
+                    .finish(&foreground.token, (now.saturating_add(120000), reply));
+            }
+            return;
         }
         if self.dirty.is_empty() && now < self.next_scan {
             return;
@@ -1298,6 +1432,115 @@ impl State {
             }
         }
     }
+    fn execution_call(
+        &mut self,
+        p: &runtime_context::Principal,
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<Value> {
+        let who = caller(p);
+        let pending = |token: &str| json!({"status":"pending","operation":token,"outputSchema":intro::OUTPUT,"value":null,"error":null,"receipt":null,"progress":[],"next":null});
+        match x::decode::<x::ProviderRequest>(bytes)? {
+            x::ProviderRequest::Describe => {
+                Ok(json!({"contract":"rintawa.execution-call@1","operations":[{
+                    "operation":intro::OPERATION,"inputSchema":intro::INPUT,"outputSchema":intro::OUTPUT,
+                    "effect":"effect","examples":[],"preconditions":["committed narrator entry at current head"],"limits":{"entities":intro::LIMIT}
+                },{
+                    "operation":intro::PERSPECTIVE,"inputSchema":intro::VIEW_INPUT,"outputSchema":intro::VIEW_OUTPUT,
+                    "effect":"read","examples":[],"preconditions":[],"limits":{}
+                }]}))
+            }
+            x::ProviderRequest::Invoke {
+                operation,
+                input_schema,
+                input,
+                ..
+            } => {
+                if operation == intro::PERSPECTIVE && input_schema == intro::VIEW_INPUT {
+                    if !admission::permits(CONTRACT, p, &operation) {
+                        return Err("access-denied");
+                    }
+                    return Ok(json!(x::ProviderReply::completed(
+                        intro::VIEW_OUTPUT,
+                        perspective(&input)?,
+                        Value::Null
+                    )));
+                }
+                if operation != intro::OPERATION || input_schema != intro::INPUT {
+                    return Err("unsupported-operation");
+                }
+                if !admission::permits(CONTRACT, p, &operation) {
+                    return Err("access-denied");
+                }
+                if !policy()?.is_some_and(|p| p.enabled) {
+                    return Ok(completed(vec![], None));
+                }
+                let request: intro::Request = decode(input)?;
+                if !(1..=intro::LIMIT).contains(&request.proposals.len()) {
+                    return Err("invalid-introductions");
+                }
+                // A chat notification may already have started a read of this
+                // head. Yield only speculative reads, never a paid or durable step.
+                if let Some(job) = &self.job {
+                    if job.foreground.is_some()
+                        || job.checkpoint.is_some()
+                        || job.resume_apply
+                        || !matches!(
+                            job.step,
+                            Step::Recent
+                                | Step::SourceWindow
+                                | Step::Scene
+                                | Step::Contributors
+                                | Step::Catalogs
+                        )
+                    {
+                        return Err("discovery-busy");
+                    }
+                    self.next_scan = now;
+                }
+                let mut job = Job::new(request.conversation_id, now)?;
+                if job
+                    .current
+                    .as_ref()
+                    .is_some_and(|j| !matches!(j.phase, Phase::Idle))
+                {
+                    return Err("discovery-busy");
+                }
+                let token =
+                    URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
+                self.calls
+                    .admit(token.clone(), who, ())
+                    .map_err(|_| "limit-exceeded")?;
+                job.foreground = Some(Foreground {
+                    token: token.clone(),
+                    request,
+                    after_entry_id: None,
+                    speakers: vec![],
+                });
+                self.job = Some(job);
+                Ok(pending(&token))
+            }
+            x::ProviderRequest::Status { operation, .. } => Ok(self
+                .calls
+                .status(&operation, &who)
+                .map_err(|_| "invalid-operation")?
+                .map(|(_, reply)| reply.clone())
+                .unwrap_or_else(|| pending(&operation))),
+            x::ProviderRequest::Cancel { operation, .. } => {
+                self.calls
+                    .status(&operation, &who)
+                    .map_err(|_| "invalid-operation")?;
+                // Already admitted owner writes reconcile. The stopped policy cannot schedule a reply.
+                Ok(json!({"status":"requested"}))
+            }
+            x::ProviderRequest::Release { operation } => {
+                self.calls
+                    .release(&operation, &who)
+                    .map_err(|_| "invalid-operation")?;
+                Ok(json!({}))
+            }
+        }
+    }
     fn dispatch(
         &mut self,
         principal: &runtime_context::Principal,
@@ -1310,6 +1553,7 @@ impl State {
             Some("describe") => Ok(
                 json!({"policy":policy()?,"contract":"rintawa.discovery@1","processing":self.job.is_some(),"lastError":self.last_error}),
             ),
+            Some("perspective") => perspective(&v),
             Some("get-journal") => Ok(json!(journal(decode(v["conversationId"].clone())?)?)),
             Some("list") => {
                 let cursor = v["after"].as_str();
@@ -1569,6 +1813,26 @@ impl exports::rintawa::engine::task_handler::Guest for Component {
         STATE.with_borrow_mut(|s| {
             if s.task != Some(task) {
                 return;
+            }
+            if s.call_declaration.is_none() {
+                s.call_declaration = transport::declare_polled(x::CALL).ok();
+            }
+            if let Some(d) = s.call_declaration {
+                for _ in 0..4 {
+                    if !s.replies.flush() {
+                        break;
+                    }
+                    let Ok(Some(q)) = transport::next_query(d) else {
+                        break;
+                    };
+                    let v = match s.execution_call(&q.caller, &q.payload, now) {
+                        Ok(value) => json!({"ok":true,"value":value}),
+                        Err(code) => json!({"ok":false,"error":{"code":code}}),
+                    };
+                    if !s.replies.send(q.handle, Some(v.to_string().as_bytes())) {
+                        break;
+                    }
+                }
             }
             s.tick(now);
             let Some(d) = s.declaration else {

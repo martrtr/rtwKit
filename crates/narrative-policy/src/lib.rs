@@ -1,10 +1,13 @@
 //! Dataflow policy over opaque captures and generic, owner-produced facts.
-//! No domain API calls, domain DTOs, package identities, or persistent state.
+//! Optional discovery handoffs use owner contracts, without package identities or storage access.
 use rintawa_execution_contracts as x;
 use rintawa_inference_contracts::execution::{INFERENCE, INFERENCE_INPUT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod introductions;
+pub use introductions::Introductions;
+use rintawa_discovery_contracts::introductions as intro;
 pub const INPUT: &str = "rintawa.narrative.request@1";
 pub use x::context::*;
 
@@ -48,6 +51,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introductions: Option<Introductions>,
     /// AI owner validates this opaque choice. Never an endpoint or API key.
     pub model_choice: Value,
     pub max_outputs: u32,
@@ -90,10 +95,12 @@ enum Stage {
     ReferencePage,
     DirectionContext,
     Direction,
+    Perspective,
     OutputContext,
     Inference,
     Revalidate,
     Publish,
+    Introduce,
     Done,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -140,6 +147,10 @@ struct State {
     omitted: Vec<String>,
     selection: Option<Selection>,
     answer: Option<String>,
+    discovery_enabled: bool,
+    proposals: Vec<intro::Proposal>,
+    after_entry_id: Option<uuid::Uuid>,
+    speakers: std::collections::VecDeque<intro::Speaker>,
     #[serde(default)]
     structured_reply: bool,
     #[serde(default)]
@@ -201,6 +212,7 @@ impl State {
         }
         if c.max_outputs == 0
             || c.max_outputs > 4
+            || c.introductions.as_ref().is_some_and(|i| !i.valid())
             || c.context.len() > 64
             || c.custom_expressions.len() > 64
             || c.custom_expressions
@@ -255,6 +267,10 @@ impl State {
             omitted: vec![],
             selection: None,
             answer: None,
+            discovery_enabled: false,
+            proposals: vec![],
+            after_entry_id: None,
+            speakers: Default::default(),
             structured_reply: false,
             expression: None,
             interrupted: false,
@@ -783,6 +799,11 @@ impl State {
                 .eligible
                 .as_ref()
                 .unwrap_or(&self.capture.as_ref().unwrap().subjects.items);
+            if let Some(speaker) = self.speakers.front()
+                && (self.labels.get(&id) != Some(&speaker.name) || speaker.item_id != id)
+            {
+                return Err("stale-introduction");
+            }
             if !eligible.contains(&id) {
                 return Ok(x::Next::Fail {
                     code: "subject-not-eligible".into(),
@@ -1020,6 +1041,13 @@ impl State {
                     input,
                 )
             }
+            Stage::Perspective => call(
+                id,
+                &self.config.introductions.as_ref().unwrap().perspective,
+                intro::PERSPECTIVE,
+                intro::VIEW_INPUT,
+                json!({"subject":self.selection.as_ref().unwrap().subject,"contextRefs":self.capture.as_ref().unwrap().context_refs.items}),
+            ),
             Stage::Revalidate => return self.validation_barrier(),
             Stage::Publish => {
                 let selection = self.selection.as_ref().unwrap();
@@ -1105,6 +1133,26 @@ impl State {
             return self.plan_context(Phase::Candidates);
         };
         self.plan()
+    }
+    fn recapture(&mut self) {
+        if let Some(speaker) = self.speakers.front() {
+            self.requested_subject = Some(speaker.item_id);
+        }
+        self.capture = None;
+        self.context.clear();
+        self.eligible = None;
+        self.labels.clear();
+        self.related_refs.clear();
+        self.reference_pages.clear();
+        self.required_captures.clear();
+        self.context_cursor = 0;
+        self.selection = None;
+        self.after_entry_id = None;
+        self.discovery_enabled = false;
+        self.answer = None;
+        self.expression = None;
+        self.structured_reply = false;
+        self.stage = Stage::Capture;
     }
     fn advance(&mut self, results: &[x::CallResult], stop: bool) -> Result<x::Next, &'static str> {
         if stop && self.preflight {
@@ -1329,6 +1377,7 @@ impl State {
                     if let Some(label) = s.subject.and_then(|id| self.labels.get(&id)) {
                         s.attribution = json!({"label":label});
                     }
+                    let perspective = self.config.introductions.is_some() && s.subject.is_some();
                     self.selection = Some(s);
                     self.context.retain(|source| {
                         matches!(
@@ -1336,8 +1385,32 @@ impl State {
                             Phase::Candidates | Phase::References | Phase::Direction
                         )
                     });
-                    return self.plan_context(Phase::Output);
+                    if perspective {
+                        self.stage = Stage::Perspective;
+                    } else {
+                        return self.plan_context(Phase::Output);
+                    }
                 }
+            }
+            Stage::Perspective => {
+                let view: intro::Perspective =
+                    parse(ok_result(self.single(results)?, intro::VIEW_OUTPUT)?)?;
+                self.discovery_enabled = view.enabled;
+                if let Some(after) = view.after_entry_id {
+                    self.after_entry_id = Some(after);
+                    self.capture.as_mut().unwrap().history.items.retain(|row| {
+                        row["role"] == "data"
+                            || row["entryId"]
+                                .as_str()
+                                .and_then(|id| id.parse::<uuid::Uuid>().ok())
+                                .is_some_and(|id| id > after)
+                    });
+                    // A router sees the whole scene. Its free-text focus could
+                    // repeat information from before this actor arrived.
+                    self.selection.as_mut().unwrap().instruction =
+                        "Respond to the latest visible event.".into();
+                }
+                return self.plan_context(Phase::Output);
             }
             Stage::OutputContext => {
                 if let Err(code) = self.contexts(Phase::Output, results) {
@@ -1378,6 +1451,17 @@ impl State {
                     };
                     self.expression = decoded.1;
                     decoded.0.as_str()
+                } else {
+                    text
+                };
+                // A leading [Name](speak) is a narrative link, not a
+                // bracketed header impersonating another selected speaker.
+                let cleaned;
+                let text = if let Some(config) = self.narrator_introductions() {
+                    let (plain, proposals) = config.extract(text);
+                    self.proposals = proposals;
+                    cleaned = plain;
+                    cleaned.as_str()
                 } else {
                     text
                 };
@@ -1492,29 +1576,64 @@ impl State {
                             .unwrap_or_else(|| "inference-interrupted".into()),
                     });
                 }
-                if let Some(next) = next.filter(|_| {
-                    !stop
-                        && !self.interrupted
-                        && self.outputs < self.config.max_outputs
-                        && self
-                            .selection
-                            .as_ref()
-                            .is_some_and(|selection| selection.continue_after_reply)
-                }) {
-                    self.capture = None;
-                    self.context.clear();
-                    self.eligible = None;
-                    self.labels.clear();
-                    self.related_refs.clear();
-                    self.reference_pages.clear();
-                    self.required_captures.clear();
-                    self.context_cursor = 0;
-                    self.selection = None;
-                    self.answer = None;
-                    self.expression = None;
-                    self.structured_reply = false;
+                if stop || self.interrupted {
+                    self.stage = Stage::Done;
+                } else if !self.proposals.is_empty() {
+                    let binding = &self.config.introductions.as_ref().unwrap().binding;
+                    let input = json!({"conversationId":value["conversationId"],"entryId":value["entryId"],
+                        "messageId":value["messageId"],"proposals":self.proposals});
+                    let planned = call(
+                        format!("step-{}", self.sequence),
+                        binding,
+                        intro::OPERATION,
+                        intro::INPUT,
+                        input,
+                    );
+                    self.sequence += 1;
                     self.request = json!({"capture":next});
-                    self.stage = Stage::Capture;
+                    self.stage = Stage::Introduce;
+                    return Ok(x::Next::Calls {
+                        calls: vec![planned],
+                    });
+                } else {
+                    let handoff = self.speakers.pop_front().is_some();
+                    if let Some(target) = self.exchange_recipient() {
+                        self.speakers.push_back(target);
+                    }
+                    let again = !self.speakers.is_empty()
+                        || (!handoff
+                            && self
+                                .selection
+                                .as_ref()
+                                .is_some_and(|s| s.continue_after_reply));
+                    if let Some(next) =
+                        next.filter(|_| again && self.outputs < self.config.max_outputs)
+                    {
+                        self.request = json!({"capture":next});
+                        self.recapture();
+                    } else {
+                        self.stage = Stage::Done;
+                    }
+                }
+            }
+            Stage::Introduce => {
+                let result = self.single(results)?;
+                let value = ok_result(result, intro::OUTPUT)?;
+                self.resolve_speakers(parse(&value["speakers"])?)?;
+                if let Some(error) = value["error"].as_str().filter(|e| x::identifier(e)) {
+                    let binding = self.config.introductions.as_ref().unwrap().binding.clone();
+                    self.omit(&binding, error);
+                }
+                self.proposals.clear();
+                if (!self.speakers.is_empty()
+                    || self
+                        .selection
+                        .as_ref()
+                        .is_some_and(|s| s.continue_after_reply))
+                    && self.outputs < self.config.max_outputs
+                    && !self.request["capture"].is_null()
+                {
+                    self.recapture();
                 } else {
                     self.stage = Stage::Done;
                 }

@@ -233,7 +233,7 @@ pub(crate) fn history_page(recent: &Recent) -> Result<Value, &'static str> {
             oldest = Some(r.entry_id);
             continue;
         }
-        let row = json!({"role":r.message.role,"subject":r.attribution.as_ref().map(|a|a.actor_id),"label":r.attribution.as_ref().map(|a|&a.name),"text":r.message.text});
+        let row = json!({"entryId":r.entry_id,"role":r.message.role,"subject":r.attribution.as_ref().map(|a|a.actor_id),"label":r.attribution.as_ref().map(|a|&a.name),"text":r.message.text});
         let n = serde_json::to_vec(&row)
             .map_err(|_| "invalid-history")?
             .len()

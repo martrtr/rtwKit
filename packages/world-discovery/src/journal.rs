@@ -40,6 +40,7 @@ pub struct Intent {
     pub name: String,
     pub description: String,
     pub evidence: Vec<SourceRef>,
+    pub after_entry_id: Option<Uuid>,
 }
 impl Intent {
     pub fn from_entity(item_id: Uuid, entity: Entity) -> Self {
@@ -52,6 +53,7 @@ impl Intent {
             attach_to_scene: entity.attach_to_scene,
             name: entity.name,
             description: entity.description,
+            after_entry_id: None,
             evidence: entity
                 .evidence
                 .into_iter()
@@ -74,6 +76,9 @@ impl Intent {
             && self.name.len() <= 128
             && self.description.len() <= 1024
             && (1..=3).contains(&self.evidence.len())
+            && self
+                .after_entry_id
+                .is_none_or(|id| !id.is_nil() && id < self.evidence[0].entry_id)
             && self.evidence.iter().all(|r| {
                 !r.entry_id.is_nil()
                     && !r.message_id.is_nil()
@@ -93,14 +98,17 @@ pub enum Phase {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Journal {
     pub revision: String,
-    pub head: Uuid,
+    /// Only a passive observation advances this cursor. A foreground
+    /// introduction may precede the very first background window.
+    pub head: Option<Uuid>,
     pub phase: Phase,
     pub error: Option<String>,
 }
 impl Journal {
     pub fn valid(&self) -> bool {
         revision(&self.revision).is_some()
-            && !self.head.is_nil()
+            && self.head.is_none_or(|id| !id.is_nil())
+            && (self.head.is_some() || !matches!(self.phase, Phase::Analyzing))
             && self.error.as_ref().is_none_or(|e| e.len() <= 256)
             && match &self.phase {
                 Phase::Applying { intents } => {
@@ -161,6 +169,17 @@ pub fn transition(old: Option<&Journal>, write: &Write) -> Result<(), &'static s
     }
     match (old, &write.next.phase) {
         (None, Phase::Analyzing) => Ok(()),
+        (previous, Phase::Applying { intents })
+            if previous.is_none_or(|j| matches!(j.phase, Phase::Idle))
+                && write.next.head == previous.and_then(|j| j.head)
+                && intents.iter().all(|i| {
+                    i.stage == Stage::Planned
+                        && i.evidence.len() == 1
+                        && i.evidence[0].entry_id == intents[0].evidence[0].entry_id
+                }) =>
+        {
+            Ok(())
+        }
         (Some(old), Phase::Analyzing)
             if matches!(old.phase, Phase::Idle) && write.next.head > old.head =>
         {
@@ -223,13 +242,13 @@ pub fn provenance_schema() -> Value {
         "required":["revision","conversationId","intent","disposition"],"additionalProperties":false})
 }
 fn intent_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["itemId","stage","kind","label","editorLabel","attachToScene","name","description","evidence"],"properties":{
+    json!({"type":"object","additionalProperties":false,"required":["itemId","stage","kind","label","editorLabel","attachToScene","name","description","evidence","afterEntryId"],"properties":{
     "itemId":{"type":"string","format":"uuid"},"stage":{"enum":["planned","creating","created","joining","done","failed"]},"kind":{"type":"string","maxLength":96},"label":{"type":"string","maxLength":64},"editorLabel":{"type":"string","maxLength":64},"attachToScene":{"type":"boolean"},"name":{"type":"string","maxLength":128},"description":{"type":"string","maxLength":1024},
-    "evidence":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","additionalProperties":false,"required":["entryId","messageId","revision"],"properties":{"entryId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"revision":{"type":"string","maxLength":20}}}}}})
+    "afterEntryId":{"type":["string","null"],"format":"uuid"},"evidence":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","additionalProperties":false,"required":["entryId","messageId","revision"],"properties":{"entryId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"revision":{"type":"string","maxLength":20}}}}}})
 }
 pub fn journal_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["revision","head","phase","error"],"properties":{
-    "revision":{"type":"string"},"head":{"type":"string","format":"uuid"},"error":{"type":["string","null"],"maxLength":256},
+    "revision":{"type":"string"},"head":{"type":["string","null"],"format":"uuid"},"error":{"type":["string","null"],"maxLength":256},
     "phase":{"oneOf":[{"type":"object","additionalProperties":false,"required":["phase"],"properties":{"phase":{"enum":["idle","analyzing"]}}},
     {"type":"object","additionalProperties":false,"required":["phase","intents"],"properties":{"phase":{"const":"applying"},"intents":{"type":"array","minItems":1,"maxItems":3,"items":intent_schema()}}}]}}})
 }
@@ -253,7 +272,7 @@ mod tests {
             expected_revision: None,
             next: Journal {
                 revision: "1".into(),
-                head: Uuid::from_u128(2),
+                head: Some(Uuid::from_u128(2)),
                 phase: Phase::Analyzing,
                 error: None,
             },
@@ -271,7 +290,7 @@ mod tests {
         w.expected_revision = Some("2".into());
         w.next = idle.next(Phase::Analyzing, None).unwrap();
         assert!(transition(Some(&idle), &w).is_err());
-        w.next.head = Uuid::from_u128(3);
+        w.next.head = Some(Uuid::from_u128(3));
         assert!(transition(Some(&idle), &w).is_ok());
     }
 }

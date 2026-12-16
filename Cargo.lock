@@ -772,6 +772,7 @@ name = "rintawa-narrative-policy"
 version = "0.1.0"
 dependencies = [
  "rintawa-character-expression",
+ "rintawa-discovery-contracts",
  "rintawa-domain-operations",
  "rintawa-execution-contracts",
  "rintawa-guest-sdk",

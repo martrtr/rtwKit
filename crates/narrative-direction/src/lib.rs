@@ -35,7 +35,18 @@ impl Input {
             return Err("no-eligible-subject");
         }
         if self.outputs >= self.max_outputs
-            || (self.subjects.len() == 1 && self.outputs > 0)
+            || (self.subjects.len() == 1
+                && self.outputs > 0
+                && !self
+                    .history
+                    .iter()
+                    .rev()
+                    .find(|row| row["role"] != "data")
+                    .is_some_and(|row| {
+                        row["role"] == "assistant"
+                            && row["subject"].is_string()
+                            && row["subject"] != json!(self.subjects[0])
+                    }))
             || self.explicit_player_hold()
         {
             return Ok(Some(Selection {
@@ -59,9 +70,28 @@ impl Input {
             return Ok(Some(selection));
         }
         if let Some(subject) = self.direct_addressee() {
+            // An indirect request (including inflected names) can need a
+            // second speaker. Decide after hearing the actual question.
+            let indirect = self
+                .history
+                .iter()
+                .rev()
+                .find(|r| r["role"] != "data")
+                .and_then(|r| r["text"].as_str())
+                .and_then(|s| s.split_once([',', ':']))
+                .is_some_and(|(_, s)| {
+                    matches!(
+                        s.split_whitespace()
+                            .next()
+                            .map(str::to_lowercase)
+                            .as_deref(),
+                        Some("ask" | "спроси")
+                    )
+                });
+
             return Ok(Some(Selection {
                 finish: false,
-                continue_after_reply: self.allow_unattributed || self.role_roster().is_none(),
+                continue_after_reply: indirect || self.allow_unattributed || self.role_roster().is_none(),
                 subject: Some(subject),
                 attribution: Value::Null,
                 instruction: "Answer the latest player's direct question as the selected subject; address the actual player, not a different person mentioned in the profile. When it asks about an established public fact, give the direct factual answer from the established public history first, including the requested concrete detail. Do not merely say you know it; then express the character’s attitude.".into(),
@@ -366,99 +396,9 @@ impl Input {
             .iter()
             .map(|row| row["label"].as_str().map(|name| name.trim().to_lowercase()))
             .collect::<Option<Vec<_>>>()?;
-        if labels.iter().any(|name| name.is_empty())
-            || labels
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != labels.len()
-        {
-            return None;
-        }
-        let mut matched = None;
-        for (index, label) in labels.iter().enumerate() {
-            let Some(rest) = text
-                .strip_prefix(label)
-                .and_then(|rest| rest.strip_prefix(',').or_else(|| rest.strip_prefix(':')))
-            else {
-                continue;
-            };
-            let rest = rest.trim();
-            if rest.is_empty() || matched.is_some() {
-                return None;
-            }
-            if [
-                "don't",
-                "do not",
-                "wait",
-                "stop",
-                "не ",
-                "подожди",
-                "стой",
-                "молчи",
-            ]
-            .iter()
-            .any(|word| rest.starts_with(word))
-            {
-                return None;
-            }
-            for (other_index, other) in labels.iter().enumerate() {
-                if other_index == index {
-                    continue;
-                }
-                let second_address = rest.match_indices(other).any(|(start, found)| {
-                    let before = &rest[..start];
-                    let after = &rest[start + found.len()..];
-                    before
-                        .chars()
-                        .next_back()
-                        .is_none_or(|c| !c.is_alphanumeric() && c != '_')
-                        && (after.starts_with(',')
-                            || after.starts_with(':')
-                            || (start == 0
-                                && (after.starts_with(" and ") || after.starts_with(" и "))))
-                });
-                if second_address {
-                    return None;
-                }
-            }
-            let request = |clause: &str| {
-                [
-                    "tell me",
-                    "explain",
-                    "answer",
-                    "what ",
-                    "why ",
-                    "how ",
-                    "where ",
-                    "when ",
-                    "who ",
-                    "расскажи",
-                    "объясни",
-                    "ответь",
-                    "что ",
-                    "почему ",
-                    "как ",
-                    "где ",
-                    "когда ",
-                    "кто ",
-                ]
-                .iter()
-                .any(|prefix| clause.starts_with(prefix))
-            };
-            let final_clause = rest
-                .trim_end_matches(['.', '!', '?', ' '])
-                .rsplit(['.', '!', '?', ';'])
-                .next()
-                .unwrap_or("")
-                .trim();
-            if !(rest.ends_with('?') || request(rest) || request(final_clause)) {
-                return None;
-            }
-            let candidate = rows[index]["candidate"].as_u64()?.checked_sub(1)? as usize;
-            matched = self.subjects.get(candidate).copied();
-        }
-        matched
+        let index = prompt::addressed(&text, &labels, true)?;
+        let candidate = rows[index]["candidate"].as_u64()?.checked_sub(1)? as usize;
+        self.subjects.get(candidate).copied()
     }
     pub fn messages(&self) -> Result<Value, &'static str> {
         self.fast()?;
@@ -613,6 +553,29 @@ mod tests {
         }
     }
     #[test]
+    fn single_requested_speaker_can_follow_the_narrator_without_paid_direction() {
+        let mut i = input();
+        let narrator = i.subjects.remove(0);
+        let actor = i.subjects[0];
+        i.allow_unattributed = false;
+        i.outputs = 1;
+        i.history
+            .push(json!({"role":"assistant","subject":narrator,"text":"The messenger arrives."}));
+        i.history
+            .push(json!({"role":"data","text":"Later context"}));
+        let choice = i.fast().unwrap().unwrap();
+        assert_eq!(choice.subject, Some(actor));
+        assert!(!choice.continue_after_reply);
+        i.history[1]["subject"] = json!(actor);
+        assert!(i.fast().unwrap().unwrap().finish);
+        i.history[1]["subject"] = Value::Null;
+        assert!(i.fast().unwrap().unwrap().finish);
+        i.history[1]["subject"] = json!(narrator);
+        i.outputs = i.max_outputs;
+        assert!(i.fast().unwrap().unwrap().finish);
+    }
+
+    #[test]
     fn unambiguous_leading_address_skips_paid_direction() {
         let mut i = input();
         i.context.push(x::context::Contribution {
@@ -673,6 +636,10 @@ mod tests {
         i.context.push(roster("narrator"));
         assert!(i.fast().unwrap().unwrap().continue_after_reply);
         i.context.pop();
+        i.history[0]["text"] = json!("Кая, спроси у Мирона, где ключ?");
+        let indirect = i.fast().unwrap().unwrap();
+        assert_eq!(indirect.subject, Some(npc));
+        assert!(indirect.continue_after_reply);
         i.history[0]["text"] = json!("Рассказчик, что происходило дальше?");
         assert!(!i.fast().unwrap().unwrap().continue_after_reply);
     }

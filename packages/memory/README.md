@@ -135,7 +135,11 @@ affects future requests without deleting stored memories.
 World enrollment can be enabled once through Psychology settings. It resolves
 non-player Characters in effective Scenes through their owners, initializes
 only absent source subscriptions, and never replaces existing character
-cognition. Scene setup preserves existing source settings and stops after a
+cognition. With World discovery selected, automatic enrollment starts the
+new subscription at the observer's first encounter in that conversation,
+including visible activity before the first direct exchange. Extraction
+uses the character's perspective to interpret inaudible remarks and private
+thoughts within the scene. Scene setup preserves existing source settings and stops after a
 failed or unconfirmed operation. New branches have independent source progress
 but share character state.
 

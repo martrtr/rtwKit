@@ -5,18 +5,54 @@ Character profiles, Atlas locations, Scene membership, Chat history or Memory.
 The stock Text Roleplay composition selects it and grants only its specific
 owner operations.
 
-## Observation and effects
+## During a turn
 
-- The first eligible window has at least four public entries; later windows
-  have eight. Each bounded window ends at a committed assistant entry. Large
+With Automatic discovery enabled in Text Roleplay, approach a stranger or
+enter a named place in the story. The narrator can introduce up to three new
+individuals and places, including an unnamed speaker identified by a role.
+For languages with letter case, a lowercase place name needs quotation
+marks to distinguish it from a generic description.
+A newly joined speaker can respond in the same turn. Each speaker uses a
+separate generation with their own identity and available private context.
+A short encounter creates a provisional record. Use **Remove from scene**
+when the character leaves, or **Keep** to confirm the discovery.
+
+The optional Execution effect `introduce` accepts
+`rintawa.discovery.introductions@1` with a conversation ID, committed entry
+and message IDs, and public proposals. It checks the current Chat head,
+generated narrator attribution and literal names. It returns
+`rintawa.discovery.joined@1` with confirmed new speakers and any owner error.
+The effect uses the same contributor catalogs, journal and membership checks
+as background discovery. It makes no analysis request and leaves the
+background cursor unchanged. A null cursor means no passive batch has run.
+
+The `perspective` read takes `{subject,contextRefs}` and returns
+`{enabled,afterEntryId}`. The exclusive boundary is specific to the
+original conversation and includes the initiating player action and first
+appearance, even if the character stays silent. A null boundary means no
+earlier entries must be excluded. Disabling discovery preserves boundaries
+already recorded. This does not establish who heard individual remarks
+within a scene.
+
+## Background observation and effects
+
+- The first window has at least four public entries. After a discovery
+  operation, the observer batches eight entries. Each bounded window ends at a committed assistant entry. Large
   entries are explicitly excerpted within a 16 KiB total text budget. Forward
   captured Chat windows are used when a backlog is older than the recent page.
+- When Chat identifies a generated non-narrator speaker, their dialogue
+  cannot establish a new arrival. A recommendation alone should not add
+  a location. Windows without remaining assistant evidence skip inference.
+  Forward source windows without generator identity rely on semantic analysis.
 - One shared, structured inference proposes up to three previously unknown,
   literally evidenced names of present fictional characters or occupied
   locations, with public descriptions. It uses the selected inference
   provider’s output token limit. No tools, private psychology or
   direct World storage from inference; empty results are normal. Exact
   normalized names are deduplicated against bounded owner catalogs.
+  Background guesses consisting of several lowercase words need a quoted
+  title in the evidence. Explicit introductions can still use roles such
+  as “night guard”.
 - A durable observation journal on the conversation stores the attempted
   head before inference and allocated identities before effects. An ambiguous
   analysis is not replayed for the same head. Each owner effect is journaled
@@ -36,7 +72,7 @@ owner operations.
 
 Selected contract `rintawa.discovery@1`, point `rintawa/discovery/v1`.
 Bounded reads: `describe`, `list {after}`, `get {itemId}`,
-`get-journal {conversationId}`. Mutations require the explicit owner ACL:
+`get-journal {conversationId}`, `perspective {subject,contextRefs}`. Mutations require the explicit owner ACL:
 `begin-set-enabled {expectedRevision,enabled}`,
 `begin-keep {itemId,expectedRevision}`,
 `begin-retire {itemId,expectedRevision}`, then `status` and `release`.
@@ -70,6 +106,6 @@ creation and native validation. Example `examples/discovery-relic` exercises
 adding an unrelated kind.
 
 Automatic analysis uses the explicitly granted background inference
-operation. After analysis the observer acquires the generic Execution
+operation. After background analysis the observer acquires the generic Execution
 maintenance lease before changing context membership, never during model
 inference. Foreground publication guards remain unchanged.

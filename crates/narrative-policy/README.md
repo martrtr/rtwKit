@@ -18,6 +18,24 @@ chooses three public replies, including Narrator. Every explicit message or
 Continue starts a new bounded run; direction or the run budget can end it
 earlier. Reaching the limit never starts another run automatically.
 
+When configured, `introductions` maps `binding` and `perspective` to the
+discovery effect and read operation, with `actorKind` and `placeKind`
+selecting contributor kinds. On fresh narrator
+output, inline Markdown such as `[Gatekeeper](speak "night watch")`,
+`[Ada](silent "scribe")` and `[North Hall](place "meeting room")` becomes plain
+labels before publication. Only a successful, uninterrupted publication
+can submit proposals. Only `speak` requests a reply. The policy recaptures
+from the publication receipt and checks each speaker's ID, label and
+eligibility before generation. An exact, unambiguous name can also select
+a present NPC. Speakers follow their order of introduction. The same output cap covers the entire turn.
+A direct question, a summons from an introduced speaker or an explicit
+address in an ongoing exchange can pass the floor once to another eligible
+NPC by name using the same checks. Queued speakers take priority.
+The direction model sees up to five
+recent dialogue entries and explicit data. For discovered speakers, the
+policy filters current and older Chat history before output context collection
+and generation using the conversation-specific first encounter boundary.
+
 To complete an interrupted reply, supply `responsePrefix`, an eligible
 `requestedSubject` and `maxOutputs: 1` in config. The policy requests only
 the suffix and revalidates before publishing the combined text.
