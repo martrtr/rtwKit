@@ -2,6 +2,7 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Rintawa update", "Обновление Rintawa", "Rintawa-Update", "Mise à jour de Rintawa", "Actualización de Rintawa", "Atualização do Rintawa", "Rintawa 更新", "Rintawa の更新"],
   ["Use individually approved native actions", "Выполнять отдельно разрешённые нативные действия", "Einzeln genehmigte native Aktionen ausführen", "Exécuter les actions natives autorisées individuellement", "Usar acciones nativas autorizadas individualmente", "Usar ações nativas aprovadas individualmente", "使用单独授权的本机操作", "個別に承認されたネイティブ操作を実行"],
   ["Unavailable or awaiting approval", "Недоступно или требуется одобрение", "Nicht verfügbar oder Freigabe erforderlich", "Indisponible ou en attente d’approbation", "No disponible o pendiente de aprobación", "Indisponível ou aguardando aprovação", "不可用或等待批准", "利用不可または承認待ち"],
   ["Launch and exit", "Запуск и выход", "Start und Ende", "Démarrage et arrêt", "Inicio y salida", "Início e saída", "启动和退出", "起動と終了"],

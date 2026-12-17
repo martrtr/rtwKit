@@ -1,4 +1,5 @@
 import { ImageViewerPopup, type ViewerImage } from './ImageViewer';
+import { UpdateIndicator } from './UpdateIndicator';
 import { LaunchControls } from './LaunchControls';
 import { Secrets } from './Secrets';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -702,7 +703,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     if (!focusWorkspacePanel()) dockArea.current?.querySelector<HTMLButtonElement>('.workspace-add-tab')?.click();
   }
   const activePanel = dock.current?.activePanel;
-  const controls = <WorldActions hostTools={selectedWorld?homeApps.map(view=>({id:view.id,title:view.title,open:()=>setViewDialog({target:{kind:'host-tool',key:view.restoreKey,activation:view.activation},title:view.title,state:{scopeId:'world:'+selectedWorld}})})):[]} canCloseView={!!activePanel && !isPinned(activePanel.id)} closeView={()=>{
+  const controls = <><UpdateIndicator bridge={bridge} views={views}/><WorldActions hostTools={selectedWorld?homeApps.map(view=>({id:view.id,title:view.title,open:()=>setViewDialog({target:{kind:'host-tool',key:view.restoreKey,activation:view.activation},title:view.title,state:{scopeId:'world:'+selectedWorld}})})):[]} canCloseView={!!activePanel && !isPinned(activePanel.id)} closeView={()=>{
     const current = dock.current?.activePanel;
     if (current && !isPinned(current.id)) current.api.close();
   }} bridge={bridge} world={home ? null : selected ?? null} settings={() => setViewDialog({target:{kind:'provider',contract:SETTINGS_RENDERER,scope:selectedWorld},title:'Settings'})} refresh={refresh} deleted={removeWorldPanels} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} reset={async () => {
@@ -710,7 +711,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
           flushLayout();detachWorkspace();autoOpenedEntries.current.delete(id);
           try { await enqueue(client => client.resetLayout(id)); layouts.current.set(id,null);unsavedLayouts.current.delete(id);setNotice('Layout reset'); }
           finally { if(selectedRef.current===id)setLayoutAttempt(value=>value+1); }
-        }} />;
+        }} /></>;
   return <Context.Provider value={{ showingWorldPage:showWorldHome, showTabTitles:theme.design['tab-labels'] === 'title', pinnedPanels, settingsIcon:worldRenderer?.icon ?? selectedView(views, null, SETTINGS_RENDERER)?.icon, launcher, bridge, entries, views, selectedWorld, initialStates, panelMetadata, liveWorlds: new Set(worlds.filter(world => world.active && world.pendingActive !== false).map(world => world.worldId)) }}><main className="shell" data-rtw-view="shell">
     <nav className="world-rail" aria-label={tr('Worlds')}>
       <button className={`home-button rail-button${home ? ' selected' : ''}`} aria-label={tr('Home')} title={tr('Home')} disabled={!loaded} onClick={() => selectWorld(null)}><img src={logo} alt="Rintawa" /></button>

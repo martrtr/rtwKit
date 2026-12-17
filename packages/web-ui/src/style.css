@@ -185,3 +185,15 @@
 }
 .shell-popup-menu:popover-open { animation:rtw-arrive .15s ease-out; }
 .dock-area .dv-tab { transition:background-color .2s, box-shadow .25s; }
+
+.rtw-button.update-indicator {
+  flex:none; gap:5px; padding:4px 10px; font-weight:600; font-variant-numeric:tabular-nums;
+  background:var(--rtw-accent-surface); color:var(--rtw-accent);
+}
+.update-indicator:hover:enabled { background:var(--rtw-selected); color:var(--rtw-selected-text); }
+.update-overlay .rtw-dialog {
+  width:min(608px,calc(100vw - 20px)); height:min(810px,calc(100dvh - 24px));
+  padding:0; overflow:hidden;
+}
+.update-overlay .rtw-dialog > header { position:absolute; z-index:1; top:16px; right:16px; }
+.update-overlay .rtw-dialog > header h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }

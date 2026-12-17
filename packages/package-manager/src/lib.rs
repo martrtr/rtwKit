@@ -6,3 +6,6 @@ mod presentation;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod important;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod feed;

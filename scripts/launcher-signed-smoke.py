@@ -4,7 +4,9 @@ Set RTWKIT_SMOKE_ARTIFACTS as for launcher-smoke.mjs, then pass the Core repo
 as the only argument. Builds into a dedicated target directory.
 """
 import fcntl
-import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re
+import threading
 import json
 import os
 from pathlib import Path
@@ -14,8 +16,29 @@ import sys
 import tempfile
 import zipfile
 
+from application_feed import build_feed, package
+
+
+def history_fixture(work):
+    repo = work / "repo"
+    subprocess.run(["git", "init", "--quiet", "--object-format=sha1", repo], check=True)
+    git = ["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    tree = subprocess.check_output(git + ["mktree"], input=b"").decode().strip()
+    commits = []
+    for index in range(29):
+        subject = "Update Core and the launcher together" if index == 28 else f"Test change {index}"
+        parent = ["-p", commits[-1]] if commits else []
+        # The first-parent log skips commit 2. A merge still adds both changes.
+        if index == 3:
+            parent = ["-p", commits[1]]
+        if index == 4:
+            parent += ["-p", commits[2]]
+        commits.append(subprocess.check_output(git + ["commit-tree", tree, *parent, "-m", subject]).decode().strip())
+    return repo, [commits[0], commits[1], commits[-1]]
+
 
 def run(root, work):
+    repo, commits = history_fixture(work)
     key = work / "test.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
     public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])[-32:]
@@ -24,13 +47,14 @@ def run(root, work):
     builds = {}
     for number in (1, 2, 3):
         env = dict(os.environ, CARGO_TARGET_DIR=str(target), RINTAWA_UPDATE_KEY=public.hex(),
-                   RINTAWA_BUILD_NUMBER=str(number), RINTAWA_BUILD_COMMIT=str(number) * 40,
+                   RINTAWA_BUILD_NUMBER=str(number), RINTAWA_BUILD_COMMIT=commits[number-1],
                    RINTAWA_BUILD_CHANNEL="main")
         subprocess.run(build + ["--features", "self-update"], cwd=root, env=env, check=True)
         directory = work / str(number)
         directory.mkdir()
         for role in ("rintawa", "rintawa-launcher"):
             binary = shutil.copy(target / "debug" / role, directory)
+            subprocess.run(["strip", binary], check=True)
             reported, policy = json.loads(subprocess.check_output([binary, "--build-info"]))
             assert reported == role and bytes(policy["key"]) == public
             assert policy["identity"]["build"] == number
@@ -39,33 +63,64 @@ def run(root, work):
     dummy = work / "dummy"
     dummy.write_bytes(b"test payload")
 
-    def digest(path):
-        with path.open("rb") as binary:
-            return "sha256:" + hashlib.file_digest(binary, "sha256").hexdigest()
-
-    for name, number in (("invalid", 2), ("equal", 1), ("foreign", 2), ("mixed", 2),
-                         ("valid", 2), ("next", 3)):
+    for name, number in (("invalid", 2), ("equal", 1), ("foreign", 2), ("mixed", 2)):
         identity = builds[number].copy()
         if name == "foreign":
             identity["platform"] = "windows-x86_64"
-        core = launcher = dummy
-        if name in ("valid", "next", "mixed"):
-            core = work / str(number) / "rintawa"
-            launcher = work / ("1" if name == "mixed" else str(number)) / "rintawa-launcher"
-        metadata = json.dumps(dict(identity=identity, core=digest(core), launcher=digest(launcher))).encode()
-        message = work / "message"
-        message.write_bytes(b"rintawa.application@1\n" + metadata)
-        signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", message])
-        with zipfile.ZipFile(work / (name + ".rtw"), "w") as archive:
-            archive.writestr("rtw.toml", 'format=1\ncontent="rintawa.application@1"\nentry="release.json"')
-            archive.writestr("release.json", metadata)
-            archive.writestr("signature.ed25519", bytes(64) if name == "invalid" else signature)
-            archive.write(core, "bin/rintawa")
-            archive.write(launcher, "bin/rintawa-launcher")
+        core = work / "2/rintawa" if name == "mixed" else dummy
+        launcher = work / "1/rintawa-launcher" if name == "mixed" else dummy
+        path = work / (name + ".rtw")
+        package(path, identity, core, launcher, key)
+        if name == "invalid":
+            with zipfile.ZipFile(path) as archive:
+                entries = {name: archive.read(name) for name in archive.namelist()}
+            entries["signature.ed25519"] = bytes(64)
+            with zipfile.ZipFile(path, "w") as archive:
+                for entry, data in entries.items():
+                    archive.writestr(entry, data)
+
+    output = work / "feed"
+    first = build_feed(repo, work / "2", key, output).read_bytes()
+    previous = json.loads(first)["digest"][7:]
+    shutil.copy(output / "archives" / (previous + ".rtw"), work / "valid.rtw")
+    feed = build_feed(repo, work / "3", key, output).read_bytes()
+    assert json.loads(feed)["history"][-2]["behind"] == 27
+    checksum = json.loads(feed)["digest"]
+    archive = output / "archives" / (checksum[7:] + ".rtw")
     key.unlink()
     check_interruption(work)
-    subprocess.run(["node", Path(__file__).with_name("launcher-smoke.mjs")], check=True,
-                   env=dict(os.environ, RTW_SIGNED_FIXTURES=str(work), RINTAWA_BINARY=str(work / "1/rintawa")))
+
+    class Source(BaseHTTPRequestHandler):
+        initial = True
+
+        def do_GET(self):
+            if self.path == f"/main/{builds[3]['platform']}.json":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(first if Source.initial else feed)
+                Source.initial = False
+                return
+            part = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+            if not part or self.path != f"/archives/{checksum[7:]}.rtw":
+                self.send_error(404)
+                return
+            start, end = map(int, part.groups())
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{archive.stat().st_size}")
+            self.send_header("Content-Length", str(end-start+1))
+            self.end_headers()
+            with archive.open("rb") as file:
+                file.seek(start)
+                self.wfile.write(file.read(end-start+1))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Source) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            subprocess.run(["node", Path(__file__).with_name("launcher-smoke.mjs")], check=True,
+                           env=dict(os.environ, RTW_SIGNED_FIXTURES=str(work), RINTAWA_BINARY=str(work / "1/rintawa"),
+                                    RTW_TEST_FEED=f"http://127.0.0.1:{server.server_port}"))
+        finally:
+            server.shutdown()
 
 
 def check_interruption(work):

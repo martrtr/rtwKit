@@ -1,4 +1,6 @@
 //! Local package policy; native Host owns bytes, capabilities and composition.
+mod download;
+mod updates;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +27,8 @@ struct State {
     declaration: Option<u64>,
     uploads: BTreeMap<String, Upload>,
     application_update: Option<(u64, Option<Value>)>,
+    updates: Option<updates::Updates>,
+    policy_check: u64,
     cleanup_at: u64,
     cleanup_cursor: Option<String>,
     cleanup_seen: BTreeSet<String>,
@@ -41,6 +45,16 @@ struct Manager;
 )]
 enum Call {
     Describe,
+    ApplicationBadge,
+    CheckApplicationUpdate {
+        channel: Option<String>,
+    },
+    InstallApplicationUpdate {
+        digest: String,
+    },
+    DismissApplicationUpdate {
+        digest: String,
+    },
     UpdateApplication {
         digest: String,
     },
@@ -239,6 +253,19 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
             let Ok(now) = host::monotonic_millis() else {
                 return;
             };
+            if context.world_id.is_none() {
+                if now >= s.policy_check {
+                    s.policy_check = now.saturating_add(15_000);
+                    if !runtime_policy::native_action_available(APPLICATION_UPDATE) {
+                        s.updates = None;
+                    } else if s.updates.is_none() {
+                        s.updates = updates::configured();
+                    }
+                }
+                if let Some(updates) = &mut s.updates {
+                    updates.tick(now);
+                }
+            }
             s.uploads.retain(|_, u| {
                 if now.saturating_sub(u.touched) >= 120_000 {
                     let _ = world_sessions::close_package_transfer(u.handle);
@@ -262,13 +289,7 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                     Ok(Some(q)) => q,
                     _ => break,
                 };
-                let result = if query.caller.instance_id != context.principal.instance_id
-                    || !matches!(query.caller.component_id.as_str(), "ui" | "settings")
-                {
-                    Err("access-denied".into())
-                } else {
-                    s.dispatch(&query.caller, &query.payload)
-                };
+                let result = s.dispatch(&query.caller, &query.payload);
                 let _ = transport::reply_query(query.handle, Some(&answer(result)));
             }
             if context.world_id.is_none() && s.uploads.is_empty() && now >= s.cleanup_at {
@@ -338,12 +359,30 @@ impl State {
             return Err("message-too-large".into());
         }
         let call: Call = serde_json::from_slice(bytes).map_err(|_| "invalid-request")?;
-        if owner.component_id == "settings"
-            && !matches!(call, Call::Settings | Call::SetAutoCleanup { .. })
-        {
+        let context = runtime_context::current().map_err(error)?;
+        let settings_call = matches!(
+            call,
+            Call::Settings
+                | Call::SetAutoCleanup { .. }
+                | Call::CheckApplicationUpdate { .. }
+                | Call::InstallApplicationUpdate { .. }
+                | Call::DismissApplicationUpdate { .. }
+        );
+        let sibling = owner.instance_id == context.principal.instance_id;
+        let allowed = match &call {
+            Call::ApplicationBadge => {
+                context.world_id.is_none()
+                    && runtime_context::selected_providers("rintawa.host.shell", 1)
+                        .is_ok_and(|v| v.len() == 1 && same(&v[0], owner))
+            }
+            _ if settings_call => {
+                sibling && matches!(owner.component_id.as_str(), "settings" | "ui")
+            }
+            _ => sibling && owner.component_id == "ui",
+        };
+        if !allowed {
             return Err("access-denied".into());
         }
-        let context = runtime_context::current().map_err(error)?;
         if context.world_id.is_some()
             && !matches!(
                 call,
@@ -356,7 +395,33 @@ impl State {
             return Err("access-denied".into());
         }
         match call {
+            Call::ApplicationBadge => Ok(self
+                .updates
+                .as_ref()
+                .map_or(Value::Null, updates::Updates::badge)),
+            Call::CheckApplicationUpdate { channel } => {
+                self.updates
+                    .as_mut()
+                    .ok_or("unavailable")?
+                    .check(channel, host::monotonic_millis().map_err(error)?)?;
+                Ok(Value::Null)
+            }
+            Call::InstallApplicationUpdate { ref digest }
+            | Call::DismissApplicationUpdate { ref digest } => {
+                let install = matches!(call, Call::InstallApplicationUpdate { .. });
+                if install && !runtime_policy::native_action_available(APPLICATION_UPDATE) {
+                    return Err("access-denied".into());
+                }
+                self.updates
+                    .as_mut()
+                    .ok_or("unavailable")?
+                    .choose(digest, install)?;
+                Ok(Value::Null)
+            }
             Call::UpdateApplication { digest } => {
+                if self.updates.as_ref().is_some_and(|s| !s.idle()) {
+                    return Err("busy".into());
+                }
                 let ticket = runtime_policy::begin_native_action(
                     APPLICATION_UPDATE,
                     &json!(digest).to_string(),
@@ -377,7 +442,7 @@ impl State {
             Call::Settings => {
                 let value = preferences::get("auto-cleanup").map_err(error)?;
                 Ok(
-                    json!({"autoCleanup":value.as_deref()!=Some("false"),"cleanupAvailable":context.world_id.is_none()}),
+                    json!({"updates":self.updates.as_ref().map(updates::Updates::status),"autoCleanup":value.as_deref()!=Some("false"),"cleanupAvailable":context.world_id.is_none()}),
                 )
             }
             Call::SetAutoCleanup { enabled } => {

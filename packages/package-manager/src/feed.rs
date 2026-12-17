@@ -1,0 +1,179 @@
+//! Advisory metadata for an immutable application archive. The launcher
+//! independently authenticates the installed bytes and the exact build.
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Build {
+    pub version: String,
+    pub commit: String,
+    pub channel: String,
+    pub platform: String,
+    pub build: u64,
+}
+
+#[derive(Deserialize)]
+struct Commit {
+    commit: String,
+    subject: String,
+    behind: u32,
+    date: String,
+}
+
+#[derive(Deserialize)]
+struct Feed {
+    identity: Build,
+    digest: String,
+    bytes: u64,
+    history: Vec<Commit>,
+}
+
+#[derive(Serialize)]
+pub struct Release {
+    pub identity: Build,
+    pub digest: String,
+    pub bytes: u64,
+    behind: Option<u32>,
+    notes: String,
+    #[serde(rename = "installedDate")]
+    installed_date: Option<String>,
+}
+
+fn hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+impl Release {
+    pub fn parse(
+        bytes: &[u8],
+        current: &Build,
+        channel: &str,
+    ) -> Result<Option<Self>, &'static str> {
+        let Feed {
+            identity,
+            digest,
+            bytes,
+            history,
+        } = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
+        if identity.platform != current.platform {
+            return Err("platform");
+        }
+        if identity.channel != channel
+            || !hex(&identity.commit, 40)
+            || identity.version.is_empty()
+            || identity.version.len() > 64
+            || !identity
+                .version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b))
+            || !digest.strip_prefix("sha256:").is_some_and(|s| hex(s, 64))
+            || !(1..=540 * 1024 * 1024).contains(&bytes)
+            || history
+                .first()
+                .is_none_or(|entry| entry.commit != identity.commit || entry.behind != 0)
+            || history
+                .windows(2)
+                .any(|pair| pair[1].behind <= pair[0].behind)
+            || history.iter().any(|entry| {
+                !hex(&entry.commit, 40)
+                    || entry.date.len() != 10
+                    || !entry.date.bytes().enumerate().all(|(i, b)| {
+                        if matches!(i, 4 | 7) {
+                            b == b'-'
+                        } else {
+                            b.is_ascii_digit()
+                        }
+                    })
+            })
+        {
+            return Err("invalid");
+        }
+        if identity.build <= current.build {
+            return Ok(None);
+        }
+
+        let installed = history
+            .iter()
+            .position(|entry| entry.commit == current.commit)
+            .filter(|n| *n > 0);
+        let mut notes = String::new();
+        let mut date = "";
+        for entry in history.iter().take(installed.unwrap_or(history.len())) {
+            if notes.len() >= 12_000 {
+                break;
+            }
+            if date != entry.date {
+                date = &entry.date;
+                if !notes.is_empty() {
+                    notes.push('\n');
+                }
+                notes.push_str(&format!("## {date}\n\n"));
+            }
+            let subject: String = entry
+                .subject
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(240)
+                .collect();
+            notes.push_str(&format!("- {subject}  ·  {}\n", &entry.commit[..8]));
+        }
+        Ok(Some(Self {
+            identity,
+            digest,
+            bytes,
+            behind: installed.map(|i| history[i].behind),
+            installed_date: installed.map(|i| history[i].date.clone()),
+            notes,
+        }))
+    }
+
+    pub fn badge(&self) -> serde_json::Value {
+        serde_json::json!({"componentId":"settings","behind":self.behind})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn count_only_known_commits_and_validate_platform_channel_digest_and_order() {
+        let mut current = Build {
+            version: "1".into(),
+            platform: "linux-x86_64".into(),
+            channel: "main".into(),
+            commit: "a".repeat(40),
+            build: 1,
+        };
+        let mut doc = json!({
+            "identity":Build{build:80,commit:"c".repeat(40),..current.clone()},
+            "bytes":2000,"digest":format!("sha256:{}", "f".repeat(64)),
+            "history":([("c",0),("b",1),("a",27)].map(|(letter,behind)| json!({"commit":letter.repeat(40),"behind":behind,"date":"2026-12-17","subject":letter})))
+        });
+        let parse = |current: &Build, doc: &serde_json::Value| {
+            Release::parse(&serde_json::to_vec(doc).unwrap(), current, "main")
+        };
+        let release = parse(&current, &doc).unwrap().unwrap();
+        assert_eq!(release.badge()["behind"], 27);
+        assert!(!release.notes.contains("aaaaaaaa"));
+        current.commit = "d".repeat(40);
+        assert!(parse(&current, &doc).unwrap().unwrap().behind.is_none());
+        current.build = 80;
+        assert!(parse(&current, &doc).unwrap().is_none());
+        current.build = 1;
+        for (field, value) in [
+            ("channel", "dev"),
+            ("platform", "other"),
+            ("commit", "short"),
+        ] {
+            let mut invalid = doc.clone();
+            invalid["identity"][field] = json!(value);
+            assert!(parse(&current, &invalid).is_err());
+        }
+        doc["digest"] = json!("sha256:../../other");
+        assert!(parse(&current, &doc).is_err());
+    }
+}

@@ -2,14 +2,10 @@ import { useEffect, useState } from 'react';
 import type { DomainClient } from '@rintawa/domain';
 import { Button, Dialog, Status } from '@rintawa/ui';
 import type { Artifact } from './inventory';
+import { updateError } from './update-error';
 import { t } from './i18n';
 
 type Props = { domain: DomainClient; artifact: Artifact; disabled: boolean };
-const errors: Record<string, string> = {
-  signature: 'Invalid signature', version: 'Not a newer build', platform: 'Incompatible platform',
-  identity: 'Mismatched build', busy: 'Installation busy', invalid: 'Invalid release',
-};
-
 export function ApplicationUpdate({ domain, artifact, disabled }: Props) {
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
@@ -27,7 +23,7 @@ export function ApplicationUpdate({ domain, artifact, disabled }: Props) {
         if (!current) return;
         if (!result) { timer = setTimeout(poll, 250); return; }
         if (result.build) return;
-        setFailure(result.error && errors[result.error] ? t(errors[result.error]) : unknown);
+        setFailure(updateError(result.error));
       } catch { if (current) setFailure(unknown); }
       if (current) { setPending(false); setTicket(undefined); }
     };

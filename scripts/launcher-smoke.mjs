@@ -52,8 +52,19 @@ function checkBuild(number) {
   }
 }
 if (release) {
+  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
   cli(...grant);
-  for (const name of ['invalid','equal','foreign','mixed','valid','next'])
+  cli('grant-runtime',manager,'backend','http-request');
+  cli('grant-http-origin',manager,'backend',process.env.RTW_TEST_FEED);
+  await appendFile(join(home,'profiles/baseline.toml'), `
+[[preferences]]
+scope-id = "host"
+instance-id = "${manager}"
+component-id = "backend"
+key = "update-source"
+value = "${process.env.RTW_TEST_FEED}"
+`);
+  for (const name of ['invalid','equal','foreign','mixed','valid'])
     releases.set(name, /^digest = (.+)$/m.exec(cli('package-install', join(release, name + '.rtw')))[1]);
 } else {
   assert.notEqual(spawnSync(core, ['--home', home, ...grant]).status, 0);
@@ -162,22 +173,30 @@ try {
   await cdp.call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});
   await cdp.call('Page.enable');
   await cdp.call('Runtime.enable');
+  const size = (width,height) => cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  if (release) await size(1160,900);
   const last = release ? 3 : 2;
   for (let index=0; index<=last; index++) {
     const url = await eventually(async () => {
       if (launcher.exitCode !== null) throw Error('launcher exited');
       return (await readFile(urlFile, 'utf8').catch(() => '')).trim().split('\n')[index];
-    }, 'private endpoint for launch '+index, release ? 90000 : 45000);
+    }, 'private endpoint for launch '+index, release ? 210000 : 45000);
     assert(/^http:\/\/127\.0\.0\.1:\d+\/#[-_A-Za-z0-9]{43}$/.test(url));
     await cdp.call('Page.navigate', { url });
     await cdp.waitShell();
+    if (release && index===0) {
+      await cdp.click('Rintawa update');
+      const overlay=await eventually(async()=>(await cdp.panelContexts('.release-panel'))[0],'first update');
+      await cdp.click('Dismiss',overlay);
+      await eventually(()=>cdp.evaluate("!document.querySelector('.update-indicator, .update-overlay')"),'dismissal by commit');
+    }
     if (release && index<=2) {
       await cdp.click('Packages');
       const panel = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'package manager');
       await cdp.waitText('Local library', panel);
       await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",panel,true);
       checkBuild(index + 1);
-      const builds = [['invalid','equal','foreign','mixed','valid'],['equal','next'],['valid']][index];
+      const builds = [['invalid','equal','foreign','mixed','valid'],['equal'],['valid']][index];
       for (const build of builds) {
         const id=releases.get(build);
         console.log("Checking release", build, "on Core",index+1);
@@ -202,21 +221,67 @@ try {
         }
         await cdp.click('Update Rintawa',panel);
         await cdp.click('Verify and restart',panel);
-        if (index < 2 && ['valid','next'].includes(build)) {
+        if (index < 2 && build==='valid') {
           await cdp.waitText('Verifying build…',panel);
           console.log('Backend accepted the update on Core',index+1);
         }
-        if(build==='next') {
-          // Close after the backend acknowledges admission, before it sends the result.
-          await cdp.call('Page.navigate',{url:'about:blank'});
-        }
-        if(index===2 || !['valid','next'].includes(build)) {
+        if(index===2 || build!=='valid') {
           await cdp.waitText(({invalid:'Invalid signature', foreign:'Incompatible platform', mixed:'Mismatched build'})[build] ?? 'Not a newer build',panel);
           await cdp.click('Cancel',panel);
           checkBuild(index + 1);
         }
       }
+      if (index === 1) {
+        await eventually(()=>cdp.evaluate("document.querySelector('.update-indicator')?.textContent==='27'"),'commit count');
+        const capture = async name => {
+          if (!process.env.RTW_UPDATE_SCREENSHOT) return;
+          const shot = await cdp.call('Page.captureScreenshot',{format:'png'});
+          await writeFile(process.env.RTW_UPDATE_SCREENSHOT+'-'+name+'.png',Buffer.from(shot.data,'base64'));
+        };
+        const open = async mode => {
+          await cdp.click('Rintawa update');
+          const frame = await eventually(async () => (await cdp.panelContexts('.release-panel'))[0], 'update overlay');
+          await cdp.waitText('27 commits behind',frame);
+          await cdp.waitText('Update Core and the launcher together',frame);
+          assert.equal(await cdp.evaluate("document.querySelector('.release-sha').textContent",frame), JSON.parse(spawnSync(join(release,'3/rintawa'),['--build-info'],{encoding:'utf8'}).stdout)[1].identity.commit.slice(0,8));
+          assert.equal(await cdp.evaluate("document.documentElement.style.colorScheme",frame),mode);
+          assert.equal(await cdp.evaluate("getComputedStyle(document.querySelector('.release-panel')).backgroundColor",frame),
+            await cdp.evaluate("getComputedStyle(document.querySelector('.update-overlay dialog')).backgroundColor"));
+          await capture(mode);
+          return frame;
+        };
+        await capture('badge');
+        const dark=await open('dark');
+        await size(390,720);
+        await eventually(()=>cdp.evaluate('innerWidth<390 && document.body.scrollWidth<=innerWidth && document.querySelector(".release-panel footer").getBoundingClientRect().bottom<=innerHeight+1',dark),'narrow display');
+        await capture('mobile');
+        await size(1160,900);
+        await cdp.click('Close dialog');
+        await cdp.openSettingsSection('Package Manager','general');
+        const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'feed settings');
+        const branch=async channel=>cdp.evaluate(`(()=>{const e=document.querySelector('select[aria-label=Branch]');e.value='${channel}';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,settings);
+        await branch('dev');
+        await cdp.waitText('Could not reach the update server',settings);
+        await branch('main');
+        await cdp.waitText('View update',settings);
+        await cdp.click('Close dialog');
+        await cdp.openSettingsSection('Appearance','general');
+        const appearance=await eventually(async()=>(await cdp.panelContexts('#settings-theme'))[0],'appearance');
+        await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'theme ready');
+        await cdp.evaluate(`(()=>{const e=document.querySelector('#settings-theme');e.value='light';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,appearance);
+        await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"'),'light theme');
+        await cdp.click('Close dialog');
+        const update=await open('light');
+        console.log('PASS commit dismissal, channel error/retry, dark, light and narrow layouts');
+        await cdp.click('Update Now',update);
+        await cdp.waitText('Downloading update…',update);
+        await eventually(()=>cdp.evaluate("document.querySelector('.release-progress progress')?.value > 0",update),'real progress');
+        await capture('progress');
+        // An admitted transfer continues if the client disconnects.
+        await cdp.call('Page.navigate',{url:'about:blank'});
+      }
       if(index<2)continue;
+      assert.equal(await cdp.evaluate("document.querySelector('.update-indicator')"), null);
       console.log('PASS 1 -> 2 -> 3 and refusal of 3 -> 2 on one supervisor');
     }
     if (index===last-1) {
@@ -233,8 +298,8 @@ try {
     await cdp.waitText('System browser');
     if (!index) {
       await cdp.click('Apply and restart');
-      await eventually(() => JSON.parse(cli('launcher', 'list')).selected === browser, 'saved entry');
-      await cdp.call('Page.navigate', { url: 'about:blank' });
+      // The browser entry was already selected. Keep the page alive until
+      // the next iteration observes a new endpoint from the restarted Host.
     } else {
       await cdp.evaluate(`(() => {
         const select = document.querySelector('.launch-controls select');

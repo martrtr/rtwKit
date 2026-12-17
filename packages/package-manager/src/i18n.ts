@@ -2,6 +2,29 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Network permission required","Требуется доступ к сети","Netzwerkzugriff erforderlich","Accès au réseau requis","Se necesita permiso de red","Permissão de rede necessária","需要网络权限","ネットワーク権限が必要です"],
+  ["Rintawa updates", "Обновления Rintawa", "Rintawa-Updates", "Mises à jour de Rintawa", "Actualizaciones de Rintawa", "Atualizações do Rintawa", "Rintawa 更新", "Rintawa の更新"],
+  ["Rintawa Update Available", "Доступно обновление Rintawa", "Rintawa-Update verfügbar", "Mise à jour de Rintawa disponible", "Actualización de Rintawa disponible", "Atualização do Rintawa disponível", "Rintawa 有可用更新", "Rintawa の更新があります"],
+  ["Current System", "Текущая установка", "Aktuelles System", "Système actuel", "Sistema actual", "Sistema atual", "当前系统", "現在のシステム"],
+  ["Repository", "Репозиторий", "Repository", "Dépôt", "Repositorio", "Repositório", "仓库", "リポジトリ"],
+  ["Installed commit", "Установленный коммит", "Installierter Commit", "Commit installé", "Commit instalado", "Commit instalado", "已安装的提交", "インストール済みコミット"],
+  ["Commit date", "Дата коммита", "Commit-Datum", "Date du commit", "Fecha del commit", "Data do commit", "提交日期", "コミット日"],
+  ["Branch", "Ветка", "Zweig", "Branche", "Rama", "Branch", "分支", "ブランチ"],
+  ["What's New", "Что нового", "Neuerungen", "Nouveautés", "Novedades", "Novidades", "更新内容", "変更点"],
+  ["Checking for updates…", "Проверяем обновления…", "Suche nach Updates…", "Recherche de mises à jour…", "Buscando actualizaciones…", "Buscando atualizações…", "正在检查更新…", "更新を確認中…"],
+  ["Downloading update…", "Скачиваем обновление…", "Update wird geladen…", "Téléchargement de la mise à jour…", "Descargando actualización…", "Baixando atualização…", "正在下载更新…", "更新をダウンロード中…"],
+  ["Restarting Rintawa…", "Перезапускаем Rintawa…", "Rintawa wird neu gestartet…", "Redémarrage de Rintawa…", "Reiniciando Rintawa…", "Reiniciando o Rintawa…", "正在重启 Rintawa…", "Rintawa を再起動中…"],
+  ["Update available", "Доступно обновление", "Update verfügbar", "Mise à jour disponible", "Actualización disponible", "Atualização disponível", "有可用更新", "更新あり"],
+  ["Up to date", "Установлена актуальная версия", "Aktuell", "À jour", "Al día", "Versão atualizada", "已是最新版本", "最新です"],
+  ["Core and launcher will restart. All worlds will stop.", "Ядро и лаунчер перезапустятся. Все миры остановятся.", "Kern und Launcher starten neu. Alle Welten werden gestoppt.", "Le noyau et le lanceur vont redémarrer. Tous les mondes seront arrêtés.", "El núcleo y el lanzador se reiniciarán. Se detendrán todos los mundos.", "O núcleo e o inicializador serão reiniciados. Todos os mundos vão parar.", "核心和启动器将重启，所有世界将停止。", "コアとランチャーが再起動し、全ワールドが停止します。"],
+  ["Dismiss", "Отложить", "Später", "Plus tard", "Más tarde", "Mais tarde", "稍后", "後で"],
+  ["Update Now", "Обновить сейчас", "Jetzt aktualisieren", "Mettre à jour", "Actualizar ahora", "Atualizar agora", "立即更新", "今すぐ更新"],
+  ["Check again", "Проверить снова", "Erneut prüfen", "Revérifier", "Volver a comprobar", "Verificar novamente", "重新检查", "再確認"],
+  ["Check for updates", "Проверить обновления", "Nach Updates suchen", "Rechercher les mises à jour", "Buscar actualizaciones", "Buscar atualizações", "检查更新", "更新を確認"],
+  ["View update", "Посмотреть обновление", "Update anzeigen", "Afficher la mise à jour", "Ver actualización", "Ver atualização", "查看更新", "更新内容を表示"],
+  ["Could not reach the update server", "Сервер обновлений недоступен", "Update-Server nicht erreichbar", "Serveur de mises à jour inaccessible", "Servidor de actualizaciones inaccesible", "Servidor de atualizações indisponível", "无法连接更新服务器", "更新サーバーに接続できません"],
+  ["Download failed", "Не удалось скачать обновление", "Download fehlgeschlagen", "Échec du téléchargement", "Error al descargar", "Falha no download", "下载失败", "ダウンロード失敗"],
+  ["{count} commits behind", "Новых коммитов — {count}", "{count} Commits zurück", "{count} commits de retard", "{count} commits por detrás", "{count} commits atrás", "落后 {count} 个提交", "{count} コミット遅れ"],
   ["Invalid signature", "Недействительная подпись", "Ungültige Signatur", "Signature incorrecte", "Firma no válida", "Assinatura inválida", "签名无效", "署名が無効です"],
   ["Incompatible platform", "Другая платформа", "Inkompatible Plattform", "Plateforme incompatible", "Plataforma incompatible", "Plataforma incompatível", "平台不兼容", "非対応のプラットフォーム"],
   ["Not a newer build", "Сборка не новее установленной", "Kein neuerer Build", "Version identique ou plus ancienne", "No es una versión más reciente", "A versão não é mais recente", "不是较新的版本", "新しいビルドではありません"],
@@ -120,6 +143,9 @@ export const messages = catalogFromRows([
   ["{name} enabled.", "{name} включено.", "{name} aktiviert.", "{name} activé.", "{name} activado.", "{name} ativado.", "{name} 已启用。", "{name} を有効にしました。"],
   ["{name} installed in {scope}.", "{name} установлен в {scope}.", "{name} in {scope} installiert.", "{name} installé dans {scope}.", "{name} instalado en {scope}.", "{name} instalado em {scope}.", "{name} 已安装到 {scope}。", "{name} を {scope} にインストールしました。"],
   ["{name} removed from {scope}. Its data and archive are kept.", "{name} удалено из {scope}. Данные и архив сохранены.", "{name} aus {scope} entfernt. Daten und Archiv bleiben erhalten.", "{name} retiré de {scope}. Données et archives conservées.", "{name} quitado de {scope}. Sus datos y archivo se conservan.", "{name} removido de {scope}. Dados e arquivo são mantidos.", "{name} 已从 {scope} 移除。数据和归档会保留。", "{name} を {scope} から削除しました。データとアーカイブは残ります。"],
-]);
+], {
+  en: { '{count} commits behind': { one:'{count} commit behind', other:'{count} commits behind' } },
+  ru: { '{count} commits behind': { one:'{count} новый коммит', few:'{count} новых коммита', other:'{count} новых коммитов' } },
+});
 
 export const t = createTranslator(messages);

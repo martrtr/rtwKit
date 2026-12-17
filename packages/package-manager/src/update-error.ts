@@ -1,0 +1,11 @@
+import { t } from './i18n';
+
+const errors: Record<string, string> = {
+  permission: 'Network permission required', network: 'Could not reach the update server', download: 'Download failed',
+  signature: 'Invalid signature', version: 'Not a newer build', platform: 'Incompatible platform',
+  identity: 'Mismatched build', busy: 'Installation busy', invalid: 'Invalid release',
+};
+
+export function updateError(code?:string) {
+  return t(code && Object.hasOwn(errors,code) ? errors[code] : 'Update not confirmed. Check the installed build before retrying.');
+}
