@@ -1,7 +1,8 @@
 # Packages
 
 Optional Host-scoped local package manager, opened as Packages in the Home app bar or in the World workspace controls menu. The latter opens the same Host tool, preselecting that World. New stock Worlds do not embed a separate manager. An explicitly installed World copy shows only that World’s installed extensions in two panes. While the World runs its composition is read-only; the Host owns archive browsing and imports. Core must support `artifact-store.list-rtw`; build Core and
-this package from the current sources. Extension imports use local RTWs.
+this package from the current sources. You can import local RTWs or fetch
+updates for installed rtwKit extensions.
 
 Build with `bash packages/package-manager/build.sh`. Initial bootstrap uses the
 existing CLI: install the RTW, grant `background-task` to its `ui`, and grant its
@@ -15,6 +16,25 @@ Import stores a validated RTW using disk-backed bounded transfer and does not se
 or execute it. The archive list pages newest local CAS publication first by opaque keys,
 preserving malformed entries as error rows. Identical reimports do not move a build. Names/versions are bounded advisory metadata; selection and explicit
 permission inspection verify exact bytes. Unknown content remains inert. Template archives remain available in Home's New World picker.
+
+## Updating extensions
+
+In Packages, select **General** or a saved World and open **Updates**.
+This checks the [signed rtwKit dev release](https://github.com/martrtr/rtwKit/releases/tag/recommended-dev)
+for your platform. Allow network access to the backend if prompted. The check
+works independently of application updates. It sends no inventory or reactions.
+
+Packages compares exact hashes, including builds with the same version number.
+An entry means the published build differs. Switching from a custom or local
+build can replace your changes. Select a size to download one archive, or
+**Download all** to fetch the missing builds for this scope. Downloads go to
+the local library. They do not change any selection.
+
+Choose **Review** and check the digest and requested permissions before
+**Switch version**. Stop a running World before switching its extensions.
+Existing Worlds keep their own selections. Native launcher components and
+actions are bound to exact builds. Approve them again after switching where
+needed, including the application update action for Packages described below.
 
 ## Updating Rintawa
 

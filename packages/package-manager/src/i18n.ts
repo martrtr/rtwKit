@@ -2,6 +2,13 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Extension updates","Обновления расширений","Erweiterungsupdates","Mises à jour des extensions","Actualizaciones de extensiones","Atualizações de extensões","扩展更新","拡張機能の更新"],
+  ["Updates","Обновления","Updates","Mises à jour","Actualizaciones","Atualizações","更新","更新"],
+  ["Review","Проверить","Prüfen","Vérifier","Revisar","Revisar","查看","確認"],
+  ["Download all","Скачать всё","Alle herunterladen","Tout télécharger","Descargar todo","Baixar tudo","全部下载","すべてダウンロード"],
+  ["Download {name}","Скачать {name}","{name} herunterladen","Télécharger {name}","Descargar {name}","Baixar {name}","下载 {name}","{name} をダウンロード"],
+  ["No changes for installed rtwKit extensions.","Для установленных расширений rtwKit изменений нет.","Keine Änderungen für installierte rtwKit-Erweiterungen.","Aucun changement pour les extensions rtwKit installées.","Sin cambios para las extensiones de rtwKit instaladas.","Sem alterações nas extensões rtwKit instaladas.","已安装的 rtwKit 扩展没有变化。","インストール済みの rtwKit 拡張機能に変更はありません。"],
+  ["Native components and actions require fresh approval for this build.","Для этой сборки придётся заново разрешить нативные компоненты и действия.","Native Komponenten und Aktionen müssen für diesen Build erneut genehmigt werden.","Cette version exige une nouvelle autorisation des composants et actions natifs.","Esta compilación requiere autorizar de nuevo los componentes y acciones nativos.","Esta versão exige nova autorização para componentes e ações nativos.","此版本的原生组件和操作需要重新授权。","このビルドではネイティブコンポーネントと操作の再承認が必要です。"],
   ["Network permission required","Требуется доступ к сети","Netzwerkzugriff erforderlich","Accès au réseau requis","Se necesita permiso de red","Permissão de rede necessária","需要网络权限","ネットワーク権限が必要です"],
   ["Rintawa updates", "Обновления Rintawa", "Rintawa-Updates", "Mises à jour de Rintawa", "Actualizaciones de Rintawa", "Atualizações do Rintawa", "Rintawa 更新", "Rintawa の更新"],
   ["Rintawa Update Available", "Доступно обновление Rintawa", "Rintawa-Update verfügbar", "Mise à jour de Rintawa disponible", "Actualización de Rintawa disponible", "Atualização do Rintawa disponível", "Rintawa 有可用更新", "Rintawa の更新があります"],

@@ -141,7 +141,7 @@ impl Updates {
             .ok_or("stale-release")?;
         if install {
             let url = self.source.archive(&self.channel, &digest[7..]);
-            self.phase = Phase::Downloading(Download::start(url, release.bytes)?);
+            self.phase = Phase::Downloading(Download::start(url, release.bytes, digest)?);
             self.error = None;
         } else {
             preferences::set("dismissed-commit", &release.identity.commit)
@@ -193,9 +193,6 @@ impl Updates {
                     return Ok(None);
                 };
                 let release = self.release.as_ref().ok_or("invalid")?;
-                if digest != release.digest {
-                    return Err("signature");
-                }
                 let bytes = artifact_store::read_rtw_file(&digest, "release.json", 4096)
                     .map_err(|_| "invalid")?;
                 let metadata: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid")?;

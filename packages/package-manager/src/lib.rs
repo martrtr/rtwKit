@@ -9,3 +9,6 @@ mod important;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod feed;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod kit;

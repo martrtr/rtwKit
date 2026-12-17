@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,8 @@ def assemble(core, artifacts, output, core_commit, platform):
     packages = []
     files = json.loads((artifacts / "sources.json").read_text())["artifacts"]
     output.mkdir(parents=True, exist_ok=True)
+    archive_dir = output.parent / "archives"
+    archive_dir.mkdir(exist_ok=True)
     bundle = output / "kit.zip"
     with zipfile.ZipFile(bundle, "w") as archive:
         archive.write(ROOT / "web/ui/src/brand-logo.png", "icon.png")
@@ -38,7 +41,11 @@ def assemble(core, artifacts, output, core_commit, platform):
             path = artifacts / name
             if path.name != name or local["digest"](path) != digest:
                 raise ValueError(f"Unexpected artifact: {name}")
-            entry = dict(file=name, digest=digest)
+            entry = dict(file=name, digest=digest, bytes=path.stat().st_size)
+            # Portable packages are identical across platforms. Publish once.
+            asset = archive_dir / (digest[7:] + ".rtw")
+            if not asset.exists() or local["digest"](asset) != digest:
+                shutil.copyfile(path, asset)
             if name != "TextRoleplay.rtw":
                 manifest = local["package_manifest"](path)
                 entry.update(id=manifest["id"], version=manifest["version"])

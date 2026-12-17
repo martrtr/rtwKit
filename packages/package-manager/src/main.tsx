@@ -1,3 +1,4 @@
+import { ExtensionUpdates } from './ExtensionUpdates';
 import { ApplicationUpdate } from './ApplicationUpdate';
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -18,7 +19,7 @@ import './style.css';
 type Row = {key:string;artifact:Artifact;versions:Artifact[];selection?:Selection};
 type Tab = 'installed'|'library';
 type Warning = {selection:Selection;action:'disable'|'delete'};
-type Review = {artifact:Artifact;scope:string;scopeTitle:string;components:{componentId:string;requested:string[]}[]};
+type Review = {artifact:Artifact;replacing?:Selection;scope:string;scopeTitle:string;components:{componentId:string;requested:string[]}[]};
 const permissions=['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'];
 const isApplication=(item:Artifact)=>item.content==='rintawa.application@1';
 const isExtension=(item:Artifact)=>item.content==='rintawa.extension@1';
@@ -204,11 +205,12 @@ function Packages(){
   if(!selection||scope!=='host'){setError('The saved configuration changed. Select the package again.');return;}
   changeActivation(selection,warning.action,true);
  };
- const inspect=async(artifact:Artifact)=>{
+ const inspect=async(artifact:Artifact,replacing?:Selection)=>{
   const target=scope,title=scopeTitle;
   await read(async()=>{
    const info=await domain.current!.request<{name:string;version:string;subject:string;components:Review['components']}>('inspect',{digest:artifact.digest});
-   if(mounted.current)setReview({artifact:{...artifact,name:info.name,version:info.version,subject:info.subject},scope:target,scopeTitle:title,components:info.components});
+   if(replacing && (info.subject!==replacing.subject || info.version!==artifact.version))throw Error(t('Mismatched build'));
+   if(mounted.current)setReview({replacing,artifact:{...artifact,name:info.name,version:info.version,subject:info.subject},scope:target,scopeTitle:title,components:info.components});
   });
  };
  const importFiles=async(files:File[])=>{
@@ -254,7 +256,11 @@ function Packages(){
  const status=unknown?t('Checking configuration…'):busy?t('Working…'):scopePending?t('Loading configuration…'):scope==='host'&&baselineStatus?'':t(notice);
  const {dragging,dropProps}=useFileDrop(importFiles,worldCopy!==false||busy||!ready);
  return <main className={'packages'+(dragging?' is-dragging':'')} {...dropProps}>
-  <header className="packages-toolbar"><h1>{t('Packages')}</h1>{worldCopy===false&&<div className="toolbar-actions"><Button className="primary" disabled={busy||!ready} onClick={()=>fileInput.current?.click()}><Icon name="plus" size={16}/>{t('Import')}</Button><input ref={fileInput} type="file" hidden multiple accept=".rtw" aria-label={t('Import RTW')} disabled={busy||!ready} onChange={event=>{const files=[...(event.currentTarget.files??[])];event.currentTarget.value='';void importFiles(files);}}/></div>}</header>
+  <header className="packages-toolbar"><h1>{t('Packages')}</h1>{worldCopy===false&&<div className="toolbar-actions">
+   {bridge.current && domain.current && <ExtensionUpdates client={bridge.current} api={domain.current}
+    title={scopeTitle} scope={scope} installed={selections} library={catalog.byDigest} locked={locked}
+    disabled={busy||unknown||!ready} refresh={async()=>inventoryWatch.current?.refresh()} review={inspect}/>}
+   <Button className="primary" disabled={busy||!ready} onClick={()=>fileInput.current?.click()}><Icon name="plus" size={16}/>{t('Import')}</Button><input ref={fileInput} type="file" hidden multiple accept=".rtw" aria-label={t('Import RTW')} disabled={busy||!ready} onChange={event=>{const files=[...(event.currentTarget.files??[])];event.currentTarget.value='';void importFiles(files);}}/></div>}</header>
   {error&&<Notice level="error" message={t(error)} />}{readError&&<div className="packages-error" role="alert"><span>{formatError(readError, undefined, t)}</span><button aria-label={t('Dismiss error')} onClick={()=>setReadError('')}><Icon name="close" size={15}/></button></div>}
   {worldCopy===null?<div className="packages-empty packages-loading"><p>{scopePending||busy? t('Loading packages…') : t('Package configuration unavailable')}</p></div>:<ThreePane key={worldCopy?'world':'host'} left={worldCopy?null:<aside className="scope-panel" aria-label={t('Installation targets')}><button data-scope="host" className={scope==='host'?'active':''} aria-current={scope==='host'?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('host')}><img className="scope-icon" src={logo} alt=""/><span>{t('General')}</span></button><div className="scope-worlds">{worlds.map(world=><button key={world.worldId} data-scope={'world:'+world.worldId} title={world.title} className={scope==='world:'+world.worldId?'active':''} aria-current={scope==='world:'+world.worldId?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('world:'+world.worldId)}>{bridge.current?<AssetImage client={bridge.current} reference={world.cover} alt="" className="scope-icon" viewable={false} fallback={<Icon name="world" size={20}/>}/>:<Icon name="world" size={20}/>}<span>{world.title}</span></button>)}{!worlds.length&&<p>{t('No Worlds yet')}</p>}</div></aside>} center={<section className="package-browser">{!worldCopy&&<select className="mobile-scope" aria-label={t('Package scope')} value={scope} disabled={busy||unknown} onChange={event=>chooseScope(event.target.value)}><option value="host">{t('General')}</option>{worlds.map(world=><option key={world.worldId} value={'world:'+world.worldId}>{world.title}</option>)}</select>}
     <div className="package-tabs" role="tablist" aria-label={t('Package lists')}><button role="tab" aria-selected={tab==='installed'} onClick={()=>changeTab('installed')}>{t('Installed')} <span>{selections.length}</span></button>{!worldCopy&&<button role="tab" aria-selected={tab==='library'} onClick={()=>changeTab('library')}>{t('Local library')} <span>{groups.length}</span></button>}</div>
@@ -286,7 +292,10 @@ function Packages(){
    <h3>{warning.selection.name}</h3><p>{t('Important: {names}.', {names:warning.selection.important?.map(role => t(role)).join(', ') ?? ''})}</p><p>{t('This can immediately interrupt Rintawa or make its browser interface unavailable. Recovery may require the CLI.')}</p>
    <footer><Button onClick={()=>setWarning(null)}>{t('Cancel')}</Button><Button className="danger" disabled={changesBlocked} onClick={acceptWarning}>{warning.action==='delete'?t('Delete anyway'):t('Disable anyway')}</Button></footer>
   </>}</Dialog>
-  <Dialog open={!!review} title={t('Install extension')} onClose={()=>{if(!busy)setReview(null);}}>{review&&<><h3>{review.artifact.name} <small>{review.artifact.version}</small></h3><p>{t('Install in')} <strong>{review.scopeTitle}</strong>{t('. It will use this exact version:')} <code title={review.artifact.digest}>{fingerprint(review.artifact.digest)}</code>.</p><div className="install-permissions"><h4>{t('Requested runtime access')}</h4>{review.components.map(component=><div key={component.componentId}><strong>{component.componentId}</strong><p>{component.requested.join(', ')||t('No runtime permissions requested')}</p></div>)}</div><p className="install-note">{t('New permissions are not approved automatically. Selecting a version does not migrate saved data.')}</p><footer><Button disabled={busy} onClick={()=>setReview(null)}>{t('Cancel')}</Button><Button className="primary" disabled={changesBlocked} onClick={()=>void mutate('select',{scopeId:review.scope,digest:review.artifact.digest},t('{name} installed in {scope}.',{name:review.artifact.name,scope:review.scopeTitle}),review.artifact.subject??undefined)}>{t('Install')}</Button></footer></>}</Dialog>
+  <Dialog open={!!review} title={t(review?.replacing?'Switch version':'Install extension')} onClose={()=>{if(!busy)setReview(null);}}>{review&&<><h3>{review.artifact.name} <small>{review.artifact.version}</small></h3><p>{t('Install in')} <strong>{review.scopeTitle}</strong>{t('. It will use this exact version:')} <code title={review.artifact.digest}>{fingerprint(review.artifact.digest)}</code>.</p>{review.replacing && <><p className="kit-build"><code title={review.replacing.digest}>{fingerprint(review.replacing.digest)}</code><Icon name="arrow" size={14}/><code title={review.artifact.digest}>{fingerprint(review.artifact.digest)}</code></p>
+   <p className="install-note">{t('Native components and actions require fresh approval for this build.')}</p>
+   {!!review.replacing.important?.length && <Status>{t('This can immediately interrupt Rintawa or make its browser interface unavailable. Recovery may require the CLI.')}</Status>}</>}
+   <div className="install-permissions"><h4>{t('Requested runtime access')}</h4>{review.components.map(component=><div key={component.componentId}><strong>{component.componentId}</strong><p>{component.requested.join(', ')||t('No runtime permissions requested')}</p></div>)}</div><p className="install-note">{t('New permissions are not approved automatically. Selecting a version does not migrate saved data.')}</p><footer><Button disabled={busy} onClick={()=>setReview(null)}>{t('Cancel')}</Button><Button className="primary" disabled={changesBlocked||scope!==review.scope} onClick={()=>void mutate('select',{scopeId:review.scope,digest:review.artifact.digest,slot:review.replacing?.slot,replacing:review.replacing?.digest},t('{name} installed in {scope}.',{name:review.artifact.name,scope:review.scopeTitle}),review.artifact.subject??undefined)}>{t(review.replacing?'Switch version':'Install')}</Button></footer></>}</Dialog>
  </main>;
 }
 createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><Packages/></NotificationProvider>);

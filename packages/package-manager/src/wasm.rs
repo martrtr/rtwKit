@@ -1,5 +1,6 @@
 //! Local package policy; native Host owns bytes, capabilities and composition.
 mod download;
+mod extensions;
 mod updates;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -28,6 +29,7 @@ struct State {
     uploads: BTreeMap<String, Upload>,
     application_update: Option<(u64, Option<Value>)>,
     updates: Option<updates::Updates>,
+    extensions: extensions::Extensions,
     policy_check: u64,
     cleanup_at: u64,
     cleanup_cursor: Option<String>,
@@ -45,6 +47,12 @@ struct Manager;
 )]
 enum Call {
     Describe,
+    ExtensionUpdates,
+    CheckExtensions,
+    DownloadExtensions {
+        scope_id: String,
+        digests: Vec<String>,
+    },
     ApplicationBadge,
     CheckApplicationUpdate {
         channel: Option<String>,
@@ -92,6 +100,7 @@ enum Call {
         scope_id: String,
         digest: String,
         slot: Option<String>,
+        replacing: Option<String>,
     },
     SetEnabled {
         scope_id: String,
@@ -265,6 +274,7 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 if let Some(updates) = &mut s.updates {
                     updates.tick(now);
                 }
+                s.extensions.tick();
             }
             s.uploads.retain(|_, u| {
                 if now.saturating_sub(u.touched) >= 120_000 {
@@ -292,7 +302,11 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 let result = s.dispatch(&query.caller, &query.payload);
                 let _ = transport::reply_query(query.handle, Some(&answer(result)));
             }
-            if context.world_id.is_none() && s.uploads.is_empty() && now >= s.cleanup_at {
+            if context.world_id.is_none()
+                && s.uploads.is_empty()
+                && s.extensions.idle()
+                && now >= s.cleanup_at
+            {
                 s.cleanup_step(now);
             }
         });
@@ -395,6 +409,16 @@ impl State {
             return Err("access-denied".into());
         }
         match call {
+            Call::ExtensionUpdates => Ok(self.extensions.status()),
+            Call::CheckExtensions => {
+                self.extensions.check()?;
+                Ok(self.extensions.status())
+            }
+            Call::DownloadExtensions { scope_id, digests } => {
+                check_scope(&scope_id, false)?;
+                self.extensions.download(&scope_id, &digests)?;
+                Ok(self.extensions.status())
+            }
             Call::ApplicationBadge => Ok(self
                 .updates
                 .as_ref()
@@ -615,8 +639,23 @@ impl State {
                 scope_id,
                 digest,
                 slot,
+                replacing,
             } => {
                 check_scope(&scope_id, true)?;
+                if let Some(previous) = replacing {
+                    let info = runtime_policy::inspect_artifact(&digest).map_err(error)?;
+                    if !scoped_composition::list_activations(&scope_id)
+                        .map_err(error)?
+                        .iter()
+                        .any(|a| {
+                            a.slot == slot && a.subject == info.subject && a.digest == previous
+                        })
+                    {
+                        return Err(
+                            "The saved configuration changed. Select the package again.".into()
+                        );
+                    }
+                }
                 Ok(selection(
                     scoped_composition::select_artifact(&scope_id, &digest, slot.as_deref(), None)
                         .map_err(error)?,

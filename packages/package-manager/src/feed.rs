@@ -28,7 +28,8 @@ impl Source {
 // GitHub issues a short-lived URL for each asset. Never accept an arbitrary
 // destination from the index, or follow redirects from mirrors or the CDN.
 pub fn github_asset(from: &str, to: &str) -> bool {
-    from.starts_with(RELEASES) && to.starts_with("https://release-assets.githubusercontent.com/")
+    (from.starts_with(RELEASES) || from.starts_with(crate::kit::SOURCE))
+        && to.starts_with("https://release-assets.githubusercontent.com/")
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -67,7 +68,7 @@ pub struct Release {
     installed_date: Option<String>,
 }
 
-fn hex(text: &str, len: usize) -> bool {
+pub(crate) fn hex(text: &str, len: usize) -> bool {
     text.len() == len
         && text
             .bytes()
@@ -174,6 +175,10 @@ mod tests {
         assert_eq!(url, format!("{RELEASES}dev/windows-x86_64.json"));
         let asset = "https://release-assets.githubusercontent.com/file?signature=example";
         assert!(github_asset(&url, asset));
+        assert!(github_asset(
+            &format!("{}linux-x86_64.json", crate::kit::SOURCE),
+            asset
+        ));
         assert!(github_asset(
             &Source::Official.archive("main", "hash"),
             asset

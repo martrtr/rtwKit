@@ -106,6 +106,13 @@ jobs:
             pushd "$platform"
             jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" '.commit == $sha and .channel == "dev" and .platform == $platform' manifest.json
             echo "$(jq -r '.digest[7:]' manifest.json)  kit.zip" | sha256sum --check
+            jq -r '.packages[] | [.digest[7:], .bytes] | @tsv' manifest.json > sizes
+            while read -r hash size; do
+              [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+              archive="../archives/$hash.rtw"
+              [[ "$(stat -c %s "$archive")" == "$size" ]]
+              echo "$hash  $archive" | sha256sum --check
+            done < sizes
             openssl pkeyutl -sign -rawin -inkey "$key" -in manifest.json -out signature
             jq -n --arg manifest "$(base64 -w0 manifest.json)" --arg signature "$(base64 -w0 signature)" \
               '{manifest:$manifest,signature:$signature}' > "$platform.json"
@@ -123,16 +130,21 @@ jobs:
             gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title 'Recommended kit · dev' --notes 'Signed desktop packages and Text Roleplay for the Rintawa installer. The signed index identifies the exact revision.'
           fi
+          url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
+          id=$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .id)
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[].name' > assets
+          for platform in linux-x86_64 windows-x86_64; do
+            mv "$platform/kit.zip" "archives/$(jq -r '.digest[7:]' "$platform/manifest.json").zip"
+          done
+          for path in archives/*; do
+            file=$(basename "$path")
+            if ! grep -Fxq "$file" assets; then gh release upload "$tag" "$path"; fi
+            curl -fsSL --retry 3 "$url/$file" | cmp "$path" -
+          done
           for platform in linux-x86_64 windows-x86_64; do
             pushd "$platform"
-            file="$(jq -r '.digest[7:]' manifest.json).zip"
-            mv kit.zip "$file"
-            gh release view "$tag" --json assets --jq '.assets[].name' > assets
-            if ! grep -Fxq "$file" assets; then gh release upload "$tag" "$file"; fi
-            url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
-            curl -fsSL --retry 3 "$url/$file" | cmp "$file" -
             index="$platform.json"
-            if grep -Fxq "$index" assets; then gh release download "$tag" -p "$index" -D old; fi
+            if grep -Fxq "$index" ../assets; then gh release download "$tag" -p "$index" -D old; fi
             if ! gh release upload "$tag" --clobber "$index"; then
               if [[ -e "old/$index" ]]; then gh release upload "$tag" "old/$index"; fi
               exit 1

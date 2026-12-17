@@ -1,6 +1,7 @@
 //! Stream immutable RTW archives into the existing Host transfer, one bounded
 //! HTTP range at a time. Never expose a filesystem path or buffer the archive.
 use crate::wasm::rintawa::engine::{http_request as http, world_sessions as storage};
+use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const PART: u64 = 8 * 1024 * 1024;
@@ -45,7 +46,7 @@ impl Request {
         range: Option<&str>,
         mut write: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<bool> {
-        for _ in 0..32 {
+        for _ in 0..8 {
             match http::poll(self.handle, 16 * 1024).map_err(|_| "network")? {
                 http::Event::Pending => break,
                 http::Event::Response(head) if head.status == 302 => {
@@ -79,6 +80,8 @@ impl Request {
 
 pub struct Download {
     handle: u64,
+    expected: String,
+    hash: Sha256,
     pub received: u64,
     size: u64,
     url: String,
@@ -91,10 +94,12 @@ impl Drop for Download {
 }
 
 impl Download {
-    pub fn start(url: String, size: u64) -> Result<Self> {
+    pub fn start(url: String, size: u64, digest: &str) -> Result<Self> {
         let handle = storage::begin_package_upload(size).map_err(|_| "busy")?;
         Ok(Self {
             handle,
+            expected: digest.to_owned(),
+            hash: Sha256::new(),
             received: 0,
             size,
             url,
@@ -106,7 +111,9 @@ impl Download {
         if self.received == self.size && self.part.is_none() {
             return match storage::poll_package_transfer(self.handle) {
                 Ok(storage::TransferStatus::Pending) => Ok(None),
-                Ok(storage::TransferStatus::Installed(digest)) => Ok(Some(digest)),
+                Ok(storage::TransferStatus::Installed(digest)) if digest == self.expected => {
+                    Ok(Some(digest))
+                }
                 _ => Err("download"),
             };
         }
@@ -124,6 +131,7 @@ impl Download {
         if request.pump(Some(range), |bytes| {
             self.received = storage::append_package_upload(self.handle, self.received, bytes)
                 .map_err(|_| "download")?;
+            self.hash.update(bytes);
             Ok(())
         })? {
             if self.received != *end {
@@ -131,6 +139,10 @@ impl Download {
             }
             self.part = None;
             if self.received == self.size {
+                // Never commit mismatched bytes to the shared library.
+                if format!("sha256:{:x}", self.hash.finalize_reset()) != self.expected {
+                    return Err("signature");
+                }
                 storage::finish_package_upload(self.handle).map_err(|_| "download")?;
             }
         }
