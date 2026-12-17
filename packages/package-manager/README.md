@@ -36,32 +36,25 @@ failures leave the Host running. An updated Packages backend needs its own
 binding. Check `rintawa native list` and repeat the grants for that build. The update control is
 hidden for externally managed builds, standalone Hosts and World scopes.
 
-For online checks, also grant `http-request` to the backend. Set `RTWKIT_UPDATE_FEED`
-to the HTTPS base URL when building Packages or set its Host backend preference
-`update-source` before startup. Without a source, updates use local archives only.
+For online checks, also grant `http-request` to the backend. By default Packages
+uses the matching [Rintawa release channel](https://github.com/martrtr/rintawa/releases)
+on GitHub. It follows one redirect to the GitHub asset server for each request.
+A publisher must have released a build for the selected channel and platform.
 Packages checks at startup and every six hours. Open the header indicator in
 Home or a World to review changes and install from the panel. **Dismiss** hides
 the indicator for that commit. Closing the dialog leaves the reminder enabled.
 **Settings → Package Manager** lets you check manually or switch between
 `main` and `dev`. Both channels require a higher build number than the installed one.
 
-### Building a feed
+### Custom distribution
 
-Build both native executables with `--features self-update`, the same
-`RINTAWA_UPDATE_KEY` (hex Ed25519 public key), `RINTAWA_BUILD_COMMIT` (full Git SHA),
-`RINTAWA_BUILD_CHANNEL` and monotonically increasing `RINTAWA_BUILD_NUMBER`.
-On the target platform, use trusted executables, a full Git checkout, Python 3.11+
-and OpenSSL. Keep the private key outside the output directory.
+To use a static HTTPS mirror, set `RTWKIT_UPDATE_FEED` when building Packages or
+set the Host backend preference `update-source` before startup. An empty value
+disables online checks. Use the signing key and build settings of that distribution.
+See the [Core build guide](https://github.com/martrtr/rintawa/blob/dev/docs/engineering/public-api-guide.md)
+for the feed builder. The mirror must serve `<channel>/<os>-<arch>.json` and
+`archives/<sha256>.rtw` directly with HTTP Range support.
 
-```sh
-python3 scripts/application_feed.py --repo ../rintawa --binaries ../rintawa/target/release \
-  --key /private/signing.pem --output /path/to/feed
-```
-
-The script runs both executables with `--build-info` and checks their identities
-and key. Serve `archives/<sha256>.rtw` before publishing the matching
-`<channel>/<os>-<arch>.json`. The server must support direct GET requests and
-byte ranges with HTTP 206 and matching `Content-Range`. The index is advisory.
 Packages checks the download digest and build identity, and the launcher verifies
 the signed release. The index includes up to 256 first-parent commits within
 128 KiB. Counts include merged commits. If the installed commit is missing from

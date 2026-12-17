@@ -2,6 +2,35 @@
 //! independently authenticates the installed bytes and the exact build.
 use serde::{Deserialize, Serialize};
 
+const RELEASES: &str = "https://github.com/martrtr/rintawa/releases/download/updates-";
+
+pub enum Source {
+    Official,
+    Mirror(String),
+}
+
+impl Source {
+    pub fn index(&self, channel: &str, platform: &str) -> String {
+        match self {
+            Self::Official => format!("{RELEASES}{channel}/{platform}.json"),
+            Self::Mirror(base) => format!("{base}/{channel}/{platform}.json"),
+        }
+    }
+
+    pub fn archive(&self, channel: &str, hash: &str) -> String {
+        match self {
+            Self::Official => format!("{RELEASES}{channel}/{hash}.rtw"),
+            Self::Mirror(base) => format!("{base}/archives/{hash}.rtw"),
+        }
+    }
+}
+
+// GitHub issues a short-lived URL for each asset. Never accept an arbitrary
+// destination from the index, or follow redirects from mirrors or the CDN.
+pub fn github_asset(from: &str, to: &str) -> bool {
+    from.starts_with(RELEASES) && to.starts_with("https://release-assets.githubusercontent.com/")
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Build {
     pub version: String,
@@ -138,6 +167,33 @@ impl Release {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn official_and_mirror_downloads_have_separate_redirect_policies() {
+        let url = Source::Official.index("dev", "windows-x86_64");
+        assert_eq!(url, format!("{RELEASES}dev/windows-x86_64.json"));
+        let asset = "https://release-assets.githubusercontent.com/file?signature=example";
+        assert!(github_asset(&url, asset));
+        assert!(github_asset(
+            &Source::Official.archive("main", "hash"),
+            asset
+        ));
+        assert!(!github_asset(asset, asset));
+        assert!(!github_asset(
+            &url,
+            "https://release-assets.githubusercontent.com.example/file"
+        ));
+        assert!(!github_asset(
+            &url,
+            "https://release-assets.githubusercontent.com@example.com/file"
+        ));
+        let mirror = Source::Mirror("https://example.com".into());
+        assert_eq!(
+            mirror.archive("dev", "hash"),
+            "https://example.com/archives/hash.rtw"
+        );
+        assert!(!github_asset(&mirror.index("dev", "linux-x86_64"), asset));
+    }
 
     #[test]
     fn count_only_known_commits_and_validate_platform_channel_digest_and_order() {

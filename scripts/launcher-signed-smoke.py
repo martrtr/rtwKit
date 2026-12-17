@@ -16,8 +16,6 @@ import sys
 import tempfile
 import zipfile
 
-from application_feed import build_feed, package
-
 
 def history_fixture(work):
     repo = work / "repo"
@@ -38,6 +36,10 @@ def history_fixture(work):
 
 
 def run(root, work):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(root.resolve() / "scripts"))
+    from application_feed import build_feed, package
+
     repo, commits = history_fixture(work)
     key = work / "test.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)

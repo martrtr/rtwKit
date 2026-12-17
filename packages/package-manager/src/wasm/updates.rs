@@ -1,7 +1,7 @@
 //! Host Packages owns the feed, scheduling and explicit user choice. A check
 //! may only offer a release. Only a confirmed digest can enter the installer.
 use crate::{
-    feed::{Build, Release},
+    feed::{Build, Release, Source},
     wasm::{
         APPLICATION_UPDATE,
         download::{Download, Request},
@@ -31,7 +31,7 @@ enum Phase {
 
 pub struct Updates {
     current: Build,
-    source: String,
+    source: Source,
     channel: String,
     dismissed: Option<String>,
     release: Option<Release>,
@@ -42,13 +42,14 @@ pub struct Updates {
 }
 
 pub fn configured() -> Option<Updates> {
-    let source = preferences::get("update-source")
+    let source = match preferences::get("update-source")
         .ok()?
-        .or_else(|| option_env!("RTWKIT_UPDATE_FEED").map(String::from))?;
-    let source = source.trim_end_matches('/');
-    if source.is_empty() {
-        return None;
-    }
+        .or_else(|| option_env!("RTWKIT_UPDATE_FEED").map(String::from))
+    {
+        None => Source::Official,
+        Some(url) if url.trim_end_matches('/').is_empty() => return None,
+        Some(url) => Source::Mirror(url.trim_end_matches('/').into()),
+    };
     let info = rintawa_guest_sdk::runtime_context::build_info().ok()?;
     let current = Build {
         version: info.version,
@@ -60,11 +61,11 @@ pub fn configured() -> Option<Updates> {
     if !matches!(current.channel.as_str(), "main" | "dev") {
         return None;
     }
-    Some(Updates::new(current, source.to_owned()))
+    Some(Updates::new(current, source))
 }
 
 impl Updates {
-    pub fn new(current: Build, source: String) -> Self {
+    pub fn new(current: Build, source: Source) -> Self {
         let channel = preferences::get("update-channel")
             .ok()
             .flatten()
@@ -120,10 +121,7 @@ impl Updates {
         self.release = None;
         self.error = None;
         self.next_check = now.saturating_add(INTERVAL);
-        let url = format!(
-            "{}/{}/{}.json",
-            self.source, self.channel, self.current.platform
-        );
+        let url = self.source.index(&self.channel, &self.current.platform);
         match Request::get(url, None) {
             Ok(request) => self.phase = Phase::Checking(request, Vec::new()),
             Err(error) => self.error = Some(error),
@@ -142,7 +140,7 @@ impl Updates {
             .filter(|r| r.digest == digest)
             .ok_or("stale-release")?;
         if install {
-            let url = format!("{}/archives/{}.rtw", self.source, &digest[7..]);
+            let url = self.source.archive(&self.channel, &digest[7..]);
             self.phase = Phase::Downloading(Download::start(url, release.bytes)?);
             self.error = None;
         } else {

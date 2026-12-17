@@ -1,32 +1,15 @@
 // Linux desktop acceptance with a disposable Home, private port and a fake desktop opener.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmod, stat, copyFile, appendFile, mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
+import { stat, appendFile, mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CDP, eventually, redact } from './browser-driver.mjs';
+import { eventually, redact } from './browser-driver.mjs';
+import { installDesktop, openBrowser } from './launcher-fixture.mjs';
 
-const source = process.env.RINTAWA_BINARY, kit = process.env.RTWKIT_SMOKE_ARTIFACTS;
-assert(source && kit, 'Set RINTAWA_BINARY and RTWKIT_SMOKE_ARTIFACTS');
-const root = await mkdtemp(join(tmpdir(), 'rtw-launch-')), home = join(root, 'home');
-// Never replace the supplied executable, even in signed-update mode.
-const core = join(root, 'rintawa'), release = process.env.RTW_SIGNED_FIXTURES;
-for (const suffix of ['', '-launcher']) await copyFile(source + suffix, core + suffix);
-await chmod(core,0o700);
-await chmod(core + "-launcher",0o750);
-function cli(...args) {
-  const result = spawnSync(core, ['--home', home, ...args], { encoding: 'utf8' });
-  assert.equal(result.status, 0, redact(result.stderr));
-  return result.stdout;
-}
-function install(name, grants) {
-  const instance = /^instance = (.+)$/m.exec(cli('install', join(kit, name + '.rtw')))[1];
-  for (const [component, permissions] of Object.entries(grants))
-    for (const permission of permissions) cli('grant-runtime', instance, component, permission);
-  return instance;
-}
-const runtime = install('web-runtime', { runtime: ['background-task', 'loopback-listen'] });
-const web = install('web-ui', { shell: ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write', 'composition-read'], home: ['background-task', 'world-session-read'] });
+const root = await mkdtemp(join(tmpdir(), 'rtw-launch-'));
+const { home, core, cli, install, runtime, web, manager, grant } = await installDesktop(root);
+const release = process.env.RTW_SIGNED_FIXTURES;
 for (const [key, value] of [['port', '0'], ['access', 'private']]) {
   await appendFile(join(home, 'profiles/baseline.toml'), `
 [[preferences]]
@@ -39,11 +22,6 @@ value = "${value}"
 }
 const browser = web + '/browser';
 cli('launcher', 'approve', web,'browser', '--trust-native-code');
-const manager = install('package-manager', {
-  backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import','native-action'],
-  ui:['background-task','asset-read'], settings:['background-task'],
-});
-const grant = ['native', 'grant', manager, 'backend', 'rintawa.application.replace'];
 const releases = new Map();
 function checkBuild(number) {
   for (const suffix of ['', '-launcher']) {
@@ -164,15 +142,7 @@ const launcher = spawn(core + '-launcher', ['--home', home], {
 let log = '', chrome, cdp;
 for (const stream of [launcher.stdout, launcher.stderr]) stream.on('data', data => log += data);
 try {
-  chrome = spawn('/usr/bin/chromium', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
-    '--disable-background-networking', '--no-first-run', '--remote-debugging-port=0',
-    '--user-data-dir=' + join(root, 'chromium'), 'about:blank'], { stdio: 'ignore' });
-  const port = await eventually(async () => (await readFile(join(root, 'chromium/DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0], 'Chromium');
-  const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
-  cdp = await CDP.connect(targets.find(t => t.type === 'page').webSocketDebuggerUrl);
-  await cdp.call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});
-  await cdp.call('Page.enable');
-  await cdp.call('Runtime.enable');
+  ({ chrome, cdp } = await openBrowser(root));
   const size = (width,height) => cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   if (release) await size(1160,900);
   const last = release ? 3 : 2;

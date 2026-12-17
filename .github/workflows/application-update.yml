@@ -1,0 +1,73 @@
+name: Test public application update
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/application-update.yml
+      - scripts/application-update-smoke.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Assemble the desktop extensions
+        run: |
+          for slug in web-ui web-runtime package-manager; do
+            cargo run --locked -p rtwkit-registry-tool -- build-package \
+              . "$slug" dist "$GITHUB_REPOSITORY" "pkg-$slug-v0.1.0" "$GITHUB_SHA"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop
+          path: dist/*.rtw
+          retention-days: 1
+
+  update:
+    needs: kit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: martrtr/rintawa
+          ref: 3be0a8c684c874265529bfd415e040f55fc836ca
+          path: core
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop
+          path: dist
+      - name: Build a disposable older pair with the public verification key
+        working-directory: core
+        env:
+          RINTAWA_BUILD_CHANNEL: dev
+          RINTAWA_BUILD_NUMBER: 1
+          RINTAWA_BUILD_COMMIT: 3be0a8c684c874265529bfd415e040f55fc836ca
+          RINTAWA_UPDATE_KEY: $(cat ~/.config/rintawa-signing/public.hex)
+        run: cargo build --locked -p rintawa -p rintawa-launcher --features self-update
+      - name: Update through Packages and reopen the shell
+        env:
+          RINTAWA_BINARY: core/target/debug/rintawa${{ runner.os == 'Windows' && '.exe' || '' }}
+          RTWKIT_SMOKE_ARTIFACTS: dist
+          CHROME_BIN: ${{ runner.os == 'Windows' && 'C:\Program Files\Google\Chrome\Application\chrome.exe' || '/usr/bin/google-chrome' }}
+        run: node scripts/application-update-smoke.mjs

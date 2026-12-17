@@ -5,17 +5,21 @@ use crate::wasm::rintawa::engine::{http_request as http, world_sessions as stora
 type Result<T> = std::result::Result<T, &'static str>;
 const PART: u64 = 8 * 1024 * 1024;
 
-pub struct Request(u64);
+pub struct Request {
+    handle: u64,
+    url: String,
+    part: Option<(u64, u64)>,
+}
 impl Drop for Request {
     fn drop(&mut self) {
-        let _ = http::close(self.0);
+        let _ = http::close(self.handle);
     }
 }
 impl Request {
     pub fn get(url: String, part: Option<(u64, u64)>) -> Result<Self> {
         let mut request = http::Request {
             method: "GET".into(),
-            url,
+            url: url.clone(),
             headers: vec![],
             body: vec![],
             max_response_bytes: 128 * 1024,
@@ -28,7 +32,7 @@ impl Request {
             request.max_response_bytes = (end - start) as u32;
         }
         http::start_with_timeout(&request, if part.is_some() { 120_000 } else { 15_000 })
-            .map(Self)
+            .map(|handle| Self { handle, url, part })
             .map_err(|e| match e {
                 http::Error::PermissionDenied | http::Error::ForbiddenDestination => "permission",
                 _ => "network",
@@ -37,13 +41,24 @@ impl Request {
 
     // A bounded amount of work per cooperative task invocation.
     pub fn pump(
-        &self,
+        &mut self,
         range: Option<&str>,
         mut write: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<bool> {
         for _ in 0..32 {
-            match http::poll(self.0, 16 * 1024).map_err(|_| "network")? {
+            match http::poll(self.handle, 16 * 1024).map_err(|_| "network")? {
                 http::Event::Pending => break,
+                http::Event::Response(head) if head.status == 302 => {
+                    let location = head
+                        .headers
+                        .into_iter()
+                        .find(|h| h.name.eq_ignore_ascii_case("location"))
+                        .map(|h| h.value)
+                        .filter(|to| crate::feed::github_asset(&self.url, to))
+                        .ok_or("network")?;
+                    *self = Self::get(location, self.part)?;
+                    return Ok(false);
+                }
                 http::Event::Response(head) => match range {
                     None if head.status == 200 => {}
                     Some(expected)
@@ -105,7 +120,7 @@ impl Download {
                 range,
             ));
         }
-        let (request, end, range) = self.part.as_ref().ok_or("download")?;
+        let (request, end, range) = self.part.as_mut().ok_or("download")?;
         if request.pump(Some(range), |bytes| {
             self.received = storage::append_package_upload(self.handle, self.received, bytes)
                 .map_err(|_| "download")?;
