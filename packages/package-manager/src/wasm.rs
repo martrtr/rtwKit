@@ -12,7 +12,7 @@ use rintawa::engine::{
     runtime_tasks, scoped_composition, world_sessions,
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
-const CORE_UPDATE: &str = "rintawa.core.replace";
+const APPLICATION_UPDATE: &str = "rintawa.application.replace";
 const POINT: &str = "rintawa/packages/v1";
 struct Upload {
     owner: runtime_context::Principal,
@@ -24,7 +24,7 @@ struct State {
     task: Option<u64>,
     declaration: Option<u64>,
     uploads: BTreeMap<String, Upload>,
-    core_update: Option<(u64, Option<Value>)>,
+    application_update: Option<(u64, Option<Value>)>,
     cleanup_at: u64,
     cleanup_cursor: Option<String>,
     cleanup_seen: BTreeSet<String>,
@@ -41,10 +41,10 @@ struct Manager;
 )]
 enum Call {
     Describe,
-    UpdateCore {
+    UpdateApplication {
         digest: String,
     },
-    PollCoreUpdate {
+    PollApplicationUpdate {
         ticket: String,
     },
     ConfirmBaselineRestart {
@@ -224,7 +224,7 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 return;
             }
             // Collect the outcome even if the panel closed after confirmation.
-            if let Some((ticket, response)) = &mut s.core_update
+            if let Some((ticket, response)) = &mut s.application_update
                 && response.is_none()
             {
                 *response = match runtime_policy::poll_native_action(*ticket) {
@@ -356,17 +356,19 @@ impl State {
             return Err("access-denied".into());
         }
         match call {
-            Call::UpdateCore { digest } => {
-                let ticket =
-                    runtime_policy::begin_native_action(CORE_UPDATE, &json!(digest).to_string())
-                        .map_err(error)?;
-                self.core_update = Some((ticket, None));
+            Call::UpdateApplication { digest } => {
+                let ticket = runtime_policy::begin_native_action(
+                    APPLICATION_UPDATE,
+                    &json!(digest).to_string(),
+                )
+                .map_err(error)?;
+                self.application_update = Some((ticket, None));
                 Ok(json!(ticket.to_string()))
             }
-            Call::PollCoreUpdate { ticket } => {
+            Call::PollApplicationUpdate { ticket } => {
                 let id = counter(&ticket)?;
                 let (_, response) = self
-                    .core_update
+                    .application_update
                     .as_ref()
                     .filter(|(t, _)| *t == id)
                     .ok_or("invalid-request")?;
@@ -473,7 +475,7 @@ impl State {
                 }
                 let status = composition::baseline_status().map_err(error)?;
                 Ok(
-                    json!({"coreUpdate":runtime_policy::native_action_available(CORE_UPDATE),"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
+                    json!({"applicationUpdate":runtime_policy::native_action_available(APPLICATION_UPDATE),"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
                 )
             }
             Call::ConfirmBaselineRestart { token } => {

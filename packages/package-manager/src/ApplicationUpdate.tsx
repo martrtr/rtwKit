@@ -7,10 +7,10 @@ import { t } from './i18n';
 type Props = { domain: DomainClient; artifact: Artifact; disabled: boolean };
 const errors: Record<string, string> = {
   signature: 'Invalid signature', version: 'Not a newer build', platform: 'Incompatible platform',
-  busy: 'Installation busy', invalid: 'Invalid release',
+  identity: 'Mismatched build', busy: 'Installation busy', invalid: 'Invalid release',
 };
 
-export function CoreUpdate({ domain, artifact, disabled }: Props) {
+export function ApplicationUpdate({ domain, artifact, disabled }: Props) {
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [ticket, setTicket] = useState<string>();
@@ -23,7 +23,7 @@ export function CoreUpdate({ domain, artifact, disabled }: Props) {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const result = await domain.request<{error?: string; build?: number} | null>('poll-core-update', { ticket });
+        const result = await domain.request<{error?: string; build?: number} | null>('poll-application-update', { ticket });
         if (!current) return;
         if (!result) { timer = setTimeout(poll, 250); return; }
         if (result.build) return;
@@ -38,13 +38,13 @@ export function CoreUpdate({ domain, artifact, disabled }: Props) {
   const update = async () => {
     setPending(true);
     setFailure('');
-    try { setTicket(await domain.request<string>('update-core', { digest: artifact.digest })); }
+    try { setTicket(await domain.request<string>('update-application', { digest: artifact.digest })); }
     catch { setFailure(unknown); setPending(false); }
   };
   return <>
     <Button className="primary" disabled={disabled || pending} onClick={() => setConfirm(true)}>{t('Update Rintawa')}</Button>
     <Dialog title={t('Update Rintawa')} open={confirm} onClose={() => { if (!pending) setConfirm(false); }}>
-      <p>{t('Verify this build and restart Rintawa? All running worlds will stop.')}</p>
+      <p>{t('Verify and update Core and the launcher, then restart Rintawa? All running worlds will stop.')}</p>
       <p>{artifact.name} · {artifact.version}</p>
       <code>{artifact.digest}</code>
       {ticket && <p role="status">{t('Verifying build…')}</p>}

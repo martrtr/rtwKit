@@ -16,16 +16,16 @@ or execute it. The archive list pages newest local CAS publication first by opaq
 preserving malformed entries as error rows. Identical reimports do not move a build. Names/versions are bounded advisory metadata; selection and explicit
 permission inspection verify exact bytes. Unknown content remains inert. Template archives remain available in Home's New World picker.
 
-For an installation built with signed Core updates enabled, the Host backend
-can also request replacement of Core. Grant `native-action` to the backend
+For an installation built with signed application updates enabled, the Host backend
+can also request replacement of Core and the launcher together. Grant `native-action` to the backend
 and bind the reserved action using the installed Packages instance ID and verified Packages digest.
 
 ```sh
 rintawa grant-runtime INSTANCE backend native-action
-rintawa native grant INSTANCE backend rintawa.core.replace --digest sha256:HEX
+rintawa native grant INSTANCE backend rintawa.application.replace --digest sha256:HEX
 ```
 
-Launch through `rintawa-launcher`. Import a signed `rintawa.core@1` archive
+Launch through `rintawa-launcher`. Import a signed `rintawa.application@1` archive
 and select it in **General → Local library**. Check the declared build, platform and digest before
 confirming **Update Rintawa**. Verification happens before shutdown. A
 successful update stops all running Worlds and restarts the application.

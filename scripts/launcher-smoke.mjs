@@ -13,6 +13,7 @@ const root = await mkdtemp(join(tmpdir(), 'rtw-launch-')), home = join(root, 'ho
 const core = join(root, 'rintawa'), release = process.env.RTW_SIGNED_FIXTURES;
 for (const suffix of ['', '-launcher']) await copyFile(source + suffix, core + suffix);
 await chmod(core,0o700);
+await chmod(core + "-launcher",0o750);
 function cli(...args) {
   const result = spawnSync(core, ['--home', home, ...args], { encoding: 'utf8' });
   assert.equal(result.status, 0, redact(result.stderr));
@@ -42,12 +43,18 @@ const manager = install('package-manager', {
   backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import','native-action'],
   ui:['background-task','asset-read'], settings:['background-task'],
 });
-const grant = ['native', 'grant', manager, 'backend', 'rintawa.core.replace'];
-const releases = [];
+const grant = ['native', 'grant', manager, 'backend', 'rintawa.application.replace'];
+const releases = new Map();
+function checkBuild(number) {
+  for (const suffix of ['', '-launcher']) {
+    const expected = join(release, String(number), 'rintawa' + suffix);
+    assert.equal(spawnSync('cmp', ['-s', core + suffix, expected]).status, 0, expected);
+  }
+}
 if (release) {
   cli(...grant);
-  for (const name of ['invalid','equal','foreign','valid','downgrade','next'])
-    releases.push(/^digest = (.+)$/m.exec(cli('package-install', join(release, name + '.rtw')))[1]);
+  for (const name of ['invalid','equal','foreign','mixed','valid','next'])
+    releases.set(name, /^digest = (.+)$/m.exec(cli('package-install', join(release, name + '.rtw')))[1]);
 } else {
   assert.notEqual(spawnSync(core, ['--home', home, ...grant]).status, 0);
 }
@@ -169,16 +176,17 @@ try {
       const panel = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'package manager');
       await cdp.waitText('Local library', panel);
       await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",panel,true);
-      const builds = [[0,1,2,3],[4,5],[3]][index];
+      checkBuild(index + 1);
+      const builds = [['invalid','equal','foreign','mixed','valid'],['equal','next'],['valid']][index];
       for (const build of builds) {
-        const id=releases[build];
+        const id=releases.get(build);
         console.log("Checking release", build, "on Core",index+1);
         await eventually(() => cdp.evaluate(`(() => {
           const row=document.querySelector('[data-archive-digests*="${id}"]');
           if (!row) return false;
           row.click();return true;
-        })()`,panel,true), 'Core package row');
-        if (index===0 && build===3) {
+        })()`,panel,true), 'application package row');
+        if (index===0 && build==='valid') {
           const lock=spawn('flock',[join(root,'.rintawa-update.lock'),'sh','-c','echo locked; cat']);
           try {
             await new Promise(resolve=>lock.stdout.once('data',resolve));
@@ -194,18 +202,18 @@ try {
         }
         await cdp.click('Update Rintawa',panel);
         await cdp.click('Verify and restart',panel);
-        if (index < 2 && [3,5].includes(build)) {
+        if (index < 2 && ['valid','next'].includes(build)) {
           await cdp.waitText('Verifying build…',panel);
           console.log('Backend accepted the update on Core',index+1);
         }
-        if(build===5) {
+        if(build==='next') {
           // Close after the backend acknowledges admission, before it sends the result.
           await cdp.call('Page.navigate',{url:'about:blank'});
         }
-        if(index===2 || ![3,5].includes(build)) {
-          await cdp.waitText(['Invalid signature','Not a newer build','Incompatible platform'][build] ?? 'Not a newer build',panel);
+        if(index===2 || !['valid','next'].includes(build)) {
+          await cdp.waitText(({invalid:'Invalid signature', foreign:'Incompatible platform', mixed:'Mismatched build'})[build] ?? 'Not a newer build',panel);
           await cdp.click('Cancel',panel);
-          assert.equal(spawnSync('cmp',['-s',core,index===0?source:join(release,'core'+(index+1))]).status,0);
+          checkBuild(index + 1);
         }
       }
       if(index<2)continue;
@@ -220,7 +228,7 @@ try {
       assert.equal(new URL(fresh).port,new URL(url).port);
       continue;
     }
-    if(release) assert.equal(spawnSync('cmp',['-s',core,join(release,'core3')]).status,0);
+    if(release) checkBuild(3);
     await cdp.click('Launch and exit');
     await cdp.waitText('System browser');
     if (!index) {
@@ -273,6 +281,7 @@ try {
     assert.equal(probe.exitCode,0,redact(messages.slice(-500)));
   }
   assert.equal((await stat(core)).mode & 0o777,0o700);
+  assert.equal((await stat(core+'-launcher')).mode & 0o777,0o750);
   cli('disable','test.window');
   assert(JSON.parse(cli('launcher','list')).stale.includes(windowEntry));
   assert.notEqual(spawnSync(core,['--home',home,'launcher','select',windowEntry]).status,0);
@@ -309,7 +318,7 @@ try {
   cli('launcher','reset');
   assert.equal(JSON.parse(cli('launcher','list')).approved[browser],'System browser');
   console.log('PASS terminal handoff, rejected readiness marker and timeout fallback');
-  if(release)console.log('PASS Packages refused invalid signature, downgrade and foreign platform, installed verified Core and restarted');
+  if(release)console.log('PASS Packages refused invalid signature, downgrade and foreign platform, installed verified Core and launcher and restarted');
   if(process.env.CHECK_WAYLAND)console.log('PASS Wayland display roundtrip in approved native entry');
   console.log('PASS fallback, private launch, shell controls, restart, one open, quit, native trust, selection, close, cleanup, revoke, headless and standalone CLI');
 } catch (error) {
