@@ -1,10 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extensionChanges } from '../src/extension-updates.ts';
+import { extensionChanges, hasInstallation } from '../src/extension-updates.ts';
 
 const build = {version:'0.1.0', digest:'new', bytes:123};
 const kit = {commit:'dev', packages:{example:build}};
 const installed = {subject:'example', version:'0.1.0', digest:'old', enabled:false, slot:'copy'};
+
+test('recheck only when the saved scope gains an instance or selects another build', () => {
+  const a = {...installed,instanceId:'a'};
+  const b = {...installed,instanceId:'b'};
+  assert.equal(hasInstallation(undefined,[a]),false);
+  assert.equal(hasInstallation([a,b],[b,{...a,enabled:true}]),false);
+  assert.equal(hasInstallation([a,b],[a]),false);
+  assert.equal(hasInstallation([a],[a,b]),true);
+  assert.equal(hasInstallation([a],[{...a,digest:'new'}]),true);
+});
 
 test('only changed installed identities are offered, including disabled and same version builds', () => {
   const {rows,digests,bytes} = extensionChanges(kit,[
@@ -14,6 +24,14 @@ test('only changed installed identities are offered, including disabled and same
   assert.deepEqual(rows.map(r=>r.selection.slot),['copy','other']);
   assert.deepEqual(digests,['new']);
   assert.equal(bytes,123);
+});
+
+test('switching channels offers the selected build even when its version is older', () => {
+  const main = {...build, version:'0.0.9', digest:'main'};
+  const selected = {commit:'main', packages:{example:main}};
+  const current = {...installed, ...build};
+  assert.deepEqual(extensionChanges(selected,[current],new Map()).digests,['main']);
+  assert.deepEqual(extensionChanges(selected,[{...current,...main}],new Map()).rows,[]);
 });
 
 test('review already cached matching extensions and reject malformed or unrelated library rows', () => {

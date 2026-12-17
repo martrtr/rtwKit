@@ -1,3 +1,4 @@
+import { domainRead } from './read';
 import { useEffect, useRef, useState } from 'react';
 import type { Client } from '@rintawa/bridge';
 import type { DomainClient } from '@rintawa/domain';
@@ -9,27 +10,40 @@ import { t, useLocale } from './i18n';
 import { updateError } from './update-error';
 import { PackageIcon } from './PackageIcon';
 
-type State = { kit:Kit|null; checking:boolean; downloading:string|null; received:number; error?:string };
+type State = { channel:string; kit:Kit|null; checking:boolean; downloading:string|null; received:number; error?:string };
 type Props = {
-  client:Client; api:DomainClient; scope:string; title:string; installed:Selection[];
+  client:Client|null; api:DomainClient|null; channel:string; scope:string; title:string; installed:Selection[];
   library:Map<string,Artifact>; disabled:boolean; locked:boolean;
   refresh:()=>Promise<unknown>; review:(artifact:Artifact,selection:Selection)=>void;
 };
 
-export function ExtensionUpdates({client,api,scope,title,installed,library,disabled,locked,refresh,review}:Props) {
+export function useExtensionUpdates({client,api,channel,scope,title,installed,library,disabled,locked,refresh,review}:Props) {
   const locale = useLocale();
   const [open,setOpen] = useState(false);
+  const [only,setOnly] = useState<string|null>(null);
+  const [checked,setChecked] = useState<string|null>(null);
   const [state,setState] = useState<State|null>(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const active = useRef(true);
-  useEffect(() => () => { active.current = false; },[]);
-  const {rows,digests,bytes} = extensionChanges(state?.kit ?? null,installed,library);
-  const size = (value:number) => new Intl.NumberFormat(locale,{ style:'unit',unit:value<1048576?'kilobyte':'megabyte',maximumFractionDigits:1 })
-    .format(value<1048576?value/1000:value/1000000);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  },[]);
+  useEffect(() => {
+    if (api && !disabled && !busy && checked !== channel) {
+      setChecked(channel);
+      void run();
+    }
+  },[api,disabled,busy,channel,checked]);
+  const kit = state?.channel === channel ? state.kit : null;
+  const all = extensionChanges(kit,installed,library);
+  const {rows,digests,bytes} = only ? extensionChanges(kit,installed.filter(a=>a.instanceId===only),library) : all;
+  const size = (value:number) => new Intl.NumberFormat(locale,{ style:'unit',unit:value<1000000?'kilobyte':'megabyte',maximumFractionDigits:1 })
+    .format(value<1000000?value/1000:value/1000000);
 
   async function run(download?:string[],allow=false) {
-    if (busy) return;
+    if (busy || !api || !client) return;
     setBusy(true);
     setError('');
     try {
@@ -37,8 +51,9 @@ export function ExtensionUpdates({client,api,scope,title,installed,library,disab
         componentId:'backend',reuseAcrossScopes:false,runtime:['http-request'],httpOrigins:[],secretRead:[],
       });
       // Rejoin an admitted transfer after reopening Packages. Never replay a mutation.
-      const poll = () => api.request<State>('extension-updates');
+      const poll = () => domainRead<State>(api,'extension-updates');
       let result = await poll();
+      const transferring = !!download || !!result.downloading;
       if (!result.checking && !result.downloading) {
         result = download ? await api.request<State>('download-extensions',{ scopeId:scope,digests:download })
           : await api.request<State>('check-extensions');
@@ -51,7 +66,7 @@ export function ExtensionUpdates({client,api,scope,title,installed,library,disab
       }
       if (active.current) {
         setState(result);
-        await refresh();
+        if (transferring) await refresh();
       }
     } catch (failure) {
       if (active.current) setError(failure instanceof Error ? failure.message : String(failure));
@@ -62,20 +77,31 @@ export function ExtensionUpdates({client,api,scope,title,installed,library,disab
 
   const current = state?.downloading && state.kit?.packages[state.downloading];
   const button = t('Extension updates');
-  return <>
-    <Button className="extension-update-button" title={button} aria-label={button} disabled={disabled}
-      onClick={()=>{ setOpen(true); if(!busy) void run(); }}>
-      <Icon name="refresh" size={16}/><span>{t('Updates')}</span>{rows.length>0 && <b>{rows.length}</b>}
-    </Button>
+  const badge = (item?:Selection) => {
+    if (!api || (item && !all.rows.some(row=>row.selection.instanceId===item.instanceId))) return null;
+    const label = item ? t('Update {name}',{name:item.name}) : button;
+    const value = item ? 1 : kit ? all.rows.length : error || state?.error ? '!' : '…';
+    return <Button className="extension-update-button" title={label} aria-label={label} disabled={disabled}
+      onClick={event=>{
+        event.stopPropagation();
+        setOnly(item?.instanceId??null);
+        setOpen(true);
+        if (!busy && (error || state?.error==='network')) setChecked(null);
+      }}>
+      <Icon name="download" size={item?12:15}/>{value}
+    </Button>;
+  };
+  const toolbar = <>
+    {badge()}
     <Dialog open={open} title={button} onClose={()=>setOpen(false)}>
       <div className="kit-updates">
-        <div className="kit-source"><strong>{title}</strong><span>rtwKit · dev {state?.kit && <code title={state.kit.commit}>{state.kit.commit.slice(0,8)}</code>}</span></div>
+        <div className="kit-source"><strong>{title}</strong><span>rtwKit · {channel} {kit && <code title={kit.commit}>{kit.commit.slice(0,8)}</code>}</span></div>
         {locked && <Status>{t('Stop this World before changing its extensions.')}</Status>}
         {busy && current ? <div role="status">{t('Downloading update…')} {installed.find(item=>item.subject===state?.downloading)?.name}
           <progress value={state?.received} max={current.bytes}/></div>
-          : busy && !state?.kit && <Status>{t('Checking for updates…')}</Status>}
+          : busy && !kit && <Status>{t('Checking for updates…')}</Status>}
         {error || state?.error ? <Status error>{error || updateError(state?.error)}</Status> :
-          !busy && state?.kit && !rows.length && <Status>{t('No changes for installed rtwKit extensions.')}</Status>}
+          !busy && kit && !rows.length && <Status>{t('No changes for installed rtwKit extensions.')}</Status>}
         {open && rows.length>0 && <ul>{rows.map(({selection,build,cached}) =>
           <li key={selection.instanceId}>
             <PackageIcon digest={selection.digest} template={false} size={26} client={client} domain={api}/>
@@ -91,12 +117,12 @@ export function ExtensionUpdates({client,api,scope,title,installed,library,disab
                 <Icon name="download" size={14}/>{size(build.bytes)}</Button>}
           </li>)}</ul>}
       </div>
-      <footer>
-        {state?.error==='permission' ? <Button onClick={()=>void run(undefined,true)} disabled={busy}>{t('Allow access')}</Button>
-          : <Button disabled={busy||disabled} onClick={()=>void run()}>{t('Check again')}</Button>}
-        {digests.length>0 && <Button className="primary" disabled={busy||disabled} onClick={()=>void run(digests)}>
+      {(state?.error==='permission' || digests.length>1) && <footer>
+        {state?.error==='permission' && <Button onClick={()=>void run(undefined,true)} disabled={busy}>{t('Allow access')}</Button>}
+        {digests.length>1 && <Button className="primary" disabled={busy||disabled} onClick={()=>void run(digests)}>
           {t('Download all')} · {size(bytes)}</Button>}
-      </footer>
+      </footer>}
     </Dialog>
   </>;
+  return {toolbar,badge,invalidate:()=>setChecked(null)};
 }

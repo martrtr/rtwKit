@@ -19,10 +19,14 @@ permission inspection verify exact bytes. Unknown content remains inert. Templat
 
 ## Updating extensions
 
-In Packages, select **General** or a saved World and open **Updates**.
-This checks the [signed rtwKit dev release](https://github.com/martrtr/rtwKit/releases/tag/recommended-dev)
-for your platform. Allow network access to the backend if prompted. The check
-works independently of application updates. It sends no inventory or reactions.
+Packages checks the signed rtwKit release for the selected branch and platform
+when you open the panel and after an extension installation or version switch.
+Select **General** or a saved World. The download arrow counts
+changed selections in that scope. Open it for all changes or use the arrow
+next to a version for one extension. Allow network access to the backend if prompted.
+The check works independently of application updates. It sends no inventory or reactions.
+Use **Settings → Package Manager → Branch** even when an external package manager
+updates Rintawa. Changing the branch can offer older versions.
 
 Packages compares exact hashes, including builds with the same version number.
 An entry means the published build differs. Switching from a custom or local
@@ -64,7 +68,10 @@ Packages checks at startup and every six hours. Open the header indicator in
 Home or a World to review changes and install from the panel. **Dismiss** hides
 the indicator for that commit. Closing the dialog leaves the reminder enabled.
 **Settings → Package Manager** lets you check manually or switch between
-`main` and `dev`. Both channels require a higher build number than the installed one.
+`main` and `dev`. This preference also selects the rtwKit channel. A missing
+release does not switch you back to another branch. Within one application
+channel only higher build numbers are offered. Switching channels can offer
+an older build for explicit confirmation. Back up your Worlds first.
 
 ### Custom distribution
 
@@ -100,8 +107,8 @@ manual view does not promise a transaction with another administrator's concurre
 
 Delete removes the scope selection and retains archive bytes and World data. Missing owners/services can
 remain unavailable until explicitly reconfigured. Automatic
-version/dependency resolution, data migration, repository updates and custom-type
-handlers are separate increments. A code downgrade is not a database rollback.
+version/dependency resolution, data migration, third-party repositories and custom-type
+handlers are separate increments. Switching to older code leaves your database unchanged.
 Mutations are never replayed automatically after an unconfirmed result; the view reconciles the saved configuration before allowing another decision.
 
 Service `rintawa.packages@1` / `rintawa/packages/v1` reserves management operations for

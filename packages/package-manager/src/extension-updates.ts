@@ -4,6 +4,12 @@ import type { Artifact } from './inventory';
 type Build = { digest:string; version:string; bytes:number };
 export type Kit = { commit:string; packages:Record<string,Build> };
 
+export function hasInstallation(previous:Selection[] | undefined, installed:Selection[]) {
+  if (!previous) return false;
+  const before = new Map(previous.map(item=>[item.instanceId,item.digest]));
+  return installed.some(item=>before.get(item.instanceId)!==item.digest);
+}
+
 export function extensionChanges(kit:Kit | null, installed:Selection[], library:Map<string,Artifact>) {
   const rows = installed.flatMap(selection => {
     if (!kit || !Object.hasOwn(kit.packages,selection.subject)) return [];

@@ -1,4 +1,4 @@
-"""Linux acceptance with three temporary application builds and a disposable signing key.
+"""Linux acceptance with four temporary application builds and two disposable signing keys.
 
 Set RTWKIT_SMOKE_ARTIFACTS as for launcher-smoke.mjs, then pass the Core repo
 as the only argument. Builds into a dedicated target directory.
@@ -47,12 +47,18 @@ def run(root, work):
     build = ["cargo", "build", "--locked", "-p", "rintawa", "-p", "rintawa-launcher"]
     target = Path(os.environ.get("RTW_SIGNED_TARGET", work / "target")).resolve()
     builds = {}
-    for number in (1, 2, 3):
+    for number, channel in [(1,"main"), (2,"main"), (3,"main"), (2,"dev")]:
+        if channel == "dev":
+            extra = work / "extra.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", extra], check=True)
+            public = subprocess.check_output(["openssl", "pkey", "-in", extra, "-pubout", "-outform", "DER"])[-32:]
+            (work / "publisher").write_text(public.hex())
+        label = number if channel == "main" else channel
         env = dict(os.environ, CARGO_TARGET_DIR=str(target), RINTAWA_UPDATE_KEY=public.hex(),
                    RINTAWA_BUILD_NUMBER=str(number), RINTAWA_BUILD_COMMIT=commits[number-1],
-                   RINTAWA_BUILD_CHANNEL="main")
+                   RINTAWA_BUILD_CHANNEL=channel)
         subprocess.run(build + ["--features", "self-update"], cwd=root, env=env, check=True)
-        directory = work / str(number)
+        directory = work / str(label)
         directory.mkdir()
         for role in ("rintawa", "rintawa-launcher"):
             binary = shutil.copy(target / "debug" / role, directory)
@@ -60,7 +66,7 @@ def run(root, work):
             reported, policy = json.loads(subprocess.check_output([binary, "--build-info"]))
             assert reported == role and bytes(policy["key"]) == public
             assert policy["identity"]["build"] == number
-            assert builds.setdefault(number, policy["identity"]) == policy["identity"]
+            assert builds.setdefault(label, policy["identity"]) == policy["identity"]
 
     dummy = work / "dummy"
     dummy.write_bytes(b"test payload")
@@ -89,11 +95,15 @@ def run(root, work):
     assert json.loads(feed)["history"][-2]["behind"] == 27
     checksum = json.loads(feed)["digest"]
     archive = output / "archives" / (checksum[7:] + ".rtw")
+    dev = build_feed(repo, work / "dev", extra, output).read_bytes()
+    dev_archive = output / "archives" / (json.loads(dev)["digest"][7:] + ".rtw")
+    extra.unlink()
     key.unlink()
     check_interruption(work)
 
     class Source(BaseHTTPRequestHandler):
         initial = True
+        dev_ready = False
 
         def do_GET(self):
             if self.path == f"/main/{builds[3]['platform']}.json":
@@ -102,16 +112,26 @@ def run(root, work):
                 self.wfile.write(first if Source.initial else feed)
                 Source.initial = False
                 return
+            if self.path == f"/dev/{builds['dev']['platform']}.json":
+                if not Source.dev_ready:
+                    Source.dev_ready = True
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(dev)
+                return
             part = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
-            if not part or self.path != f"/archives/{checksum[7:]}.rtw":
+            path = next((p for p in (archive,dev_archive) if self.path == f"/archives/{p.name}"), None)
+            if not part or path is None:
                 self.send_error(404)
                 return
             start, end = map(int, part.groups())
             self.send_response(206)
-            self.send_header("Content-Range", f"bytes {start}-{end}/{archive.stat().st_size}")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{path.stat().st_size}")
             self.send_header("Content-Length", str(end-start+1))
             self.end_headers()
-            with archive.open("rb") as file:
+            with path.open("rb") as file:
                 file.seek(start)
                 self.wfile.write(file.read(end-start+1))
 

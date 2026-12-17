@@ -1,4 +1,4 @@
-//! Checks are explicit. A transfer populates the library, never the composition.
+//! Checks fetch only the index. A transfer populates the library, never the composition.
 use super::{
     download::{Download, Request},
     runtime_policy, scoped_composition,
@@ -12,6 +12,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
 pub struct Extensions {
+    channel: String,
     kit: Option<Kit>,
     checking: Option<(String, Request, Vec<u8>)>,
     queue: VecDeque<String>,
@@ -25,7 +26,7 @@ impl Extensions {
     }
 
     pub fn status(&self) -> Value {
-        json!({"kit":self.kit,"checking":self.checking.is_some(),"downloading":self.queue.front(),
+        json!({"channel":self.channel,"kit":self.kit,"checking":self.checking.is_some(),"downloading":self.queue.front(),
                "received":self.current.as_ref().map_or(0, |d|d.received), "error":self.error})
     }
 
@@ -34,10 +35,11 @@ impl Extensions {
             return Err("busy");
         }
         *self = Self::default();
+        self.channel = super::updates::selected_channel();
         let platform = runtime_context::build_info()
             .map_err(|_| "unavailable")?
             .platform;
-        match Request::get(format!("{SOURCE}{platform}.json"), None) {
+        match Request::get(format!("{SOURCE}{}/{platform}.json", self.channel), None) {
             Ok(req) => self.checking = Some((platform, req, Vec::new())),
             Err(error) => self.error = Some(error),
         }
@@ -47,6 +49,9 @@ impl Extensions {
     pub fn download(&mut self, scope: &str, digests: &[String]) -> Result<()> {
         if !self.idle() {
             return Err("busy");
+        }
+        if self.channel != super::updates::selected_channel() {
+            return Err("stale-release");
         }
         let kit = self.kit.as_ref().ok_or("invalid")?;
         let selected = scoped_composition::list_activations(scope).map_err(|_| "unavailable")?;
@@ -84,7 +89,7 @@ impl Extensions {
                 bytes.extend_from_slice(data);
                 Ok(())
             })? {
-                self.kit = Some(Kit::parse(bytes, platform)?);
+                self.kit = Some(Kit::parse(bytes, platform, &self.channel)?);
                 self.checking = None;
             }
             return Ok(());
@@ -98,7 +103,7 @@ impl Extensions {
             .and_then(|kit| kit.packages.get(id))
             .ok_or("invalid")?;
         if self.current.is_none() {
-            let url = format!("{SOURCE}{}.rtw", &p.digest[7..]);
+            let url = format!("{SOURCE}{}/{}.rtw", self.channel, &p.digest[7..]);
             self.current = Some(Download::start(url, p.bytes, &p.digest)?);
         }
         if let Some(digest) = self.current.as_mut().ok_or("download")?.poll()? {

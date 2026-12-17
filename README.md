@@ -95,6 +95,9 @@ It includes the desktop shell, Settings, Packages and a Text Roleplay template.
 CI builds changed RTWs, checks the Core interface, starts an isolated Home
 and signs a separate index for each platform. Only Web UI needs a platform-specific
 browser binary. The installers apply the initial grants only to a fresh Home.
+The same signed platform index lists exact sizes and SHA-256 digests for
+individual RTWs. Packages reads it from the selected channel and downloads
+changed archives by digest. Review each replacement before activating it.
 
 Tagged package releases publish a versioned `.rtw` artifact to GitHub Releases.
 The registry index is published on GitHub Pages:

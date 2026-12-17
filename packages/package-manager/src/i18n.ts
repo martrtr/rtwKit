@@ -2,8 +2,13 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Switch to an older build","Переход на старую сборку","Zu einem älteren Build wechseln","Passer à une version antérieure","Cambiar a una versión anterior","Mudar para uma versão anterior","切换到旧版本","以前のビルドに切り替え"],
+  ["Downgrade","Понизить версию","Zurückstufen","Rétrograder","Volver a la anterior","Reverter versão","降级","ダウングレード"],
+  ["Older builds may not read recent data. Back up your Worlds before switching. All Worlds will stop.","Старая сборка может не прочитать новые данные. Сделайте копию Миров перед переходом. Все Миры будут остановлены.","Ältere Builds können neue Daten eventuell nicht lesen. Welten vorher sichern. Alle Welten werden gestoppt.","Les anciennes versions risquent de ne pas lire les données récentes. Sauvegardez vos Mondes. Tous les Mondes seront arrêtés.","Las versiones antiguas pueden no leer datos recientes. Haz una copia de tus Mundos. Todos se detendrán.","Versões anteriores podem não ler dados recentes. Faça backup dos Mundos. Todos serão parados.","旧版本可能无法读取新数据。请先备份世界。所有世界都将停止。","旧ビルドでは新しいデータを読み込めない場合があります。事前にワールドをバックアップしてください。すべてのワールドが停止します。"],
+  ["No release for this platform on the selected branch.","В выбранной ветке пока нет сборки для этой платформы.","Für diese Plattform ist im gewählten Zweig kein Release verfügbar.","Aucune version pour cette plateforme sur la branche sélectionnée.","No hay versiones para esta plataforma en la rama elegida.","Nenhuma versão para esta plataforma no ramo selecionado.","所选分支没有适用于此平台的版本。","選択したブランチにはこのプラットフォーム向けのリリースがありません。"],
   ["Extension updates","Обновления расширений","Erweiterungsupdates","Mises à jour des extensions","Actualizaciones de extensiones","Atualizações de extensões","扩展更新","拡張機能の更新"],
-  ["Updates","Обновления","Updates","Mises à jour","Actualizaciones","Atualizações","更新","更新"],
+  ["Update {name}","Обновить {name}","{name} aktualisieren","Mettre à jour {name}","Actualizar {name}","Atualizar {name}","更新 {name}","{name} を更新"],
+  ["Rintawa and extension updates","Обновления Rintawa и расширений","Updates für Rintawa und Erweiterungen","Mises à jour de Rintawa et des extensions","Actualizaciones de Rintawa y extensiones","Atualizações do Rintawa e das extensões","Rintawa 和扩展更新","Rintawa と拡張機能の更新"],
   ["Review","Проверить","Prüfen","Vérifier","Revisar","Revisar","查看","確認"],
   ["Download all","Скачать всё","Alle herunterladen","Tout télécharger","Descargar todo","Baixar tudo","全部下载","すべてダウンロード"],
   ["Download {name}","Скачать {name}","{name} herunterladen","Télécharger {name}","Descargar {name}","Baixar {name}","下载 {name}","{name} をダウンロード"],
@@ -26,7 +31,6 @@ export const messages = catalogFromRows([
   ["Core and launcher will restart. All worlds will stop.", "Ядро и лаунчер перезапустятся. Все миры остановятся.", "Kern und Launcher starten neu. Alle Welten werden gestoppt.", "Le noyau et le lanceur vont redémarrer. Tous les mondes seront arrêtés.", "El núcleo y el lanzador se reiniciarán. Se detendrán todos los mundos.", "O núcleo e o inicializador serão reiniciados. Todos os mundos vão parar.", "核心和启动器将重启，所有世界将停止。", "コアとランチャーが再起動し、全ワールドが停止します。"],
   ["Dismiss", "Отложить", "Später", "Plus tard", "Más tarde", "Mais tarde", "稍后", "後で"],
   ["Update Now", "Обновить сейчас", "Jetzt aktualisieren", "Mettre à jour", "Actualizar ahora", "Atualizar agora", "立即更新", "今すぐ更新"],
-  ["Check again", "Проверить снова", "Erneut prüfen", "Revérifier", "Volver a comprobar", "Verificar novamente", "重新检查", "再確認"],
   ["Check for updates", "Проверить обновления", "Nach Updates suchen", "Rechercher les mises à jour", "Buscar actualizaciones", "Buscar atualizações", "检查更新", "更新を確認"],
   ["View update", "Посмотреть обновление", "Update anzeigen", "Afficher la mise à jour", "Ver actualización", "Ver atualização", "查看更新", "更新内容を表示"],
   ["Could not reach the update server", "Сервер обновлений недоступен", "Update-Server nicht erreichbar", "Serveur de mises à jour inaccessible", "Servidor de actualizaciones inaccesible", "Servidor de atualizações indisponível", "无法连接更新服务器", "更新サーバーに接続できません"],

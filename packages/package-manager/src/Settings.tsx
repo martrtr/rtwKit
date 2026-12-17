@@ -8,7 +8,7 @@ import { Button, Notice, NotificationProvider, Status } from '@rintawa/ui';
 import { UpdatePanel, type Updates } from './UpdatePanel';
 import '@rintawa/ui/style.css';
 
-type Settings = { autoCleanup:boolean; cleanupAvailable:boolean; updates?:Updates };
+type Settings = { channel:string; autoCleanup:boolean; cleanupAvailable:boolean; updates?:Updates };
 
 function App() {
   useLocale();
@@ -54,7 +54,7 @@ function App() {
     } catch (failure) { setError(String(failure)); }
   };
   const updates = settings?.updates;
-  const disabled = busy || updates?.phase !== 'idle';
+  const disabled = busy || (!!updates && updates.phase !== 'idle');
   const close = () => {
     if (modal) void bridge.current!.closeView().catch(e => setError(String(e)));
     else setPanel(false);
@@ -73,18 +73,18 @@ function App() {
       {t('Automatically remove unused outdated builds')}
     </label>
     {settings && !settings.cleanupAvailable && <Status>{t('Automatic archive cleanup is managed in General.')}</Status>}
-    {updates && <>
-      <h3>{t('Rintawa updates')}</h3>
+    {settings?.cleanupAvailable && <>
+      <h3>{t(updates?'Rintawa and extension updates':'Extension updates')}</h3>
       <div style={{display:'flex',gap:12,flexWrap:'wrap',alignItems:'center'}}>
-        <label>{t('Branch')} <select className="rtw-input" aria-label={t('Branch')} disabled={disabled} value={updates.channel}
+        <label>{t('Branch')} <select className="rtw-input" aria-label={t('Branch')} disabled={disabled} value={settings.channel}
           onChange={e => void run('check-application-update',{channel:e.target.value})}>
           <option value="main">main</option><option value="dev">dev</option>
         </select></label>
-        <Button disabled={disabled} onClick={()=>void run('check-application-update')}>{t('Check for updates')}</Button>
+        {updates && <><Button disabled={disabled} onClick={()=>void run('check-application-update')}>{t('Check for updates')}</Button>
         {updates.error === 'permission' && <Button disabled={busy} onClick={()=>void allowNetwork()}>{t('Allow access')}</Button>}
-        {updates.release && <Button className="primary" onClick={()=>setPanel(true)}>{t('View update')}</Button>}
+        {updates.release && <Button className="primary" onClick={()=>setPanel(true)}>{t('View update')}</Button>}</>}
       </div>
-      {!updates.release && <Status error={!!updates.error}>{updates.error ? updateError(updates.error) :
+      {updates && !updates.release && <Status error={!!updates.error}>{updates.error ? updateError(updates.error) :
         t(updates.phase === 'checking' ? 'Checking for updates…' : 'Up to date')}</Status>}
     </>}
     {notice}

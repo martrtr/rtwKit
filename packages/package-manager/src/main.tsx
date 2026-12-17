@@ -1,4 +1,5 @@
-import { ExtensionUpdates } from './ExtensionUpdates';
+import { useExtensionUpdates } from './ExtensionUpdates';
+import { hasInstallation } from './extension-updates';
 import { ApplicationUpdate } from './ApplicationUpdate';
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -12,7 +13,8 @@ import { ThreePane } from './ThreePane';
 import { PackageIcon } from './PackageIcon';
 import { readInventory, type Artifact } from './inventory';
 import { readScope, type Selection, type World, type BaselineStatus } from './scope';
-import { packageRead, uploadPackage } from '@rintawa/ui/packages';
+import { domainRead } from './read';
+import { uploadPackage } from '@rintawa/ui/packages';
 import '@rintawa/ui/style.css';
 import './style.css';
 
@@ -38,14 +40,6 @@ function message(failure:unknown){
  if(/permission.?denied/i.test(value))return accessRequired;
  if(value.toLowerCase()==='unavailable'||value.toLowerCase()==='limit-exceeded')return 'Connecting to Package Manager…';
  return value;
-}
-// Retry only observations. Mutations and upload admission are never replayed.
-function domainRead<T>(api:DomainClient,method:string,args:Record<string,unknown>={},signal?:AbortSignal):Promise<T>{
- const adapter={request:async(name:string,params:Record<string,unknown>={})=>{
-  try{return await api.request(name,params,signal);}
-  catch(failure){if(failure instanceof DomainError&&['unavailable','limit-exceeded'].includes(failure.code.toLowerCase()))throw new BridgeError(failure.code.toLowerCase());throw failure;}
- }};
- return packageRead<T>(adapter,method,args,signal);
 }
 function fromSelection(selection:Selection):Artifact{
  return {digest:selection.digest,content:'rintawa.extension@1',name:selection.name,version:selection.version,subject:selection.subject};
@@ -88,6 +82,7 @@ function Packages(){
  const [worlds,setWorlds]=useState<World[]>([]),[scope,setScope]=useState('host'),[artifacts,setArtifacts]=useState<Artifact[]>([]),[selections,setSelections]=useState<Selection[]>([]);
  const [worldCopy,setWorldCopy]=useState<boolean|null>(null),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(''),[readError,setReadError]=useState(''),[notice,setNotice]=useState(''),[unknown,setUnknown]=useState(false),[review,setReview]=useState<Review|null>(null);
  const [scopePending,setScopePending]=useState(true),[libraryReady,setLibraryReady]=useState(false),[libraryError,setLibraryError]=useState(''),[warning,setWarning]=useState<Warning|null>(null);
+ const [channel,setChannel]=useState('dev');
  const [applicationUpdate,setApplicationUpdate]=useState(false);
  const [baselineStatus,setBaselineStatus]=useState<BaselineStatus|null>(null);
  const [tab,setTab]=useState<Tab>('installed'),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[selectedKey,setSelectedKey]=useState<string|null>(null),[chosenVersion,setChosenVersion]=useState<string|null>(null);
@@ -110,10 +105,15 @@ function Packages(){
  };
  const apply=(data:Awaited<ReturnType<typeof snapshot>>)=>{
   if(!mounted.current||data.target!==scopeRef.current||data.epoch!==generation.current)return;
-  setWorldCopy(data.worldCopy);setApplicationUpdate(data.applicationUpdate);
+  setChannel(data.channel);setWorldCopy(data.worldCopy);setApplicationUpdate(data.applicationUpdate);
   if(data.resolved!==data.target){scopeRef.current=data.resolved;setScope(data.resolved);setSelectedKey(null);setChosenVersion(null);}
+  if(hasInstallation(scopeCache.current.get(data.resolved),data.installed)) updates.invalidate();
   scopeCache.current.set(data.resolved,data.installed);
   setWorlds(data.worlds);setSelections(data.installed);setBaselineStatus(data.baselineStatus);
+  // A lost reply can leave the review open after the selection was saved.
+  setReview(current=>current?.replacing && current.scope===data.resolved && data.installed.some(
+   item=>item.instanceId===current.replacing?.instanceId && item.digest===current.artifact.digest
+  ) ? null : current);
   setReady(true);setScopePending(false);setUnknown(false);setNotice(old=>old==='Checking the saved configuration…'?'':old);setReadError('');setError(old=>old==='Connecting to Package Manager…'?'':old);
   if(!operation.current)setBusy(false);
   if(!data.worldCopy)startInventory();
@@ -208,7 +208,7 @@ function Packages(){
  const inspect=async(artifact:Artifact,replacing?:Selection)=>{
   const target=scope,title=scopeTitle;
   await read(async()=>{
-   const info=await domain.current!.request<{name:string;version:string;subject:string;components:Review['components']}>('inspect',{digest:artifact.digest});
+   const info=await domainRead<{name:string;version:string;subject:string;components:Review['components']}>(domain.current!,'inspect',{digest:artifact.digest});
    if(replacing && (info.subject!==replacing.subject || info.version!==artifact.version))throw Error(t('Mismatched build'));
    if(mounted.current)setReview({replacing,artifact:{...artifact,name:info.name,version:info.version,subject:info.subject},scope:target,scopeTitle:title,components:info.components});
   });
@@ -251,15 +251,18 @@ function Packages(){
    }
   }
  };
+ const updates=useExtensionUpdates({
+  client:bridge.current, api:worldCopy===false?domain.current:null, channel,
+  scope, title:scopeTitle, installed:selections, library:catalog.byDigest, locked,
+  disabled:busy||unknown||!ready,refresh:async()=>inventoryWatch.current?.refresh(),review:inspect,
+ });
  const browse=()=>{changeTab('library');setFilter('Extension');};
 
  const status=unknown?t('Checking configuration…'):busy?t('Working…'):scopePending?t('Loading configuration…'):scope==='host'&&baselineStatus?'':t(notice);
  const {dragging,dropProps}=useFileDrop(importFiles,worldCopy!==false||busy||!ready);
  return <main className={'packages'+(dragging?' is-dragging':'')} {...dropProps}>
   <header className="packages-toolbar"><h1>{t('Packages')}</h1>{worldCopy===false&&<div className="toolbar-actions">
-   {bridge.current && domain.current && <ExtensionUpdates client={bridge.current} api={domain.current}
-    title={scopeTitle} scope={scope} installed={selections} library={catalog.byDigest} locked={locked}
-    disabled={busy||unknown||!ready} refresh={async()=>inventoryWatch.current?.refresh()} review={inspect}/>}
+   {updates.toolbar}
    <Button className="primary" disabled={busy||!ready} onClick={()=>fileInput.current?.click()}><Icon name="plus" size={16}/>{t('Import')}</Button><input ref={fileInput} type="file" hidden multiple accept=".rtw" aria-label={t('Import RTW')} disabled={busy||!ready} onChange={event=>{const files=[...(event.currentTarget.files??[])];event.currentTarget.value='';void importFiles(files);}}/></div>}</header>
   {error&&<Notice level="error" message={t(error)} />}{readError&&<div className="packages-error" role="alert"><span>{formatError(readError, undefined, t)}</span><button aria-label={t('Dismiss error')} onClick={()=>setReadError('')}><Icon name="close" size={15}/></button></div>}
   {worldCopy===null?<div className="packages-empty packages-loading"><p>{scopePending||busy? t('Loading packages…') : t('Package configuration unavailable')}</p></div>:<ThreePane key={worldCopy?'world':'host'} left={worldCopy?null:<aside className="scope-panel" aria-label={t('Installation targets')}><button data-scope="host" className={scope==='host'?'active':''} aria-current={scope==='host'?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('host')}><img className="scope-icon" src={logo} alt=""/><span>{t('General')}</span></button><div className="scope-worlds">{worlds.map(world=><button key={world.worldId} data-scope={'world:'+world.worldId} title={world.title} className={scope==='world:'+world.worldId?'active':''} aria-current={scope==='world:'+world.worldId?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('world:'+world.worldId)}>{bridge.current?<AssetImage client={bridge.current} reference={world.cover} alt="" className="scope-icon" viewable={false} fallback={<Icon name="world" size={20}/>}/>:<Icon name="world" size={20}/>}<span>{world.title}</span></button>)}{!worlds.length&&<p>{t('No Worlds yet')}</p>}</div></aside>} center={<section className="package-browser">{!worldCopy&&<select className="mobile-scope" aria-label={t('Package scope')} value={scope} disabled={busy||unknown} onChange={event=>chooseScope(event.target.value)}><option value="host">{t('General')}</option>{worlds.map(world=><option key={world.worldId} value={'world:'+world.worldId}>{world.title}</option>)}</select>}
@@ -269,7 +272,7 @@ function Packages(){
     {tab==='library'&&libraryError&&<div className="scope-lock">{t(libraryError)}</div>}
     {locked&&<div className="scope-lock"><Icon name="power" size={14}/>{t('Stop this World before changing its extensions.')}</div>}
     <div className="package-table-scroll"><table className="package-table" role="grid" aria-label={tab==='installed'? t('Installed extensions') : t('Local package library')}><thead><tr><th>{t('Name')}</th><th>{t('Version')}</th><th>{tab==='installed'?t('Status'):t('Type')}</th></tr></thead><tbody>{rows.map((row,index)=><tr key={row.key} ref={element=>{if(element)rowElements.current.set(row.key,element);else rowElements.current.delete(row.key);}} data-package-key={row.key} data-archive-digests={row.versions.map(item=>item.digest).join(' ')} aria-selected={selected?.key===row.key} tabIndex={selected?.key===row.key?0:-1} className={selected?.key===row.key?'selected':''} onClick={()=>{if(!busy)selectRow(row.key);}} onKeyDown={event=>moveSelection(event,index)}>
-<td><span className="package-name"><PackageIcon key={row.artifact.digest} digest={row.artifact.digest} template={kind(row.artifact)==='World template'} size={24} client={bridge.current} domain={previewFor(row.artifact)}/><span>{row.artifact.name}{row.selection?.slot&&<small> · {row.selection.slot}</small>}</span>{row.selection?.important?.length?<span className="important-tag" title={row.selection.important.map(role => t(role)).join(', ')}>{t('Important')}</span>:null}{row.artifact.error&&<span className="row-error" title={row.artifact.error}>!</span>}</span></td><td className="package-version">{row.artifact.version??(isApplication(row.artifact)?fingerprint(row.artifact.digest):'—')}{row.versions.length>1&&<small> {row.versions.length} {t('builds')}</small>}</td><td><span className={'package-state'+(row.selection?.enabled?' enabled':'')}>{tab==='installed'?(row.selection?.enabled? t('Enabled') : t('Disabled')):t(kind(row.artifact))}</span></td></tr>)}</tbody></table>
+<td><span className="package-name"><PackageIcon key={row.artifact.digest} digest={row.artifact.digest} template={kind(row.artifact)==='World template'} size={24} client={bridge.current} domain={previewFor(row.artifact)}/><span>{row.artifact.name}{row.selection?.slot&&<small> · {row.selection.slot}</small>}</span>{row.selection?.important?.length?<span className="important-tag" title={row.selection.important.map(role => t(role)).join(', ')}>{t('Important')}</span>:null}{row.artifact.error&&<span className="row-error" title={row.artifact.error}>!</span>}</span></td><td className="package-version">{row.artifact.version??(isApplication(row.artifact)?fingerprint(row.artifact.digest):'—')}{tab==='installed'&&row.selection&&updates.badge(row.selection)}{row.versions.length>1&&<small> {row.versions.length} {t('builds')}</small>}</td><td><span className={'package-state'+(row.selection?.enabled?' enabled':'')}>{tab==='installed'?(row.selection?.enabled? t('Enabled') : t('Disabled')):t(kind(row.artifact))}</span></td></tr>)}</tbody></table>
      {!rows.length&&<div className="packages-empty">{(tab==='installed'?scopePending:!libraryReady&&!libraryError)?<p>{t('Loading packages…')}</p>:<><Icon name={tab==='installed'?'grid':'search'} size={32}/><h3>{t(search||filter!=='all'?'No matching packages':tab==='installed'?'No extensions installed':'The library is empty')}</h3><p>{search||filter!=='all'?t('Try a different name, version or type.'):tab==='installed'?t('Add an extension to {scope}.',{scope:scopeTitle}):t('Import an RTW file or drop it here.')}</p>{!worldCopy&&!search&&filter==='all'&&tab==='installed'&&<Button disabled={busy||!ready} onClick={browse}>{t('Browse local library')}</Button>}</>}</div>}
     </div>
 

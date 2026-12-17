@@ -145,7 +145,7 @@ try {
   ({ chrome, cdp } = await openBrowser(root));
   const size = (width,height) => cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   if (release) await size(1160,900);
-  const last = release ? 3 : 2;
+  const last = release ? 4 : 2;
   for (let index=0; index<=last; index++) {
     const url = await eventually(async () => {
       if (launcher.exitCode !== null) throw Error('launcher exited');
@@ -231,7 +231,7 @@ try {
         const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'feed settings');
         const branch=async channel=>cdp.evaluate(`(()=>{const e=document.querySelector('select[aria-label=Branch]');e.value='${channel}';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,settings);
         await branch('dev');
-        await cdp.waitText('Could not reach the update server',settings);
+        await cdp.waitText('No release for this platform on the selected branch.',settings);
         await branch('main');
         await cdp.waitText('View update',settings);
         await cdp.click('Close dialog');
@@ -253,6 +253,18 @@ try {
       if(index<2)continue;
       assert.equal(await cdp.evaluate("document.querySelector('.update-indicator')"), null);
       console.log('PASS 1 -> 2 -> 3 and refusal of 3 -> 2 on one supervisor');
+      await cdp.openSettingsSection('Package Manager','general');
+      const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'switch settings');
+      await cdp.evaluate(`(()=>{const e=document.querySelector('select[aria-label=Branch]');e.value='dev';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,settings);
+      await cdp.waitText('View update',settings);
+      await cdp.click('View update',settings);
+      await cdp.waitText('main #3 → dev #2',settings);
+      checkBuild(3);
+      await writeFile(join(root,'rintawa-trusted-keys.txt'),await readFile(join(release,'publisher')));
+      await cdp.click('Downgrade',settings);
+      await cdp.waitText('Downloading update…',settings);
+      await cdp.call('Page.navigate',{url:'about:blank'});
+      continue;
     }
     if (index===last-1) {
       await cdp.call('Page.navigate',{url:'about:blank'});
@@ -263,7 +275,10 @@ try {
       assert.equal(new URL(fresh).port,new URL(url).port);
       continue;
     }
-    if(release) checkBuild(3);
+    if(release) {
+      checkBuild('dev');
+      console.log('PASS explicitly selected older build from another trusted publisher');
+    }
     await cdp.click('Launch and exit');
     await cdp.waitText('System browser');
     if (!index) {
@@ -353,7 +368,7 @@ try {
   cli('launcher','reset');
   assert.equal(JSON.parse(cli('launcher','list')).approved[browser],'System browser');
   console.log('PASS terminal handoff, rejected readiness marker and timeout fallback');
-  if(release)console.log('PASS Packages refused invalid signature, downgrade and foreign platform, installed verified Core and launcher and restarted');
+  if(release)console.log('PASS Packages refused invalid signature, ordinary downgrade and foreign platform, installed verified Core and launcher and restarted');
   if(process.env.CHECK_WAYLAND)console.log('PASS Wayland display roundtrip in approved native entry');
   console.log('PASS fallback, private launch, shell controls, restart, one open, quit, native trust, selection, close, cleanup, revoke, headless and standalone CLI');
 } catch (error) {

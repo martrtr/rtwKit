@@ -1,3 +1,4 @@
+import { domainRead } from './read';
 import { useEffect, useState } from 'react';
 import type { DomainClient } from '@rintawa/domain';
 import { Button, Dialog, Status } from '@rintawa/ui';
@@ -19,7 +20,7 @@ export function ApplicationUpdate({ domain, artifact, disabled }: Props) {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const result = await domain.request<{error?: string; build?: number} | null>('poll-application-update', { ticket });
+        const result = await domainRead<{error?: string; build?: number} | null>(domain, 'poll-application-update', { ticket });
         if (!current) return;
         if (!result) { timer = setTimeout(poll, 250); return; }
         if (result.build) return;

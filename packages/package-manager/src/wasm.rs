@@ -424,10 +424,11 @@ impl State {
                 .as_ref()
                 .map_or(Value::Null, updates::Updates::badge)),
             Call::CheckApplicationUpdate { channel } => {
-                self.updates
-                    .as_mut()
-                    .ok_or("unavailable")?
-                    .check(channel, host::monotonic_millis().map_err(error)?)?;
+                if let Some(updates) = &mut self.updates {
+                    updates.check(channel, host::monotonic_millis().map_err(error)?)?;
+                } else {
+                    updates::save_channel(&channel.ok_or("unavailable")?)?;
+                }
                 Ok(Value::Null)
             }
             Call::InstallApplicationUpdate { ref digest }
@@ -466,7 +467,7 @@ impl State {
             Call::Settings => {
                 let value = preferences::get("auto-cleanup").map_err(error)?;
                 Ok(
-                    json!({"updates":self.updates.as_ref().map(updates::Updates::status),"autoCleanup":value.as_deref()!=Some("false"),"cleanupAvailable":context.world_id.is_none()}),
+                    json!({"channel":updates::selected_channel(),"updates":self.updates.as_ref().map(updates::Updates::status),"autoCleanup":value.as_deref()!=Some("false"),"cleanupAvailable":context.world_id.is_none()}),
                 )
             }
             Call::SetAutoCleanup { enabled } => {
@@ -564,7 +565,7 @@ impl State {
                 }
                 let status = composition::baseline_status().map_err(error)?;
                 Ok(
-                    json!({"applicationUpdate":runtime_policy::native_action_available(APPLICATION_UPDATE),"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
+                    json!({"channel":updates::selected_channel(),"applicationUpdate":runtime_policy::native_action_available(APPLICATION_UPDATE),"worlds":world_rows()?,"baselineStatus":status.map(|change| json!({"message":change.message,"restartToken":change.restart_token}))}),
                 )
             }
             Call::ConfirmBaselineRestart { token } => {

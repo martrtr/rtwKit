@@ -22,11 +22,13 @@ export function UpdatePanel({ updates, busy, run, close, embedded }: {
   const locale = useLocale();
   const { phase, current, release, error, channel } = updates;
   const next = release?.identity;
+  const switching = next && next.channel !== current.channel;
+  const downgrade = switching && next.build < current.build;
   const progress = phase !== 'idle';
 
   const status = progress ? t(phases[phase]) : error ? updateError(error) :
     next ? t('Update available') : t('Up to date');
-  const title = next ? t('Rintawa Update Available') : t('Rintawa updates');
+  const title = downgrade ? t('Switch to an older build') : next ? t('Rintawa Update Available') : t('Rintawa updates');
   const dismiss = async () => {
     if (release && !await run('dismiss-application-update', { digest:release.digest })) return;
     close();
@@ -39,7 +41,7 @@ export function UpdatePanel({ updates, busy, run, close, embedded }: {
         <div className="release-tags">
           <code>v{current.version}{next && next.version !== current.version && ' → v'+next.version}</code>
           {!!release?.behind && <span className="release-count">{t('{count} commits behind',{count:release.behind})}</span>}
-          <span className="release-branch"><Icon name="branch" size={14}/>{channel}</span>
+          <span className="release-branch"><Icon name="branch" size={14}/>{switching ? current.channel+' #'+current.build+' → '+channel+' #'+next.build : channel}</span>
         </div>
       </div>
       {embedded && <button className="icon-button" aria-label={t('Close dialog')} onClick={close}><Icon name="close"/></button>}
@@ -57,21 +59,19 @@ export function UpdatePanel({ updates, busy, run, close, embedded }: {
         </dl>
       </section>
       {next && <section className="release-notes">
-        <h3><Icon name="notes" size={17}/>{t("What's New")}</h3>
+          <h3><Icon name="notes" size={17}/>{switching ? t('Branch')+' · '+channel : t("What's New")}</h3>
         <pre tabIndex={0}>{release.notes || next.commit}</pre>
       </section>}
     </div>
     <footer>
       {progress ? <div className="release-progress" role="status"><span>{status} {phase === 'downloading' && release && Math.floor(updates.received*100/release.bytes)+'%'}</span>
         {phase === 'downloading' && release ? <progress max={release.bytes} value={updates.received}/> : <progress/>}</div> :
-        <small>{next && t('Core and launcher will restart. All worlds will stop.')}</small>}
+        <small>{next && t(downgrade?'Older builds may not read recent data. Back up your Worlds before switching. All Worlds will stop.':'Core and launcher will restart. All worlds will stop.')}</small>}
       {!progress && <>
         <Button disabled={busy} onClick={()=>void dismiss()}>{t(next?'Dismiss':'Close dialog')}</Button>
-        {release && !error ? <Button className="primary" disabled={busy}
+        {release && !error && <Button className="primary" disabled={busy}
           title={release.digest} onClick={()=>void run('install-application-update',{digest:release.digest})}>
-          <Icon name="upgrade" size={16}/>{t('Update Now')}
-        </Button> : <Button className="primary" disabled={busy} onClick={()=>void run('check-application-update')}>
-          <Icon name="refresh" size={16}/>{t('Check again')}
+          <Icon name={downgrade?'download':'upgrade'} size={16}/>{t(downgrade?'Downgrade':switching?'Switch version':'Update Now')}
         </Button>}
       </>}
     </footer>

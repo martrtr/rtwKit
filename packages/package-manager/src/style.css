@@ -57,11 +57,17 @@
 .kit-updates li+li { border-top:1px solid var(--rtw-border); }
 .kit-updates li>div { flex:1; min-width:0; overflow-wrap:anywhere; }
 .kit-build { flex-wrap:wrap; margin-top:4px; gap:5px; }
-.kit-build code:last-child,.kit-source code,.extension-update-button b { color:var(--rtw-accent); }
+.kit-build code:last-child,.kit-source code { color:var(--rtw-accent); }
 .kit-updates progress { width:100%; accent-color:var(--rtw-accent); display:block; margin:6px 0; }
 @media(max-width:520px) {
-  .extension-update-button span { display:none; }
   .rtw-dialog:has(.kit-updates) { padding:16px; }
   .kit-updates li { gap:6px; flex-wrap:wrap; }
   .kit-updates li>div { flex-basis:140px; }
 }
+
+.rtw-button.extension-update-button {
+  flex:none; gap:5px; padding:4px 10px; font-weight:600; font-variant-numeric:tabular-nums;
+  background:var(--rtw-accent-surface); color:var(--rtw-accent);
+}
+.extension-update-button:hover:enabled { background:var(--rtw-selected); color:var(--rtw-selected-text); }
+.package-version .extension-update-button { margin-left:6px; padding:2px 6px; gap:3px; font-size:11px; vertical-align:middle; }

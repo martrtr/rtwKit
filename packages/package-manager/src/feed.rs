@@ -91,6 +91,7 @@ impl Release {
             return Err("platform");
         }
         if identity.channel != channel
+            || identity.build == 0
             || !hex(&identity.commit, 40)
             || identity.version.is_empty()
             || identity.version.len() > 64
@@ -120,7 +121,7 @@ impl Release {
         {
             return Err("invalid");
         }
-        if identity.build <= current.build {
+        if channel == current.channel && identity.build <= current.build {
             return Ok(None);
         }
 
@@ -153,7 +154,9 @@ impl Release {
             identity,
             digest,
             bytes,
-            behind: installed.map(|i| history[i].behind),
+            behind: installed
+                .filter(|_| channel == current.channel)
+                .map(|i| history[i].behind),
             installed_date: installed.map(|i| history[i].date.clone()),
             notes,
         }))
@@ -176,7 +179,7 @@ mod tests {
         let asset = "https://release-assets.githubusercontent.com/file?signature=example";
         assert!(github_asset(&url, asset));
         assert!(github_asset(
-            &format!("{}linux-x86_64.json", crate::kit::SOURCE),
+            &format!("{}dev/linux-x86_64.json", crate::kit::SOURCE),
             asset
         ));
         assert!(github_asset(
@@ -224,6 +227,16 @@ mod tests {
         assert!(parse(&current, &doc).unwrap().unwrap().behind.is_none());
         current.build = 80;
         assert!(parse(&current, &doc).unwrap().is_none());
+        current.build = 90;
+        assert!(parse(&current, &doc).unwrap().is_none());
+        current.channel = "dev".into();
+        let switched = parse(&current, &doc).unwrap().unwrap();
+        assert_eq!(switched.identity.build, 80);
+        assert_eq!(switched.behind, None);
+        current.channel = "main".into();
+        let mut invalid = doc.clone();
+        invalid["identity"]["build"] = json!(0);
+        assert!(parse(&current, &invalid).is_err());
         current.build = 1;
         for (field, value) in [
             ("channel", "dev"),

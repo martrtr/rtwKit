@@ -41,6 +41,26 @@ pub struct Updates {
     last_progress: u64,
 }
 
+pub fn selected_channel() -> String {
+    preferences::get("update-channel")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            rintawa_guest_sdk::runtime_context::build_info()
+                .ok()?
+                .channel
+        })
+        .filter(|s| matches!(s.as_str(), "main" | "dev"))
+        .unwrap_or_else(|| "dev".to_owned())
+}
+
+pub fn save_channel(channel: &str) -> Result<()> {
+    if !matches!(channel, "main" | "dev") {
+        return Err("invalid-channel");
+    }
+    preferences::set("update-channel", channel).map_err(|_| "unavailable")
+}
+
 pub fn configured() -> Option<Updates> {
     let source = match preferences::get("update-source")
         .ok()?
@@ -66,11 +86,7 @@ pub fn configured() -> Option<Updates> {
 
 impl Updates {
     pub fn new(current: Build, source: Source) -> Self {
-        let channel = preferences::get("update-channel")
-            .ok()
-            .flatten()
-            .filter(|s| matches!(s.as_str(), "main" | "dev"))
-            .unwrap_or_else(|| current.channel.clone());
+        let channel = selected_channel();
         Self {
             current,
             source,
@@ -112,10 +128,7 @@ impl Updates {
             return Err("busy");
         }
         if let Some(channel) = channel {
-            if !matches!(channel.as_str(), "main" | "dev") {
-                return Err("invalid-channel");
-            }
-            preferences::set("update-channel", &channel).map_err(|_| "unavailable")?;
+            save_channel(&channel)?;
             self.channel = channel;
         }
         self.release = None;
@@ -199,11 +212,14 @@ impl Updates {
                 if metadata["identity"] != json!(release.identity) {
                     return Err("identity");
                 }
-                let ticket = runtime_policy::begin_native_action(
-                    APPLICATION_UPDATE,
-                    &json!(digest).to_string(),
-                )
-                .map_err(|_| "busy")?;
+                let request = if release.identity.channel != self.current.channel {
+                    json!({"digest":digest,"target":release.identity})
+                } else {
+                    json!(digest)
+                };
+                let ticket =
+                    runtime_policy::begin_native_action(APPLICATION_UPDATE, &request.to_string())
+                        .map_err(|_| "busy")?;
                 Ok(Some(Phase::Verifying(ticket)))
             }
             Phase::Verifying(ticket) => {

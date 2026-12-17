@@ -5,7 +5,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SOURCE: &str = "https://github.com/martrtr/rtwKit/releases/download/recommended-dev/";
+pub const SOURCE: &str = "https://github.com/martrtr/rtwKit/releases/download/recommended-";
 const KEY: &str = "dVd3R0RZkT/g6we0mbSqZIeY0aymxN9e368sM3RhZow=";
 
 #[derive(Deserialize)]
@@ -45,13 +45,18 @@ pub struct Kit {
 }
 
 impl Kit {
-    pub fn parse(bytes: &[u8], platform: &str) -> Result<Self, &'static str> {
+    pub fn parse(bytes: &[u8], platform: &str, channel: &str) -> Result<Self, &'static str> {
         let key = STANDARD.decode(KEY).map_err(|_| "signature")?;
         let key = VerifyingKey::try_from(key.as_slice()).map_err(|_| "signature")?;
-        Self::verify(bytes, platform, &key)
+        Self::verify(bytes, platform, channel, &key)
     }
 
-    fn verify(bytes: &[u8], platform: &str, key: &VerifyingKey) -> Result<Self, &'static str> {
+    fn verify(
+        bytes: &[u8],
+        platform: &str,
+        channel: &str,
+        key: &VerifyingKey,
+    ) -> Result<Self, &'static str> {
         let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
         let message = STANDARD.decode(envelope.manifest).map_err(|_| "invalid")?;
         let signature = STANDARD
@@ -64,7 +69,11 @@ impl Kit {
         if doc.platform != platform {
             return Err("platform");
         }
-        if doc.format != 1 || doc.channel != "dev" || !hex(&doc.commit, 40) {
+        if doc.format != 1
+            || doc.channel != channel
+            || !matches!(channel, "main" | "dev")
+            || !hex(&doc.commit, 40)
+        {
             return Err("identity");
         }
         let mut packages = BTreeMap::new();
@@ -126,14 +135,24 @@ mod tests {
             let body = serde_json::to_vec(doc).unwrap();
             serde_json::to_vec(&json!({"manifest":STANDARD.encode(&body),"signature":STANDARD.encode(key.sign(&body).to_bytes())})).unwrap()
         };
-        let verify = |data: &[u8]| Kit::verify(data, platform, &key.verifying_key());
+        let verify = |data: &[u8]| Kit::verify(data, platform, "dev", &key.verifying_key());
         let data = signed(&doc);
         assert_eq!(verify(&data).unwrap().packages.len(), 1);
-        assert!(matches!(Kit::parse(&data, platform), Err("signature")));
         assert!(matches!(
-            Kit::verify(&data, "windows-x86_64", &key.verifying_key()),
+            Kit::parse(&data, platform, "dev"),
+            Err("signature")
+        ));
+        assert!(matches!(
+            Kit::verify(&data, "windows-x86_64", "dev", &key.verifying_key()),
             Err("platform")
         ));
+        assert!(matches!(
+            Kit::verify(&data, platform, "main", &key.verifying_key()),
+            Err("identity")
+        ));
+        let mut stable = doc.clone();
+        stable["channel"] = json!("main");
+        assert!(Kit::verify(&signed(&stable), platform, "main", &key.verifying_key()).is_ok());
         let mut tampered: Value = serde_json::from_slice(&data).unwrap();
         tampered["manifest"] = json!(STANDARD.encode(b"{}"));
         assert!(matches!(

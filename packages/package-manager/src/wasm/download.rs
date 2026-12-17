@@ -60,6 +60,9 @@ impl Request {
                     *self = Self::get(location, self.part)?;
                     return Ok(false);
                 }
+                http::Event::Response(head) if head.status == 404 && range.is_none() => {
+                    return Err("unpublished");
+                }
                 http::Event::Response(head) => match range {
                     None if head.status == 200 => {}
                     Some(expected)
