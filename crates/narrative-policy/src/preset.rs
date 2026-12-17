@@ -137,14 +137,8 @@ fn finish(messages: Vec<Measured>, diagnostics: Vec<String>) -> (Vec<Value>, Vec
         .collect();
     (values, diagnostics, total)
 }
-#[cfg(test)]
 pub(super) fn excess(messages: &Value, context: u64, response: u64) -> Excess {
     let rows = messages.as_array().expect("assembled prompt array");
-    let available = if context == 0 {
-        u64::MAX
-    } else {
-        context.saturating_sub(response)
-    };
     let estimate = rows
         .iter()
         .map(|m| {
@@ -156,10 +150,11 @@ pub(super) fn excess(messages: &Value, context: u64, response: u64) -> Excess {
         .map(|v| v.len())
         .unwrap_or(usize::MAX);
     Excess {
-        tokens: estimate.saturating_sub(usize::try_from(available).unwrap_or(usize::MAX)),
-        bytes: length.saturating_sub(MAX_PROMPT_RESOURCE_BYTES - 64 * 1024),
-        messages: rows.len().saturating_sub(MAX_INFERENCE_MESSAGES),
+        tokens: estimate,
+        bytes: length,
+        messages: rows.len(),
     }
+    .over(context, response)
 }
 #[cfg(test)]
 pub(super) fn fits(messages: &Value, context: u64, response: u64) -> bool {

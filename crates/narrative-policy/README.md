@@ -23,18 +23,39 @@ discovery effect and read operation, with `actorKind` and `placeKind`
 selecting contributor kinds. On fresh narrator
 output, inline Markdown such as `[Gatekeeper](speak "night watch")`,
 `[Ada](silent "scribe")` and `[North Hall](place "meeting room")` becomes plain
-labels before publication. Only a successful, uninterrupted publication
-can submit proposals. Only `speak` requests a reply. The policy recaptures
+labels before publication. If the narrator leaves a player action without
+a marked speaker and another reply fits the turn, the policy can make one
+structured inference to check the draft for missed speakers. When a speaker
+is marked but a quoted title shared by the action and narration has no place
+link, the same check can supply the place alone. It sends only
+the public action, player label and narration. A review may nominate an
+individual or place literally present in the narration, or mark an existing
+silent role to speak. It cannot supply dialogue or rewrite the story.
+Malformed or unavailable reviews leave the draft intact. Stopping during
+a review preserves the draft through normal validation without introducing
+anyone. Only a successful, uninterrupted publication can submit proposals.
+Only `speak` requests a reply. The policy recaptures
 from the publication receipt and checks each speaker's ID, label and
 eligibility before generation. An exact, unambiguous name can also select
 a present NPC. Speakers follow their order of introduction. The same output cap covers the entire turn.
 A direct question, a summons from an introduced speaker or an explicit
 address in an ongoing exchange can pass the floor once to another eligible
 NPC by name using the same checks. Queued speakers take priority.
+For a clear first-person arrival such as “I enter the tavern” or “Захожу
+в лавку”, the default direction provider can select the sole eligible narrator
+directly when the speaker roster is complete and the turn permits multiple
+replies. Direct requests to an existing character take precedence. A named pair of
+NPCs explicitly discussing a topic can exchange two replies in order.
 The direction model sees up to five
 recent dialogue entries and explicit data. For discovered speakers, the
 policy filters current and older Chat history before output context collection
 and generation using the conversation-specific first encounter boundary.
+The actor prompt can also skip a separate visit within the available history.
+If the player and narrator repeat a quoted destination, a different character
+answers there and the observer is absent, the exchange is omitted until the
+observer speaks or appears in narration again. The current turn remains
+available to its selected speaker. This heuristic cannot determine presence
+from unmarked travel or distinguish every quoted phrase from a destination.
 
 To complete an interrupted reply, supply `responsePrefix`, an eligible
 `requestedSubject` and `maxOutputs: 1` in config. The policy requests only

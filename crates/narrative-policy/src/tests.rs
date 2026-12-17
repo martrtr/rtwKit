@@ -2772,6 +2772,13 @@ fn actor_question_only_transfers_to_one_other_eligible_actor_once() {
     s.outputs = 1;
     s.answer = Some("— Мирон, давай возьмём в залог его плащ.".into());
     assert_eq!(s.exchange_recipient().unwrap().item_id, miron);
+    s.answer = Some(
+        "Лада оборачивается к брату: — Мирон, спрашивают, можно ли взять флейту до пятницы.".into(),
+    );
+    assert_eq!(s.exchange_recipient().unwrap().item_id, miron);
+    s.answer = Some("Прохожий кричал: — Мирон, где флейта?".into());
+    assert!(s.exchange_recipient().is_none());
+    s.answer = Some("— Мирон, давай возьмём в залог его плащ.".into());
     s.selection.as_mut().unwrap().continue_after_reply = false;
     assert!(s.exchange_recipient().is_none());
     for message in [
@@ -2928,4 +2935,236 @@ fn generic_place_words_are_plain_text_but_roles_and_titles_are_preserved() {
         config.extract(r#"[The inn "moss"](place)"#).1[0].name,
         "moss"
     );
+}
+
+fn encounter_result(s: &State, schema: &str, value: Value) -> x::CallResult {
+    x::CallResult {
+        id: format!("step-{}", s.sequence - 1),
+        status: x::Status::Completed,
+        output_schema: schema.into(),
+        value,
+        error: None,
+        receipt: Value::Null,
+    }
+}
+
+#[test]
+fn unmarked_guard_gets_a_turn_without_rewriting_the_draft_or_disclosing_other_context() {
+    let mut s = encounter_state();
+    s.stage = Stage::Inference;
+    s.selection.as_mut().unwrap().continue_after_reply = false;
+    s.capture.as_mut().unwrap().history.items = vec![
+        json!({"role":"assistant","text":"earlier secret"}),
+        json!({"role":"user","label":"Март","text":"У ворот меня окликает стражник."}),
+        json!({"role":"data","text":"private context"}),
+    ];
+    let draft = "Створки уже сходятся, и в щели между ними — стражник в стёганом кафтане. Он поднимает руку.";
+    let r = encounter_result(&s, INFERENCE, json!({"text":draft}));
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].operation, "generate");
+    let input = &calls[0].input;
+    assert_eq!(
+        input["responseSchema"]["properties"]["actors"]["maxItems"],
+        intro::LIMIT
+    );
+    assert_eq!(input["messages"].as_array().unwrap().len(), 2);
+    let public: Value =
+        serde_json::from_str(input["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        public,
+        json!({"narration":draft,"player":"Март","playerAction":"У ворот меня окликает стражник."})
+    );
+    let answer = json!({"actors":[{"name":"Стражник","speak":true},{"name":"Март","speak":true},{"name":"ражник","speak":true}],"place":"замок"});
+    let r = encounter_result(&s, INFERENCE, json!({"text":answer.to_string()}));
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "revalidate");
+    assert_eq!(s.proposals.len(), 1);
+    assert_eq!(s.proposals[0].name, "Стражник");
+    assert!(s.proposals[0].speak);
+    let r = encounter_result(&s, SOURCE, json!({"valid":true}));
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].input["text"], draft);
+    let r = encounter_result(
+        &s,
+        OUTPUT,
+        json!({"capture":"next","conversationId":Uuid::from_u128(4),"entryId":Uuid::from_u128(5),"messageId":Uuid::from_u128(6)}),
+    );
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "introduce");
+    let actor = Uuid::from_u128(7);
+    let r = encounter_result(
+        &s,
+        intro::OUTPUT,
+        json!({"speakers":[{"itemId":actor,"name":"Стражник"}]}),
+    );
+    let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "capture");
+    assert_eq!(s.requested_subject, Some(actor));
+}
+
+#[test]
+fn review_can_promote_a_missed_caller_but_respects_observation_and_drops_quoted_lines() {
+    let mut s = encounter_state();
+    let (plain, proposals) = s.narrator_introductions().unwrap().extract(
+        "[Борис](silent \"трактирщик\") прячет ключ. У двери [Посыльный](silent) кричит: — Эй!",
+    );
+    s.answer = Some(plain);
+    s.proposals = proposals;
+    s.apply_review("```json\n{\"actors\":[{\"name\":\"посыльный\",\"speak\":true},{\"name\":\"Борис\",\"speak\":false}],\"place\":\"\"}\n```").unwrap();
+    assert_eq!(
+        s.answer.as_deref(),
+        Some("Борис прячет ключ. У двери Посыльный кричит.")
+    );
+    assert_eq!(s.proposals.len(), 2);
+    assert_eq!(s.proposals[0].description, "трактирщик");
+    assert!(!s.proposals[0].speak && s.proposals[1].speak);
+    assert!(s.encounter_review().is_none());
+}
+
+#[test]
+fn invalid_or_failed_review_preserves_narration_and_never_retries() {
+    for status in [x::Status::Completed, x::Status::Failed] {
+        let mut s = encounter_state();
+        s.stage = Stage::Inference;
+        let r = encounter_result(&s, INFERENCE, json!({"text":"Тихо."}));
+        s.advance(&[r], false).unwrap();
+        assert!(matches!(s.stage, Stage::ReviewEncounter));
+        let mut r = encounter_result(&s, INFERENCE, json!({"text":"not a response"}));
+        r.status = status;
+        let x::Next::Calls { calls } = s.advance(&[r], false).unwrap() else {
+            panic!()
+        };
+        assert_eq!(calls[0].operation, "revalidate");
+        assert_eq!(s.answer.as_deref(), Some("Тихо."));
+        assert!(s.proposals.is_empty());
+        assert!(s.omitted.iter().any(|v| v.contains("review-unavailable")));
+    }
+}
+
+#[test]
+fn no_review_for_interruption_exhausted_budget_non_player_or_disabled_discovery() {
+    let mut s = encounter_state();
+    s.answer = Some("На пристани незнакомец.".into());
+    assert!(s.encounter_review().is_some());
+    s.interrupted = true;
+    assert!(s.encounter_review().is_none());
+    s.interrupted = false;
+    s.outputs = 2;
+    assert!(s.encounter_review().is_none());
+    s.outputs = 0;
+    s.context_tokens = 32;
+    assert!(s.encounter_review().is_none());
+    s.context_tokens = 0;
+    s.discovery_enabled = false;
+    assert!(s.encounter_review().is_none());
+    s.discovery_enabled = true;
+    s.capture.as_mut().unwrap().history.items[0]["role"] = json!("assistant");
+    assert!(s.encounter_review().is_none());
+}
+
+#[test]
+fn stopped_encounter_review_preserves_the_draft_without_creating_actors() {
+    let mut s = encounter_state();
+    s.stage = Stage::Inference;
+    let draft = "Входит [Борис](silent).";
+    let r = encounter_result(&s, INFERENCE, json!({"text":draft}));
+    s.advance(&[r], false).unwrap();
+    assert!(matches!(s.stage, Stage::ReviewEncounter));
+    let mut r = encounter_result(&s, INFERENCE, json!({"text":""}));
+    r.status = x::Status::Cancelled;
+    let x::Next::Calls { calls } = s.advance(&[r], true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].operation, "revalidate");
+    let r = encounter_result(&s, SOURCE, json!({"valid":true}));
+    let x::Next::Calls { calls } = s.advance(&[r], true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(calls[0].input["text"], "Входит Борис.");
+    assert_eq!(calls[0].input["interrupted"], true);
+    let r = encounter_result(&s, OUTPUT, json!({"capture":"fresh"}));
+    assert!(matches!(
+        s.advance(&[r], true).unwrap(),
+        x::Next::Finish { .. }
+    ));
+}
+
+#[test]
+fn returning_actor_sees_their_own_exchange_but_not_an_intervening_visit() {
+    let mut s = encounter_state();
+    let narrator = Uuid::from_u128(2);
+    let guard = Uuid::from_u128(3);
+    let keeper = Uuid::from_u128(4);
+    let role = s.selection.as_mut().unwrap();
+    role.subject = Some(guard);
+    role.attribution = json!({"label":"Guard"});
+    role.instruction = "Answer the question about the Bell".into();
+    s.capture.as_mut().unwrap().history.items = vec![
+        json!({"role":"user","text":"I show a pass."}),
+        json!({"role":"assistant","subject":guard,"label":"Guard","text":"Proceed."}),
+        json!({"role":"user","text":"I enter the «Bell»."}),
+        json!({"role":"assistant","subject":narrator,"label":"Ada","text":"Inside the «Bell» the keeper looks up."}),
+        json!({"role":"assistant","subject":keeper,"label":"Keeper","text":"Five coins."}),
+        json!({"role":"user","text":"Back at the gate, I ask about my pass."}),
+    ];
+    let sent = prompt::messages(&mut s).unwrap().to_string();
+    assert!(sent.contains("Proceed.") && sent.contains("Back at the gate"));
+    assert!(
+        !sent.contains("Five coins") && !sent.contains("Bell"),
+        "{sent}"
+    );
+    s.selection.as_mut().unwrap().subject = Some(narrator);
+    assert!(
+        prompt::messages(&mut s)
+            .unwrap()
+            .to_string()
+            .contains("Five coins")
+    );
+}
+
+#[test]
+fn a_missed_title_does_not_duplicate_a_marked_speaker() {
+    let mut s = encounter_state();
+    s.capture.as_mut().unwrap().history.items =
+        vec![json!({"role":"user","text":"Вхожу в «Лист»."})];
+    let (text, proposals) = s
+        .narrator_introductions()
+        .unwrap()
+        .extract("В баре «Лист» [Борис](speak) кивает.");
+    s.answer = Some(text);
+    s.proposals = proposals;
+    assert!(s.encounter_review().is_some());
+    s.apply_review(r#"{"actors":[{"name":"баре","speak":true}],"place":"Лист"}"#)
+        .unwrap();
+    assert_eq!(
+        s.proposals
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Борис", "Лист"]
+    );
+    assert!(s.encounter_review().is_none());
+}
+
+#[test]
+fn a_late_speaker_takes_priority_over_surplus_scenery() {
+    let s = encounter_state();
+    let (text, proposals) = s
+        .narrator_introductions()
+        .unwrap()
+        .extract("[Gate](place), [Hill](place), [Inn](place). [Guard](speak) waves.");
+    assert_eq!(proposals.len(), intro::LIMIT);
+    assert!(proposals.iter().any(|p| p.name == "Guard" && p.speak));
+    assert_eq!(text, "Gate, Hill, Inn. Guard waves.");
 }

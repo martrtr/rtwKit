@@ -98,6 +98,7 @@ enum Stage {
     Perspective,
     OutputContext,
     Inference,
+    ReviewEncounter,
     Revalidate,
     Publish,
     Introduce,
@@ -1162,7 +1163,7 @@ impl State {
         if stop
             && !matches!(
                 self.stage,
-                Stage::Inference | Stage::Revalidate | Stage::Publish
+                Stage::Inference | Stage::ReviewEncounter | Stage::Revalidate | Stage::Publish
             )
         {
             self.stage = Stage::Done;
@@ -1176,6 +1177,7 @@ impl State {
                 | Stage::DirectionContext
                 | Stage::OutputContext
                 | Stage::Inference
+                | Stage::ReviewEncounter
                 | Stage::Revalidate
                 | Stage::Done
         ) {
@@ -1515,6 +1517,38 @@ impl State {
                             .map(|e| e.code.clone())
                             .unwrap_or_else(|| "inference-interrupted".into()),
                     );
+                }
+                if let Some(input) = self.encounter_review() {
+                    let planned = call(
+                        format!("step-{}", self.sequence),
+                        &self.config.inference,
+                        "generate",
+                        INFERENCE_INPUT,
+                        input,
+                    );
+                    self.sequence += 1;
+                    self.stage = Stage::ReviewEncounter;
+                    return Ok(x::Next::Calls {
+                        calls: vec![planned],
+                    });
+                }
+                self.stage = Stage::Revalidate;
+            }
+            Stage::ReviewEncounter => {
+                let result = self.single(results)?;
+                if result.output_schema != INFERENCE {
+                    return Err("unsupported-schema");
+                }
+                if stop {
+                    // Preserve the visible draft, just as when stopping its stream.
+                    // A cancelled review must never initiate world effects.
+                    self.interrupted = true;
+                } else if result.status != x::Status::Completed
+                    || self
+                        .apply_review(result.value["text"].as_str().unwrap_or(""))
+                        .is_err()
+                {
+                    self.omit("introductions", "review-unavailable");
                 }
                 self.stage = Stage::Revalidate;
             }

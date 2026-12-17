@@ -62,6 +62,10 @@ Model discovery starts after 700 ms of unchanged draft input, or immediately thr
 
 Gemini and BotHub presets use their official OpenAI-compatible endpoints; catalog
 availability does not establish inference access or available account quota.
+At BotHub's preset endpoint, requests to `deepseek-v4.1-flash` with a limit
+of at most 1024 output tokens use `reasoning_effort: none` when thinking
+is off. This leaves room for a visible response or structured analysis.
+Larger budgets keep the provider's reasoning default.
 
 Advanced connection settings expose `requestTimeoutSeconds` (1–300, default 90).
 This is the total HTTP duration, including streaming, and is captured for each

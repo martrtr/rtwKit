@@ -123,7 +123,10 @@ Narration opt-in remains explicit for the current conversation source. Enabled
 sources can disclose the same character's relevant recollections from other
 sources; other characters' private memories remain isolated. The local recall
 ranker bounds candidates and chooses relevant authored/extracted records and
-limited literal fallback. Exact transcript text already present in the model
+limited literal fallback. With extraction enabled, projected recall restricts
+literal fallback to the observer’s own attributed lines. This keeps an
+unwitnessed exchange from being retrieved through a keyword alone.
+Exact transcript text already present in the model
 context is skipped during recall of automatically recorded material, including
 complete source quotations appended to a recollection. Empty
 cognition fields and transport identities are omitted in the narrative projection.
@@ -139,7 +142,11 @@ cognition. With World discovery selected, automatic enrollment starts the
 new subscription at the observer's first encounter in that conversation,
 including visible activity before the first direct exchange. Extraction
 uses the character's perspective to interpret inaudible remarks and private
-thoughts within the scene. Scene setup preserves existing source settings and stops after a
+thoughts within the scene. Within a batch, an exchange with someone else
+at a new quoted destination identified by both the player and narrator can
+be excluded from the observer’s analysis. Named companions and the observer’s
+own replies remain visible. This is a heuristic. Source records and checkpoints
+still cover the original history. Scene setup preserves existing source settings and stops after a
 failed or unconfirmed operation. New branches have independent source progress
 but share character state.
 

@@ -76,3 +76,15 @@ test('large response suffix uses exact UTF-8 cursor and ignores gaps', () => {
   const delta = (sequence,offset,suffix) => row(sequence,'model','text-delta','rintawa.inference.result@1',{offset,text:suffix});
   assert.equal(reduce(prefix,delta(3,6,'?'),delta(4,12,'!')).previews[0].text,'Привет!');
 });
+
+test('a non-public inference between drafting and publication keeps one preview', () => {
+  const state = reduce(initialReplyProgress(),
+    call(1, 'route', bindings.direction), selection(2, 'route', 'narrator'),
+    call(3, 'draft', bindings.inference), text(4, 'draft', 'The guard steps forward.'),
+    call(5, 'review', bindings.inference), text(6, 'review', 'private analysis'),
+    call(7, 'publish', bindings.output), published(8, 'publish', 'entry'));
+  assert.deepEqual(state.previews.map(p => [p.callId,p.text,p.messageId]), [
+    ['draft','The guard steps forward.','entry']
+  ]);
+  assert.deepEqual(visibleReplyPreviews(state,new Set(['entry'])), []);
+});

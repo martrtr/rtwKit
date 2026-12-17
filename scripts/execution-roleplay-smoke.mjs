@@ -29,6 +29,10 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
  const body=JSON.parse(bytes);
  if(body.response_format?.type==='json_schema'){
   const schema=body.response_format.json_schema.schema;
+  if(schema.properties.actors && schema.properties.place){
+   response.writeHead(200,{'content-type':'text/event-stream'});
+   emit(response,JSON.stringify({actors:[],place:''}));return;
+  }
   if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1' && schema.properties.expression){
    assert.equal(body.response_format.json_schema.strict,true);
    assert.ok(body.messages.some(m=>m.content.includes('ear_twitch')));

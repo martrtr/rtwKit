@@ -750,6 +750,19 @@ mod tests {
         .unwrap();
         let ring = context_records(&g, observer, conversation, id, &sub, &ring).unwrap();
         assert_eq!(ring["records"][0]["id"], json!(uid(2080)));
+        // With extraction enabled this unauthenticated quote must not re-enter
+        // a character's prompt through a literal keyword match.
+        let mut subjective = Store(g.0.clone());
+        let mut state = extraction::state(&subjective, id).unwrap();
+        state.settings.enabled = true;
+        subjective.set(id, extraction::STATE, state);
+        let query_ring = RecallQuery::from_projection(
+            &json!([{"role":"user","text":"Where is the silver ring?"}]),
+        )
+        .unwrap();
+        let filtered =
+            context_records(&subjective, observer, conversation, id, &sub, &query_ring).unwrap();
+        assert!(!filtered.to_string().contains("green box"));
         let mut old = extraction::record(&g, uid(1070)).unwrap();
         let stale_value = json!(old);
         old.status = Status::Suppressed;

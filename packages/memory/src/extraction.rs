@@ -862,6 +862,66 @@ pub fn response_schema(
         "recollections":{"type":"array","maxItems":if settings.enabled {settings.max_records}else{0},"items":recollection}
     }))
 }
+/// Build only the inference view. The original contiguous window remains
+/// pinned for owner validation, source records and checkpoint advancement.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn observer_view(
+    source: &model::Window,
+    observer: Uuid,
+    name: &str,
+    narrator: Option<Uuid>,
+) -> model::Window {
+    use rintawa_discovery_contracts::visibility::{Line, visible_lines};
+    let lines = source
+        .items
+        .iter()
+        .map(|row| {
+            let speaker = row.attribution.as_ref().map(|a| a.subject);
+            match row.message.role {
+                model::Role::User => Line::Player(&row.message.text),
+                _ if speaker == Some(observer) => Line::Observer,
+                _ if speaker.is_some() && speaker == narrator => Line::Narrator(&row.message.text),
+                _ if speaker.is_some() => Line::Other,
+                _ => Line::Data,
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut mask = visible_lines(&lines, name, false).into_iter();
+    let mut view = source.clone();
+    view.items.retain(|_| mask.next().unwrap());
+    for row in &mut view.items {
+        if row
+            .attribution
+            .as_ref()
+            .is_some_and(|a| Some(a.subject) == narrator)
+        {
+            row.attribution = None;
+        }
+    }
+    view
+}
+
+/// Source indices in the response are relative to the compact view. Restore
+/// their positions by immutable entry ID before attaching quotes or evidence.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn restore_indices(
+    candidates: &mut [Candidate],
+    view: &model::Window,
+    source: &model::Window,
+) -> Result<()> {
+    for index in candidates
+        .iter_mut()
+        .flat_map(|item| &mut item.source_indices)
+    {
+        let row = view.items.get(*index).ok_or("invalid-extraction-output")?;
+        *index = source
+            .items
+            .binary_search_by_key(&row.entry_id, |e| e.entry_id)
+            .map_err(|_| "source-changed")?;
+    }
+    Ok(())
+}
+
 pub fn prompt(
     s: &Settings,
     cycle: Option<&cycles::State>,
@@ -930,7 +990,9 @@ pub fn prompt(
         String::new()
     };
     let user = format!(
-        "{data}\n\nJSON only: {}. Use the dialogue language. Copy names exactly.{perspective}",
+        "{data}\n\nJSON only: {}. Use the dialogue language. Copy names exactly.{perspective} \
+         First locate the observer. If the player leaves them, ignore the entire next scene, including the destination, in every field. \
+         Resume only upon reunion or a report. The transcript spans multiple viewpoints.",
         fields.join("; ")
     );
     let v = json!([{"role":"system","content":system},{"role":"user","content":user}]);
@@ -1337,6 +1399,63 @@ mod tests {
         assert_eq!(cycles::state(&g, id(1)).unwrap().unwrap().stress, 10);
         assert_eq!(cognition::state(&g, id(1)).unwrap().unwrap(), prior);
         assert_eq!(process(&g, p), Err("revision-conflict"));
+    }
+
+    #[test]
+    fn unseen_visit_is_missing_from_analysis_and_return_quotes_keep_the_original_indices() {
+        let mut source = window();
+        let line = |n, actor: Option<u128>, text: &str| {
+            let mut row = source.items[usize::from(actor.is_some())].clone();
+            row.entry_id = id(n);
+            row.message_id = id(n + 100);
+            row.message.text = text.into();
+            row.attribution = actor.map(|who| model::Attribution {
+                subject: id(who),
+                kind: model::AttributionKind::Actor,
+                label: format!("actor-{who}"),
+            });
+            row
+        };
+        source.items = vec![
+            line(10, None, "I show a pass."),
+            line(11, Some(2), "Go ahead."),
+            line(12, None, "I enter the «Bell»."),
+            line(13, Some(3), "Inside the «Bell» the keeper nods."),
+            line(14, Some(4), "Five coins."),
+            line(15, None, "I return to the gate."),
+            line(16, Some(2), "Welcome back."),
+        ];
+        let view = observer_view(&source, id(2), "Guard", Some(id(3)));
+        assert_eq!(view.items.len(), 4);
+        let messages = prompt(
+            &Settings {
+                enabled: true,
+                ..Default::default()
+            },
+            None,
+            None,
+            id(2),
+            &json!({"name":"Guard"}),
+            &view,
+        )
+        .unwrap()
+        .to_string();
+        for hidden in ["Bell", "Five coins", "actor-4"] {
+            assert!(!messages.contains(hidden), "{messages}");
+        }
+        let mut candidate = Candidate {
+            body: "I saw the traveller return.".into(),
+            source_indices: vec![0, 2, 3],
+        };
+        restore_indices(std::slice::from_mut(&mut candidate), &view, &source).unwrap();
+        assert_eq!(candidate.source_indices, [0, 5, 6]);
+        let body = grounded_body(&candidate, &source);
+        assert!(body.contains("Welcome back.") && !body.contains("Bell"));
+        candidate.source_indices = vec![4];
+        assert_eq!(
+            restore_indices(std::slice::from_mut(&mut candidate), &view, &source),
+            Err("invalid-extraction-output")
+        );
     }
 
     #[test]

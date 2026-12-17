@@ -97,8 +97,64 @@ impl Input {
                 instruction: "Answer the latest player's direct question as the selected subject; address the actual player, not a different person mentioned in the profile. When it asks about an established public fact, give the direct factual answer from the established public history first, including the requested concrete detail. Do not merely say you know it; then express the character’s attitude.".into(),
             }));
         }
+        if let Some(subject) = self.arrival_narrator() {
+            return Ok(Some(Selection {
+                finish: false,
+                continue_after_reply: false,
+                subject: Some(subject),
+                attribution: Value::Null,
+                instruction: "Establish the arrival and introduce the actual people encountered. Someone from the previous location cannot answer for them.".into(),
+            }));
+        }
         Ok(None)
     }
+
+    // Arrival is a world action. A previous bystander may be the only
+    // eligible NPC, but cannot represent an as-yet unregistered recipient.
+    // Restrict the shortcut to a clear first-person action at the start of
+    // the turn. Quotations, plans, questions and ambiguous casts use routing.
+    fn arrival_narrator(&self) -> Option<Uuid> {
+        if self.outputs != 0 || self.allow_unattributed || self.max_outputs < 2 {
+            return None;
+        }
+        let row = self.history.iter().rev().find(|r| r["role"] != "data")?;
+        if row["role"] != "user" {
+            return None;
+        }
+        let action = row["text"]
+            .as_str()?
+            .trim_start_matches(['*', ' ', '\n', '\t'])
+            .to_lowercase();
+        let action = action.strip_prefix("я ").unwrap_or(&action);
+        if ![
+            "вхожу в ",
+            "захожу в ",
+            "вхожу во ",
+            "захожу во ",
+            "прихожу в ",
+            "захожу к ",
+            "прихожу к ",
+            "i enter ",
+            "i walk into ",
+            "i step into ",
+            "i arrive at ",
+        ]
+        .iter()
+        .any(|phrase| {
+            action
+                .strip_prefix(phrase)
+                .is_some_and(|rest| !rest.trim().is_empty())
+        }) {
+            return None;
+        }
+        let mut narrators = self
+            .role_roster()?
+            .into_iter()
+            .filter(|(_, role)| role == "narrator");
+        let (id, _) = narrators.next()?;
+        narrators.next().is_none().then_some(id)
+    }
+
     fn role_roster(&self) -> Option<std::collections::BTreeMap<Uuid, String>> {
         let mut roles = std::collections::BTreeMap::new();
         for row in &self.context {
@@ -264,15 +320,38 @@ impl Input {
                     if first_id == second_id {
                         continue;
                     }
-                    let reciprocal = rest
-                        .trim()
-                        .strip_prefix(second)
+                    let after_pair = rest.trim().strip_prefix(second);
+                    let reciprocal = after_pair
                         .and_then(|r| r.strip_prefix(',').or_else(|| r.strip_prefix(':')))
                         .is_some_and(|tail| command(tail, true));
+                    // A named pair already in conversation needs both voices.
+                    // Restrict this to an affirmative present-tense exchange
+                    // between two known NPCs, never a question about them.
+                    let ongoing = vocative.is_none()
+                        && roles.as_ref().is_some_and(|roles| {
+                            [first_id, second_id]
+                                .iter()
+                                .all(|id| roles.get(id).is_some_and(|r| r == "NPC"))
+                        })
+                        && after_pair
+                            .and_then(|tail| tail.strip_prefix(' '))
+                            .is_some_and(|action| {
+                                !action.contains('?')
+                                    && [
+                                        "спорят о ",
+                                        "обсуждают ",
+                                        "разговаривают о ",
+                                        "are arguing about ",
+                                        "are discussing ",
+                                        "are talking about ",
+                                    ]
+                                    .iter()
+                                    .any(|prefix| action.starts_with(prefix))
+                            });
                     let ask = vocative
                         .and_then(|_| asks(rest, second))
                         .map(|q| (original_names[second_id].clone(), q));
-                    if (reciprocal || ask.is_some())
+                    if (reciprocal || ongoing || ask.is_some())
                         && matched.replace(([*first_id, *second_id], ask)).is_some()
                     {
                         return None;
@@ -644,6 +723,44 @@ mod tests {
         assert!(!i.fast().unwrap().unwrap().continue_after_reply);
     }
     #[test]
+    fn entering_a_new_place_never_selects_the_previous_bystander() {
+        let mut i = input();
+        i.allow_unattributed = false;
+        let npc = i.subjects[0];
+        let narrator = i.subjects[1];
+        i.context.push(x::context::Contribution {
+            id: "roles".into(),
+            schema: "rintawa.context.facts@1".into(),
+            value: json!({"text":json!({"speakerTraits":[{"subject":npc,"label":"Сторож","role":"NPC"},{"subject":narrator,"label":"Рассказчик","role":"narrator"}]}).to_string()}),
+            provenance: Value::Null,
+            revision: "0".into(),
+        });
+        for arrival in [
+            "Захожу в лавку «Медная струна». Лада и Мирон, что продаёте?",
+            "*Я вхожу в таверну.*",
+            "I walk into the tavern. How much for a bed?",
+        ] {
+            i.history[0]["text"] = json!(arrival);
+            let choice = i.fast().unwrap().unwrap();
+            assert_eq!(choice.subject, Some(narrator));
+            assert!(!choice.continue_after_reply);
+        }
+        for mention in [
+            "«Захожу в лавку», — читаю вслух.",
+            "I might enter the tavern.",
+            "Где лавка «Медная струна»?",
+        ] {
+            i.history[0]["text"] = json!(mention);
+            assert!(i.fast().unwrap().is_none());
+        }
+        i.history[0]["text"] = json!("Захожу в лавку.");
+        i.outputs = 1;
+        assert!(i.fast().unwrap().is_none());
+        i.outputs = 0;
+        i.context.clear();
+        assert!(i.fast().unwrap().is_none());
+    }
+    #[test]
     fn explicit_exchange_uses_two_exact_committed_speakers_and_no_third_beat() {
         let mut i = input();
         i.allow_unattributed = false;
@@ -663,6 +780,8 @@ mod tests {
         for (text, first, second) in [
             ("Кая, Кор, поговорите друг с другом: обсудите дождь.", a, b),
             ("Кор и Кая, поговорите, пожалуйста, друг с другом!", b, a),
+            ("Кор и Кая спорят о залоге. Кая перебивает сестру.", b, a),
+            ("Кая and Кор are discussing the price.", a, b),
             ("А теперь поговорите пожалуйста друг с другом", a, b),
             ("Кая, спроси Кор, почему она хочет уйти одна.", a, b),
             ("Кор, спроси Кая, где ключ.", b, a),
@@ -708,6 +827,10 @@ mod tests {
             "Я попросил Каю и Кор поговорить друг с другом.",
             "Кая, спроси Кор не отвечать.",
             "Кая, спроси Корова, почему он пришёл.",
+            "Кая и Кор спорят о залоге?",
+            "Кая и Кор обсуждали погоду вчера.",
+            "Кая и Кор не спорят о залоге.",
+            "Storyteller и Кор спорят о залоге.",
         ] {
             i.history[0]["text"] = json!(ambiguous);
             assert!(i.fast().unwrap().is_none(), "{ambiguous}");

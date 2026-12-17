@@ -235,6 +235,7 @@ pub(crate) fn select(
         }
         Ok(sources[&sid].clone())
     };
+    let extraction = extraction::state(g, id)?;
     let mut candidates = BTreeMap::new();
     let mut bytes = 0usize;
     let mut total = 0usize;
@@ -317,6 +318,19 @@ pub(crate) fn select(
                     let kind = if r.kind == model::Kind::Authored {
                         Kind::Authored
                     } else {
+                        // A raw source record is not proof that the observer
+                        // heard it. When using subjective extraction, only the
+                        // observer's own lines can bypass it via keyword recall.
+                        if query.projected
+                            && extraction.settings.enabled
+                            && !r
+                                .evidence
+                                .as_ref()
+                                .and_then(|e| e.attribution.as_ref())
+                                .is_some_and(|a| a.subject == sub.observer_id)
+                        {
+                            continue;
+                        }
                         Kind::Literal
                     };
                     Candidate::new(rid, kind, r.body, query)
@@ -336,7 +350,7 @@ pub(crate) fn select(
 
     // These exact owner-maintained IDs cover the latest semantic tail even
     // if the bounded page scan could not reach it.
-    for rid in extraction::state(g, id)?.recent_ids {
+    for rid in extraction.recent_ids {
         if candidates.contains_key(&rid) {
             continue;
         }

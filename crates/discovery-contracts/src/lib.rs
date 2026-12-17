@@ -1,5 +1,6 @@
 //! Owner-contributed discovery of named entities from story sources and committed history.
 //! No dependency on the stock observer or any particular domain owner.
+pub mod visibility;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 pub const CONTRACT: &str = "rintawa.discovery.contributor";

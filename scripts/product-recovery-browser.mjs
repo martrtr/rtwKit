@@ -83,15 +83,16 @@ const server=createServer(async(req,res)=>{
     const system=body.messages[0].content;
     const direction=system.startsWith('Choose the next public response');
     const discovery=system.startsWith('Identify newly introduced fictional entities');
-    const analysis=body.response_format?.type==='json_schema'&&!direction&&!discovery;
-    record.kind=discovery?'discovery':direction?'direction':analysis?'analysis':'output';
+    const review=!!body.response_format?.json_schema?.schema?.properties?.actors;
+    const analysis=body.response_format?.type==='json_schema'&&!direction&&!discovery&&!review;
+    record.kind=review?'review':discovery?'discovery':direction?'direction':analysis?'analysis':'output';
     const realMemoryAnalysis=memoryProbe&&!memoryVisual&&analysis&&!realMemoryStarted&&JSON.stringify(body.messages).includes(rememberedFact);
     if(realMemoryAnalysis)realMemoryStarted=true;
     if(pairedRealDefaults&&analysis){
-      const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nReturn only one JSON object',1)[0]);
+      const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nJSON only:',1)[0]);
       record.observer=data.observerProfile?.name??null;
     }
-    if(pairedRealDefaults||!discovery&&(paired&&!pairedDry&&!pairedMockTurns||realMemoryAnalysis||memoryProbe&&!analysis&&!direction&&turn===recallTurn)){
+    if(pairedRealDefaults||!discovery&&(paired&&!pairedDry&&!pairedMockTurns||realMemoryAnalysis||memoryProbe&&!analysis&&!direction&&!review&&turn===recallTurn)){
       record.realInference=true;
       await pairedStream(body,res,record);
       await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));return;
@@ -101,7 +102,7 @@ const server=createServer(async(req,res)=>{
       await pairedStream(body,res,record);
       await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));return;
     }
-    if(!direction&&!analysis&&!discovery&&['rate-limit','rate-limit-cooldown','unavailable'].includes(mode)){
+    if(!direction&&!analysis&&!discovery&&!review&&['rate-limit','rate-limit-cooldown','unavailable'].includes(mode)){
       record.status=mode==='unavailable'?503:429;record.retryAfterMillis=mode==='rate-limit-cooldown'?8000:1000;res.writeHead(record.status,{'content-type':'application/json','retry-after':String(record.retryAfterMillis/1000)});
       finish('{"error":{"message":"Synthetic fixture refusal"}}');return;
     }
@@ -114,6 +115,10 @@ const server=createServer(async(req,res)=>{
       write('data: '+JSON.stringify({choices:[],usage:record.syntheticUsage})+'\n\n');
       finish('data: [DONE]\n\n');
     };
+    if(review){
+      record.outputText=JSON.stringify({actors:[],place:''});
+      record.firstChunk=Date.now();emit(record.outputText,'stop');usage();return;
+    }
     if(direction){
       const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content);
       const seen=requests.filter(r=>r.turn===turn&&r.kind==='direction').length;
@@ -141,12 +146,12 @@ const server=createServer(async(req,res)=>{
     }
     if(analysis){
       if(pairedMockMemory){
-        const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nReturn only one JSON object',1)[0]);
+        const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nJSON only:',1)[0]);
         record.observer=data.observerProfile?.name??null;
       }
       let recollections=[],cognition={kind:'no-change'};
       if(memoryStress||memoryVisual){
-        const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nReturn only one JSON object',1)[0]);
+        const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nJSON only:',1)[0]);
         const rows=data.transcript.filter(row=>row.message.role==='user'&&row.message.text.startsWith('I inspect shelf '));
         recollections=rows.slice(0,3).map(row=>({body:'I remember the visitor inspected '+row.message.text.slice('I inspect '.length),sourceIndices:[row.sourceIndex]}));
         // After the paid fact extraction, later mock cycles deliberately

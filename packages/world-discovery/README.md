@@ -14,6 +14,11 @@ For languages with letter case, a lowercase place name needs quotation
 marks to distinguish it from a generic description.
 A newly joined speaker can respond in the same turn. Each speaker uses a
 separate generation with their own identity and available private context.
+If the narrator describes an encounter without marking a speaker, the
+stock narrative policy can spend one additional AI request checking the
+player action and narration for missed participants before publication.
+With a marked speaker the policy can also check for a missing place when
+both texts contain the same quoted title. This check preserves the speaker.
 A short encounter creates a provisional record. Use **Remove from scene**
 when the character leaves, or **Keep** to confirm the discovery.
 

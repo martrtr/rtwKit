@@ -1457,7 +1457,7 @@ impl Work {
         let text = self.analysis_text.take().unwrap();
         if let Some(expected_extraction) = self.extraction.take() {
             let analysis_window = self.analysis_window();
-            let output = extraction::parse_with_perceptions(
+            let mut output = extraction::parse_with_perceptions(
                 &text,
                 &expected_extraction.settings,
                 &analysis_window,
@@ -1467,6 +1467,7 @@ impl Work {
                 self.perceived_targets.as_deref().unwrap_or_default(),
             )?;
             let window = self.window.take().unwrap();
+            extraction::restore_indices(&mut output.recollections, &analysis_window, &window)?;
             let ids =
                 world_data::new_item_ids((window.items.len() + output.recollections.len()) as u32)
                     .map_err(err)?
@@ -1659,18 +1660,14 @@ impl Work {
         Ok(true)
     }
     fn analysis_window(&self) -> Window {
-        let mut w = self.window.as_ref().unwrap().clone();
-        if let Some(narrator) = self.narrator() {
-            for e in &mut w.items {
-                if e.attribution
-                    .as_ref()
-                    .is_some_and(|a| a.subject == narrator)
-                {
-                    e.attribution = None;
-                }
-            }
-        }
-        w
+        extraction::observer_view(
+            self.window.as_ref().unwrap(),
+            self.sub.as_ref().unwrap().observer_id,
+            self.observer_profile.as_ref().unwrap()["name"]
+                .as_str()
+                .unwrap(),
+            self.narrator(),
+        )
     }
     fn validate_character(&mut self, character_id: Uuid) -> Result<bool> {
         if !self.read_roles()? {

@@ -1,6 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use rintawa_ai_provider::OpenAiConnection;
+use rintawa_inference_contracts::InferenceRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::io::{Read, Write};
@@ -82,41 +83,46 @@ impl Connection {
         }
         self.config.validate()
     }
-    pub fn generation_body(
-        &self,
-        request: &rintawa_inference_contracts::InferenceRequest,
-    ) -> Result<Vec<u8>, &'static str> {
+    pub fn generation_body(&self, request: &InferenceRequest) -> Result<Vec<u8>, &'static str> {
         self.generation_body_with_preset(request, None)
     }
     pub fn generation_body_with_preset(
         &self,
-        request: &rintawa_inference_contracts::InferenceRequest,
+        request: &InferenceRequest,
         preset: Option<&crate::preset::Preset>,
     ) -> Result<Vec<u8>, &'static str> {
-        rintawa_ai_provider::build_chat_request_with_options(
-            request,
-            &self.config.connection(),
-            |options| {
-                // Ollama's /v1 Chat Completions accepts max_tokens, not the newer
-                // OpenAI max_completion_tokens name.
-                if self.template == Template::Ollama {
-                    if let Some(value) = options.remove("max_completion_tokens") {
-                        options.insert("max_tokens".into(), value);
-                    }
-                    if !self.config.thinking {
-                        options.insert("reasoning_effort".into(), json!("none"));
-                    }
+        let connection = self.config.connection();
+        rintawa_ai_provider::build_chat_request_with_options(request, &connection, |options| {
+            // Ollama's /v1 Chat Completions accepts max_tokens, not the newer
+            // OpenAI max_completion_tokens name.
+            if self.template == Template::Ollama {
+                if let Some(value) = options.remove("max_completion_tokens") {
+                    options.insert("max_tokens".into(), value);
                 }
-                if let Some(preset) = preset {
-                    let openrouter = self.template == Template::OpenaiCompatible
-                        && self
-                            .config
-                            .canonical_url()
-                            .is_ok_and(|url| url == "https://openrouter.ai/api/v1");
-                    preset.apply_body(options, openrouter);
+                if !self.config.thinking {
+                    options.insert("reasoning_effort".into(), json!("none"));
                 }
-            },
-        )
+            }
+            // On BotHub, Flash may spend the entire short output allowance
+            // on hidden reasoning, leaving no text for prose or JSON.
+            if self.template == Template::OpenaiCompatible
+                && !self.config.thinking
+                && connection.base_url == "https://bothub.chat/api/v2/openai/v1"
+                && let InferenceRequest::Generate {
+                    model,
+                    max_output_tokens: Some(1..=1024),
+                    ..
+                } = request
+                && model.as_deref().unwrap_or(&connection.model) == "deepseek-v4.1-flash"
+            {
+                options.insert("reasoning_effort".into(), json!("none"));
+            }
+            if let Some(preset) = preset {
+                let openrouter = self.template == Template::OpenaiCompatible
+                    && connection.base_url == "https://openrouter.ai/api/v1";
+                preset.apply_body(options, openrouter);
+            }
+        })
         .map_err(|_| "invalid-request")
     }
     pub fn secret_path(&self) -> String {
@@ -617,5 +623,35 @@ mod thinking_tests {
         connection.template = Template::OpenaiCompatible;
         connection.config.thinking = false;
         assert!(read(&connection).get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn short_bothub_flash_requests_reserve_the_budget_for_visible_output() {
+        let mut connection:Connection=serde_json::from_value(json!({"id":"00000000-0000-4000-8000-000000000001","localOnly":false,"label":"Flash","template":"openai-compatible","config":{"baseUrl":"https://bothub.chat/api/v2/openai/v1/","model":"deepseek-v4.1-flash","requiresApiKey":true,"maxOutputTokens":1024,"temperature":0.7}})).unwrap();
+        let read = |c: &Connection, cap, structured: bool, model: Option<&str>| {
+            let request = InferenceRequest::Generate {
+                model: model.map(str::to_owned),
+                messages: vec![rintawa_inference_contracts::InferenceMessage {
+                    role: rintawa_inference_contracts::InferenceRole::User,
+                    content: "JSON".into(),
+                }],
+                max_output_tokens: Some(cap),
+                temperature: None,
+                response_schema: structured.then(|| json!({"type":"object","properties":{}})),
+            };
+            let body: serde_json::Value =
+                serde_json::from_slice(&c.generation_body(&request).unwrap()).unwrap();
+            assert_eq!(body["max_completion_tokens"], cap);
+            body["reasoning_effort"].clone()
+        };
+        assert_eq!(read(&connection, 1024, true, None), "none");
+        assert_eq!(read(&connection, 1024, false, None), "none");
+        assert!(read(&connection, 4096, true, None).is_null());
+        assert!(read(&connection, 1024, true, Some("deepseek-chat")).is_null());
+        connection.config.thinking = true;
+        assert!(read(&connection, 1024, true, None).is_null());
+        connection.config.thinking = false;
+        connection.config.base_url = "https://example.org/v1".into();
+        assert!(read(&connection, 1024, true, None).is_null());
     }
 }

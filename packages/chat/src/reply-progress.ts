@@ -26,6 +26,9 @@ export function advanceReplyProgress(state: ReplyProgress, row: ExecutionProgres
     const binding = row.value.binding;
     if (binding === bindings.direction) return { ...next, phase: 'choosing', directionCallId: row.callId, selected: null };
     if (binding === bindings.inference) {
+      // A structured check can follow drafting before the same publication.
+      // Keep the first stream and attach the receipt to its preview.
+      if (state.phase === 'responding' && state.inferenceCallId !== null) return next;
       const preview: ReplyPreview = { callId: row.callId, subject: state.selected?.subject ?? null, label: state.selected?.label ?? null, text: '', messageId: null };
       return { ...next, phase: 'responding', inferenceCallId: row.callId, previews: [...state.previews, preview] };
     }
