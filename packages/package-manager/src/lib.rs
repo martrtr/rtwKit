@@ -12,3 +12,9 @@ mod feed;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod kit;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod nostr;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod hub;

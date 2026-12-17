@@ -8,7 +8,10 @@ import { Button, Notice, NotificationProvider, Status } from '@rintawa/ui';
 import { UpdatePanel, type Updates } from './UpdatePanel';
 import '@rintawa/ui/style.css';
 
-type Settings = { channel:string; autoCleanup:boolean; cleanupAvailable:boolean; updates?:Updates };
+type Settings = {
+  channel:string; autoCleanup:boolean; cleanupAvailable:boolean; updates?:Updates;
+  hubStatistics:boolean; hubItems:string[]; hubLikes:string[]; hubFailed:boolean;
+};
 
 function App() {
   useLocale();
@@ -86,6 +89,20 @@ function App() {
       </div>
       {updates && !updates.release && <Status error={!!updates.error}>{updates.error ? updateError(updates.error) :
         t(updates.phase === 'checking' ? 'Checking for updates…' : 'Up to date')}</Status>}
+      <h3>RTW Hub</h3>
+      <label style={{display:'flex',gap:8,alignItems:'center'}}>
+        <input id="hub-statistics" type="checkbox" checked={settings.hubStatistics} disabled={busy}
+          onChange={e => void run('set-hub-statistics',{enabled:e.target.checked})}/>
+        {t('Share Hub statistics via Nostr')}
+      </label>
+      <Status>{t('Hub installs and likes are public under one local pseudonym. Turning this off does not erase previous posts.')}</Status>
+      {settings.hubStatistics && settings.hubFailed && <Status error>{t('Could not sync with Nostr. Check network and component permissions.')}</Status>}
+      {settings.hubStatistics && settings.hubItems.map(id =>
+        <label key={id} style={{display:'flex',gap:8,alignItems:'center'}}>
+          <input type="checkbox" checked={settings.hubLikes.includes(id)} disabled={busy}
+            onChange={e => void run('set-hub-like',{id,enabled:e.target.checked})}/>
+          {t('Like {item}',{item:id})}
+        </label>)}
     </>}
     {notice}
   </main>;

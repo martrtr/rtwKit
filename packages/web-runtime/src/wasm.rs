@@ -2,7 +2,10 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+};
 
 use crate::{
     descriptor::{Contribution, Descriptor},
@@ -17,7 +20,7 @@ use exports::rintawa::engine::target_provider::{ComponentDescriptor, Error as Ta
 use rintawa::engine::{
     artifact_store, asset_store, composition, credentials, execution_targets, network, preferences,
     registration, runtime_policy, runtime_tasks, scoped_composition, secret_administration,
-    secret_prompt, user_resources, world_sessions,
+    secret_prompt, user_resources, websocket, world_sessions,
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
 const TARGET: &str = WEB_TARGET;
@@ -130,15 +133,69 @@ struct Bundle {
     bound: Option<Bound>,
     cursor: usize,
 }
+#[derive(Default)]
 struct Socket {
     input: Vec<u8>,
     output: Vec<u8>,
     sent: usize,
-    decoder: http::Decoder,
-    websocket: bool,
+    websocket: Option<u64>,
+    messages: VecDeque<websocket::Message>,
+    pending_bytes: usize,
+    close_sent: bool,
     authenticated: bool,
     closing: bool,
     accepted: u64,
+}
+impl Socket {
+    fn release(self, id: u64) {
+        if let Some(handle) = self.websocket {
+            let _ = websocket::close(handle);
+        } else {
+            let _ = network::close(id);
+        }
+    }
+    fn buffered(&self) -> usize {
+        self.output.len() - self.sent + self.pending_bytes
+    }
+    fn reply(&mut self, value: Value) {
+        let mut text = value.to_string();
+        if text.len() > wire::MAX_RESPONSE_BYTES {
+            text = wire::failure(
+                value["id"].as_str().unwrap_or("?"),
+                value["channel"].as_str().unwrap_or("?"),
+                "limit-exceeded",
+                true,
+            )
+            .to_string();
+        }
+        self.pending_bytes += text.len();
+        self.messages.push_back(websocket::Message::Text(text));
+    }
+    fn flush_messages(&mut self, handle: u64) -> bool {
+        for _ in 0..8 {
+            let Some(message) = self.messages.front() else {
+                if self.closing && !self.close_sent {
+                    match websocket::send(handle, &websocket::Message::Close(None)) {
+                        Ok(()) => self.close_sent = true,
+                        Err(websocket::Error::WouldBlock) => {}
+                        Err(_) => return false,
+                    }
+                }
+                return true;
+            };
+            match websocket::send(handle, message) {
+                Ok(()) => {
+                    if let websocket::Message::Text(text) = message {
+                        self.pending_bytes -= text.len()
+                    }
+                    self.messages.pop_front();
+                }
+                Err(websocket::Error::WouldBlock) => return true,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
 }
 struct PromptLink {
     handle: u64,
@@ -1114,44 +1171,17 @@ impl State {
         Ok(value)
     }
     fn send(&mut self, connection: u64, value: Value) {
-        let Ok(bytes) = serde_json::to_vec(&value) else {
-            return;
-        };
-        let frame = if bytes.len() <= wire::MAX_RESPONSE_BYTES {
-            http::frame(1, &bytes)
-        } else {
-            http::frame(
-                1,
-                &serde_json::to_vec(&wire::failure(
-                    value["id"].as_str().unwrap_or("?"),
-                    value["channel"].as_str().unwrap_or("?"),
-                    "limit-exceeded",
-                    true,
-                ))
-                .unwrap(),
-            )
-        };
-        if let Ok(frame) = frame {
-            self.output(connection, frame);
-        }
-    }
-    fn output(&mut self, connection: u64, bytes: Vec<u8>) {
-        let total: usize = self.sockets.values().map(|s| s.output.len() - s.sent).sum();
-        if total.saturating_add(bytes.len()) > BUFFER_BYTES {
-            self.close_socket(connection);
-            return;
-        }
         if let Some(socket) = self.sockets.get_mut(&connection) {
-            if socket.sent > 0 {
-                socket.output.drain(..socket.sent);
-                socket.sent = 0;
+            socket.reply(value);
+            if self.sockets.values().map(Socket::buffered).sum::<usize>() > BUFFER_BYTES {
+                self.close_socket(connection)
             }
-            socket.output.extend(bytes);
         }
     }
     fn close_socket(&mut self, id: u64) {
-        self.sockets.remove(&id);
-        let _ = network::close(id);
+        if let Some(socket) = self.sockets.remove(&id) {
+            socket.release(id);
+        }
         let released = match now() {
             Ok(time) => self.sessions.disconnect(id, time),
             Err(_) => self.sessions.disconnect_without_clock(id),
@@ -1223,14 +1253,8 @@ impl State {
                     self.sockets.insert(
                         id,
                         Socket {
-                            input: Vec::new(),
-                            output: Vec::new(),
-                            sent: 0,
-                            decoder: http::Decoder::default(),
-                            websocket: false,
-                            authenticated: false,
-                            closing: false,
                             accepted: time,
+                            ..Socket::default()
                         },
                     );
                 }
@@ -1254,7 +1278,7 @@ impl State {
             if alive {
                 self.sockets.insert(id, socket);
             } else {
-                let _ = network::close(id);
+                socket.release(id);
                 for (owner, resources) in self.sessions.disconnect(id, time) {
                     self.retire(owner, resources);
                 }
@@ -1262,10 +1286,11 @@ impl State {
         }
     }
     fn pump_socket(&mut self, id: u64, socket: &mut Socket, time: u64, port: u16) -> bool {
+        if socket.websocket.is_some() {
+            return self.pump_bridge(id, socket, time);
+        }
         if !socket.closing {
-            // Leave later frames in the socket until the decoder frees input space.
-            let available = wire::MAX_REQUEST_BYTES + 32 - socket.input.len();
-            let read_limit = available.min(64 * 1024) as u32;
+            let read_limit = http::MAX_HTTP_BYTES as u32;
             match network::read(id, read_limit) {
                 Ok(read) => {
                     if read.eof {
@@ -1280,154 +1305,37 @@ impl State {
                 Err(network::Error::WouldBlock) => {}
                 Err(_) => return false,
             }
-            if !socket.websocket {
-                match http::parse_head(&socket.input, port) {
-                    Ok(Some((head, length))) => {
-                        socket.input.drain(..length);
-                        if let Some(accept) = head.websocket {
-                            socket.output = http::upgrade(&accept);
-                            socket.websocket = true;
-                            socket.accepted = time;
-                        } else {
-                            socket.output = self
-                                .static_file(&head.path, port)
-                                .unwrap_or_else(http::rejected);
-                            socket.closing = true;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        socket.output = http::rejected();
-                        socket.closing = true;
-                    }
-                }
-            }
-            if socket.websocket {
-                for _ in 0..8 {
-                    let message = match socket.decoder.next(&mut socket.input) {
-                        Ok(Some(message)) => message,
-                        Ok(None) => break,
-                        Err(_) => return false,
+            match http::parse_head(&socket.input, port) {
+                Ok(Some((head, length))) if head.websocket && length == socket.input.len() => {
+                    let response = websocket::Server {
+                        request: std::mem::take(&mut socket.input),
+                        protocol: None,
+                        headers: vec![],
                     };
-                    match message {
-                        http::Message::Ping(bytes) => {
-                            socket.output.extend(http::frame(10, &bytes).unwrap());
+                    let limits = websocket::Options {
+                        handshake_timeout_ms: 5000,
+                        max_message_bytes: wire::MAX_RESPONSE_BYTES as u32,
+                    };
+                    match websocket::upgrade(id, &response, limits) {
+                        Ok(handle) => {
+                            socket.websocket = Some(handle);
+                            socket.accepted = time;
+                            return true;
                         }
-                        http::Message::Pong => {}
-                        http::Message::Close => return false,
-                        http::Message::Text(bytes) => {
-                            if !socket.authenticated {
-                                let Ok(current) = now() else {
-                                    return false;
-                                };
-                                if current.saturating_sub(socket.accepted) >= 5000 {
-                                    return false;
-                                }
-                                let auth: Auth = match serde_json::from_slice(&bytes) {
-                                    Ok(value) => value,
-                                    Err(_) => return false,
-                                };
-                                if auth.v != 1 || auth.r#type != "auth" {
-                                    return false;
-                                }
-                                let Some(owner) =
-                                    self.shell().map(|(_, bound)| bound.owner.clone())
-                                else {
-                                    return false;
-                                };
-                                let (Ok(token), Ok(channel)) = (fresh(), fresh()) else {
-                                    return false;
-                                };
-                                match self.sessions.authenticate(
-                                    self.access,
-                                    &auth.token,
-                                    id,
-                                    current,
-                                    &owner,
-                                    Ready { token, channel },
-                                ) {
-                                    Ok(ready) => {
-                                        socket.authenticated = true;
-                                        let bytes=serde_json::to_vec(&json!({"v":1,"type":"ready","token":ready.token,"channel":ready.channel,"access":self.access.label()})).unwrap();
-                                        socket.output.extend(http::frame(1, &bytes).unwrap());
-                                    }
-                                    Err(_) => {
-                                        let code = if self.access == AccessMode::Private {
-                                            "authentication-required"
-                                        } else {
-                                            "session-unavailable"
-                                        };
-                                        let bytes = serde_json::to_vec(
-                                            &json!({"v":1,"type":"denied","code":code}),
-                                        )
-                                        .unwrap();
-                                        socket.output.extend(http::frame(1, &bytes).unwrap());
-                                        socket.closing = true;
-                                        break;
-                                    }
-                                }
-                            } else {
-                                let request = match Request::decode(&bytes) {
-                                    Ok(request) => request,
-                                    Err(_) => {
-                                        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
-                                        let response_channel = parsed
-                                            .as_ref()
-                                            .and_then(|v| v["channel"].as_str())
-                                            .filter(|id| crate::layout::ascii_id(id))
-                                            .unwrap_or("?");
-                                        let correlation = serde_json::from_slice::<Value>(&bytes)
-                                            .ok()
-                                            .and_then(|v| {
-                                                v["id"]
-                                                    .as_str()
-                                                    .filter(|id| crate::layout::ascii_id(id))
-                                                    .map(str::to_owned)
-                                            })
-                                            .unwrap_or_else(|| "?".into());
-                                        socket.output.extend(
-                                            http::frame(
-                                                1,
-                                                &serde_json::to_vec(&wire::failure(
-                                                    &correlation,
-                                                    response_channel,
-                                                    "invalid-request",
-                                                    false,
-                                                ))
-                                                .unwrap(),
-                                            )
-                                            .unwrap(),
-                                        );
-                                        continue;
-                                    }
-                                };
-                                let correlation = request.id.clone();
-                                let response_channel = request.channel.clone();
-                                let admission = now().and_then(|current| {
-                                    self.sessions.admit(request, id, current, bytes.len())
-                                });
-                                if let Err(error) = admission {
-                                    socket.output.extend(
-                                        http::frame(
-                                            1,
-                                            &serde_json::to_vec(&wire::failure(
-                                                &correlation,
-                                                &response_channel,
-                                                error,
-                                                false,
-                                            ))
-                                            .unwrap(),
-                                        )
-                                        .unwrap(),
-                                    );
-                                    if error == "protocol-error" {
-                                        socket.closing = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                        Err(_) => socket.output = http::rejected(),
                     }
+                    socket.closing = true;
+                }
+                Ok(Some((head, _))) if !head.websocket => {
+                    socket.output = self
+                        .static_file(&head.path, port)
+                        .unwrap_or_else(http::rejected);
+                    socket.closing = true;
+                }
+                Ok(None) => {}
+                _ => {
+                    socket.output = http::rejected();
+                    socket.closing = true;
                 }
             }
             if !socket.authenticated
@@ -1437,7 +1345,7 @@ impl State {
                 return false;
             }
         }
-        let queued: usize = self.sockets.values().map(|s| s.output.len() - s.sent).sum();
+        let queued: usize = self.sockets.values().map(Socket::buffered).sum();
         if queued + socket.output.len() - socket.sent > BUFFER_BYTES {
             return false;
         }
@@ -1465,6 +1373,98 @@ impl State {
             }
         }
         true
+    }
+    fn pump_bridge(&mut self, id: u64, socket: &mut Socket, time: u64) -> bool {
+        use websocket::{Event, Message};
+        let handle = socket.websocket.unwrap();
+        if !socket.authenticated && time.saturating_sub(socket.accepted) >= 5000 {
+            return false;
+        }
+        for _ in 0..8 {
+            let text = match websocket::poll(handle) {
+                Ok(Event::Pending) => break,
+                Ok(Event::Opened(_) | Event::Received(Message::Ping(_) | Message::Pong(_))) => {
+                    continue;
+                }
+                Ok(Event::Received(Message::Text(text)))
+                    if text.len() <= wire::MAX_REQUEST_BYTES =>
+                {
+                    text
+                }
+                _ => return false,
+            };
+            if socket.closing {
+                continue;
+            }
+            if !socket.authenticated {
+                let Ok(auth) = serde_json::from_str::<Auth>(&text) else {
+                    return false;
+                };
+                if auth.v != 1 || auth.r#type != "auth" {
+                    return false;
+                }
+                let Some(owner) = self.shell().map(|(_, bound)| bound.owner.clone()) else {
+                    return false;
+                };
+                let (Ok(token), Ok(channel)) = (fresh(), fresh()) else {
+                    return false;
+                };
+                match self.sessions.authenticate(
+                    self.access,
+                    &auth.token,
+                    id,
+                    time,
+                    &owner,
+                    Ready { token, channel },
+                ) {
+                    Ok(ready) => {
+                        socket.authenticated = true;
+                        socket.reply(json!({"v":1,"type":"ready","token":ready.token,"channel":ready.channel,"access":self.access.label()}));
+                    }
+                    Err(_) => {
+                        let code = if self.access == AccessMode::Private {
+                            "authentication-required"
+                        } else {
+                            "session-unavailable"
+                        };
+                        socket.reply(json!({"v":1,"type":"denied","code":code}));
+                        socket.closing = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+            let Ok(request) = Request::decode(text.as_bytes()) else {
+                let parsed = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                let field = |k: &str| {
+                    parsed[k]
+                        .as_str()
+                        .filter(|s| crate::layout::ascii_id(s))
+                        .unwrap_or("?")
+                };
+                socket.reply(wire::failure(
+                    field("id"),
+                    field("channel"),
+                    "invalid-request",
+                    false,
+                ));
+                continue;
+            };
+            let correlation = request.id.clone();
+            let channel = request.channel.clone();
+            if let Err(error) =
+                now().and_then(|current| self.sessions.admit(request, id, current, text.len()))
+            {
+                socket.reply(wire::failure(&correlation, &channel, error, false));
+                if error == "protocol-error" {
+                    socket.closing = true;
+                    break;
+                }
+            }
+        }
+        self.sockets.values().map(Socket::buffered).sum::<usize>() + socket.buffered()
+            <= BUFFER_BYTES
+            && socket.flush_messages(handle)
     }
     fn static_file(&self, path: &str, port: u16) -> Option<Vec<u8>> {
         if path == "/" {

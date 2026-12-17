@@ -29,8 +29,8 @@ function checkBuild(number) {
     assert.equal(spawnSync('cmp', ['-s', core + suffix, expected]).status, 0, expected);
   }
 }
+install('settings-ui',{settings:['background-task'],appearance:['background-task']});
 if (release) {
-  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
   cli(...grant);
   cli('grant-runtime',manager,'backend','http-request');
   cli('grant-http-origin',manager,'backend',process.env.RTW_TEST_FEED);
@@ -126,6 +126,49 @@ cli('native','grant',manager,'backend','test.echo','--program','/usr/bin/cat');
 assert(cli('native','list').includes('test.echo'));
 cli('native','revoke',manager,'backend','test.echo');
 
+// Updating Packages removes the requesting frame. Only the shell can finish
+// the approved changes against the replacement activation.
+async function updatePackages(cdp) {
+  const path = join(root,'packages-next.rtw');
+  const result = spawnSync('python3',['-c',`import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED) as dst:
+    for name in src.namelist():
+        data=src.read(name)
+        if name=='manifest.toml':
+            data=data.replace(b'"http-request"',b'"http-request", "user-resource-read"',1)
+        dst.writestr(name,data)
+`,join(process.env.RTWKIT_SMOKE_ARTIFACTS,'package-manager.rtw'),path]);
+  assert.equal(result.status,0,result.stderr.toString());
+  const digest=/^digest = (.+)$/m.exec(cli('package-install',path))[1];
+  cli('native','grant',manager,'backend','test.echo','--program','/usr/bin/cat');
+  const binding=()=>JSON.parse(cli('native','list'));
+  const before=binding();
+  await cdp.click('Packages');
+  const panel=await eventually(async()=>(await cdp.panelContexts('.packages'))[0],'Packages');
+  await cdp.waitText('Local library',panel);
+  await cdp.evaluate(`[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()`,panel,true);
+  await eventually(()=>cdp.evaluate(`(()=>{const row=document.querySelector('tr[data-archive-digests~="${digest}"]');if(!row)return false;row.click();return true;})()`,panel,true),'both builds');
+  await cdp.evaluate(`(()=>{const picker=document.querySelector('.version-picker select');picker.value='${digest}';picker.dispatchEvent(new Event('change',{bubbles:true}));})()`,panel,true);
+  await cdp.click('Switch version',panel);
+  await cdp.waitText('Keep permissions');
+  await cdp.waitText('test.echo');
+  assert(await cdp.evaluate('document.querySelector(".update-consent + footer input").checked'));
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent input:checked").length'),0);
+  await cdp.click('Cancel');
+  assert.deepEqual(binding(),before);
+  await cdp.click('Switch version',panel);
+  await cdp.waitText('Allow all additional permissions');
+  await cdp.evaluate('document.querySelector(".update-consent input").click()',undefined,true);
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent input:checked").length'),5);
+  await cdp.click('Switch version');
+  await eventually(async()=>{
+    const grant=binding();
+    const profile=await readFile(join(home,'profiles/baseline.toml'),'utf8');
+    return grant.current && grant.binding.digest===digest && profile.includes('"user-resource-read"') && profile.includes('"http-request"');
+  },'rebind native action and grant selected access after Packages reload',35000);
+  console.log('PASS shell reviews Packages update, preserves an action and grants additional permissions');
+}
+
 for (const args of [['select', windowEntry], ['approve', windowInstance,'window']]) {
   const r = spawnSync(core, ['--home', home, 'launcher', ...args]);
   assert.notEqual(r.status, 0);
@@ -154,6 +197,16 @@ try {
     assert(/^http:\/\/127\.0\.0\.1:\d+\/#[-_A-Za-z0-9]{43}$/.test(url));
     await cdp.call('Page.navigate', { url });
     await cdp.waitShell();
+    if (!release && index <= 1) {
+      await cdp.openSettingsSection('Package Manager','general');
+      const settings=await eventually(async()=>(await cdp.panelContexts('#hub-statistics'))[0],'Hub settings');
+      assert.equal(await cdp.evaluate('document.querySelector("#hub-statistics").checked',settings),index===0);
+      if (index===0) {
+        await cdp.evaluate('document.querySelector("#hub-statistics").click()',settings,true);
+        await eventually(()=>cdp.evaluate('document.querySelector("#hub-statistics:not(:checked):enabled")!==null',settings),'disabled Hub statistics');
+      }
+      await cdp.click('Close dialog');
+    }
     if (release && index===0) {
       await cdp.click('Rintawa update');
       const overlay=await eventually(async()=>(await cdp.panelContexts('.release-panel'))[0],'first update');
@@ -279,6 +332,7 @@ try {
       checkBuild('dev');
       console.log('PASS explicitly selected older build from another trusted publisher');
     }
+    if(!release && index===last) await updatePackages(cdp);
     await cdp.click('Launch and exit');
     await cdp.waitText('System browser');
     if (!index) {

@@ -16,6 +16,7 @@ import { exactDialog, resolveDialog, selectedView, type DialogPresentation } fro
 import { SettingsScopePicker } from './SettingsScopePicker';
 import { creationAccess, type CreationPermission, type TemplateComponent } from './creation-access';
 import { createWorldOnce, findCreatedWorld } from './world-creation';
+import { inspectUpdate, UpdatePermissions, type UpdateReview } from './UpdatePermissions';
 import { Permissions } from './Permissions';
 import { uploadPackage } from '@rintawa/ui/packages';
 import { parseThemePreference, readThemePreference, writeThemePreference } from './theme-preference';
@@ -153,6 +154,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const [readError, setReadError] = useState<unknown>(null);
   const [permissionRequest, setPermissionRequest] = useState<{ view: View; request: PermissionReview } | null>(null);
   const [secretDialog, setSecretDialog] = useState<{reference?:string}|null>(null);
+  const [updateReview,setUpdateReview]=useState<UpdateReview|null>(null);
   const consentPending = useRef(false);
   useEffect(()=>bridge.onSecretPromptEnded(reference=>setSecretDialog(current=>{if(current?.reference===reference){consentPending.current=false;return null;}return current;})),[bridge]);
   useEffect(() => bridge.onSecretPrompt(reference => { if(consentPending.current)return false;consentPending.current=true;setSecretDialog({reference});return true; }), [bridge]);
@@ -595,6 +597,21 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   };
   useEffect(()=>bridge.onIntent(async(method,args,source)=>{
     const provides=(id:string)=>source.provides.some(p=>p.id===id&&p.version===1&&p.selected);
+    if(method==='ui.review-update'){
+      if(consentPending.current)throw new BridgeError('limit-exceeded','not-started');
+      consentPending.current=true;
+      try {
+        const review=await inspectUpdate(bridge,source,args);
+        if(!review.rights.some(c=>Object.keys(c.actions).length||c.additional.length))return null;
+        const {promise,resolve}=Promise.withResolvers<boolean>();
+        const cancel=()=>resolve(false);
+        const timer=setTimeout(cancel,100000);
+        const unsubscribe=bridge.onDisconnect(cancel);
+        setUpdateReview({...review,decide:resolve});
+        try {return await promise;}
+        finally {clearTimeout(timer);unsubscribe();}
+      } finally {setUpdateReview(null);consentPending.current=false;}
+    }
     if(method==='ui.world-cover.set'){
       if(!source.worldId||source.worldId!==selectedRef.current||!source.launchable||Object.keys(args).join(',')!=='cover')throw new BridgeError('invalid-request','not-started');
       const catalog=await readHost(bridge,'world-sessions.list-worlds') as World[];
@@ -758,6 +775,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       onClose={()=>setViewDialog(null)} onOpenPanel={canDockDialog?openDialogPanel:undefined}
       headerActions={providerTarget&&<SettingsScopePicker world={settingsWorld} scope={settingsScope} onChange={scope=>setViewDialog({...viewDialog,target:{...providerTarget,scope}})}/>}/>}
     {secretDialog && <Secrets bridge={bridge} reference={secretDialog.reference} close={()=>{setSecretDialog(null);consentPending.current=false;}} />}
+    {updateReview && <UpdatePermissions bridge={bridge} review={updateReview} failed={()=>setError(t('Could not confirm permissions. Check the installed build and its access.'))}/>}
     {permissionRequest && <Permissions bridge={bridge} source={permissionRequest} scopeTitle={permissionRequest.view.worldId ? worlds.find(w => w.worldId === permissionRequest.view.worldId)?.title ?? permissionRequest.view.worldId : tr('Home')} close={closePermissions} />}
     <Dialog open={createOpen} title={tr('Create a world')} onClose={closeCreate}>{creationUnconfirmed?<section><p>{tr('The creation request may already have saved a World. Check its exact identity before creating another.')}</p>{error&&<Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Close and review Worlds')}</Button><Button disabled={busy} onClick={discardCreationReview}>{tr('Discard this review')}</Button><Button className="primary" disabled={busy} onClick={()=>void createWorld()}>{tr('Check created world')}</Button></footer></section>:<form onSubmit={event => { event.preventDefault(); void createWorld(); }}>
       <label htmlFor="world-template">{tr('Template')}</label><input ref={fileInput} className="template-file" type="file" accept=".rtw" hidden disabled={uploadBusy || busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importTemplate(file); }} /><select id="world-template" value={template} disabled={busy || uploadBusy} onChange={event => { if (event.target.value === '__file__') fileInput.current?.click(); else setTemplate(event.target.value); }}>{!templates.length && <option value="">{tr('No installed templates')}</option>}{templates.map(row => <option key={row.digest} value={row.digest} disabled={!!row.invalidReason}>{row.name}{row.invalidReason ? tr(' · unavailable') : ''}</option>)}<option value="__file__">{tr('From file (.rtw)…')}</option></select>

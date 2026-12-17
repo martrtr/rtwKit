@@ -4,7 +4,8 @@ import { Button, Dialog, Status, formatError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 
 type Rights = { granted: string[]; httpOrigins: string[]; secretRead: string[] };
-type Snapshot = Rights & {
+export type Snapshot = Rights & {
+  nativeActions?: Record<string,string>;
   target: { scopeId: string; instanceId: string; componentId: string; artifact: string; activation: string };
   requested: string[];
   requestedSecretRead: string[];
@@ -14,8 +15,11 @@ type Snapshot = Rights & {
 type Inspection = { request: PermissionRequest; snapshot: Snapshot };
 type Kind = 'runtime' | 'origin' | 'secret';
 type Choice = { key: string; kind: Kind; value: string; label: string };
-const labels: Record<string, string> = {
+export const permissionLabels: Record<string, string> = {
   'native-action': 'Use individually approved native actions',
+  'websocket-connect': 'Connect to WebSocket servers',
+  'websocket-insecure': 'Allow unencrypted public WebSocket connections',
+  'component-secret': 'Create and read private keys for this component',
   'http-request': 'Connect to servers', 'shared-credential-read': 'Use shared provider credentials',
   'published-preference-read': 'Read shared configuration', 'published-preference-write': 'Change shared settings for all worlds',
   'user-resource-read': 'Read selected files', 'background-task': 'Run background work',
@@ -30,7 +34,7 @@ function missing({request, snapshot}: Inspection, reuse: boolean): Choice[] {
   const runtimeGranted = (v: string) => addLocalOrigin && v === 'http-request'
     ? snapshot.persisted.granted.includes(v) : rights.granted.includes(v);
   return [
-    ...request.runtime.filter(v => !runtimeGranted(v)).map(v => choice('runtime', v, t(labels[v] ?? v))),
+    ...request.runtime.filter(v => !runtimeGranted(v)).map(v => choice('runtime', v, t(permissionLabels[v] ?? v))),
     ...request.httpOrigins.filter(v => !rights.httpOrigins.includes(v)).map(v => choice('origin', v, t('Access local server: {origin}',{origin:v}))),
     ...request.secretRead.filter(v => !rights.secretRead.includes(v)).map(v => choice('secret', v, t('Read saved credential: {path}',{path:v}))),
   ];

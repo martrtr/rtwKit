@@ -4,9 +4,39 @@ Optional Host-scoped local package manager, opened as Packages in the Home app b
 this package from the current sources. You can import local RTWs or fetch
 updates for installed rtwKit extensions.
 
+## RTW Hub
+
+Select a target in Packages and open **Hub**. Search by name, author or tag,
+switch between the grid and list, and open a card for screenshots, changes,
+license and exact digest. The [catalog](https://github.com/martrtr/rtw-hub)
+is authenticated with a pinned Ed25519 key. Packages checks the signed
+sequence, page hashes, file sizes and SHA-256 before trusting a download.
+If a refresh fails, the last verified catalog stays visible for this session.
+
+**Download** adds an RTW to the local library. **Install** opens permission
+review for the current target. **Create World** opens the template chooser.
+Other content stays in the library until a compatible tool uses it. A theme
+download does not change your appearance. The Hub arrow counts changes to
+builds acquired from that listing. Installing, switching versions and
+granting access always need separate review.
+
+GitHub reports download requests for the current file. Range requests can
+count more than once. A dash means no verified count is available.
+
+Settings → Package Manager → RTW Hub controls Nostr statistics. The default
+is on. Hub installs and likes are public under a persistent local pseudonym.
+Turning this off stops publishing and cannot remove copies on relays.
+The backend needs `websocket-connect` and `component-secret` for this feature.
+Local imports, the recommended kit and its updates do not create Hub receipts.
+When sharing is enabled, opening the Hub requests up to 500 recent public
+snapshots from nos.lol. Likes count the latest valid signed snapshot per
+pseudonym in that sample. Reading counts does not create a key. A download
+from the Hub is public once verified in the local library, even if you have
+not activated it. Disable sharing before downloading to keep this private.
+
 Build with `bash packages/package-manager/build.sh`. Initial bootstrap uses the
 existing CLI: install the RTW, grant `background-task` to its `ui`, and grant its
-backend the runtime permissions declared in `manifest.toml` except optional `native-action` and `http-request`. The running Host applies
+backend the runtime permissions declared in `manifest.toml` except optional `native-action`, `http-request`, `websocket-connect` and `component-secret`. The running Host applies
 the saved selection through its baseline lifecycle.
 Select **Allow access** to review the manager’s permissions together. You can
 approve them here or remember them for this build in Home and all Worlds.
@@ -36,9 +66,16 @@ the local library. They do not change any selection.
 
 Choose **Review** and check the digest and requested permissions before
 **Switch version**. Stop a running World before switching its extensions.
-Existing Worlds keep their own selections. Native launcher components and
-actions are bound to exact builds. Approve them again after switching where
-needed, including the application update action for Packages described below.
+Existing Worlds keep their own selections. For an active Host extension, the
+Web UI lists any additional runtime permissions. Select them individually or
+choose **Allow all additional permissions**. They start unchecked.
+
+**Keep permissions** is checked by default when a component has approved
+native actions, including the Packages action for updating Rintawa. It rebinds
+the listed actions to the exact new build of that component after activation.
+Uncheck it to leave them bound to the previous build. Existing runtime grants
+still requested by the component are retained independently. New native actions
+and native launcher components require separate approval.
 
 ## Updating Rintawa
 
@@ -56,8 +93,8 @@ and select it in **General → Local library**. Check the declared build, platfo
 confirming **Update Rintawa**. Verification happens before shutdown. A
 successful update stops all running Worlds and restarts the application.
 Closing the panel after confirmation does not cancel the update. Verification
-failures leave the Host running. An updated Packages backend needs its own
-binding. Check `rintawa native list` and repeat the grants for that build. The update control is
+failures leave the Host running. If the binding was not transferred, check
+`rintawa native list` and repeat the grants for the installed build. The update control is
 hidden for externally managed builds, standalone Hosts and World scopes.
 
 For online checks, also grant `http-request` to the backend. By default Packages

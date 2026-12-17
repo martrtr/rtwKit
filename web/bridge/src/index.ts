@@ -154,7 +154,7 @@ export class Rpc {
     const message = { v: 1, id, ...(channel === undefined ? {} : { channel }), method, args };
     if (new TextEncoder().encode(JSON.stringify(message)).length > 96 * 1024) return Promise.reject(new BridgeError('message-too-large', 'not-started'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); }, ['asset-store.open-asset','asset-store.finish-upload','ui.open-link','ui.asset-download'].includes(method) ? Math.max(this.#timeout, 120_000) : this.#timeout);
+      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); }, ['asset-store.open-asset','asset-store.finish-upload','ui.open-link','ui.asset-download','ui.review-update'].includes(method) ? Math.max(this.#timeout, 120_000) : this.#timeout);
       this.#pending.set(id, { channel, resolve, reject, timer });
       try { this.#send(message); } catch { clearTimeout(timer); this.#pending.delete(id); reject(new BridgeError('channel-closed')); }
     });
@@ -486,7 +486,13 @@ export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Pale
       const data = event.data;
       if (event.source !== window.parent || event.origin !== origin || !record(data) || data.v !== 1 || data.type !== 'rtw:init' || data.nonce !== nonce || event.ports.length !== 1) return;
       clearTimeout(timer); window.removeEventListener('message', receive);
-      const port = event.ports[0]; const rpc = new Rpc(value => port.postMessage(value), 2000, () => port.close()); const client = new Client((method, args) => rpc.request(method, args), viewState(data.state) ? data.state : {}, typeof data.worldId === 'string' ? data.worldId : null);
+      const port = event.ports[0]; const rpc = new Rpc(value => port.postMessage(value), 2000, () => port.close());
+      const client = new Client((method, args) => {
+        // A panel can be updated independently of its shell. Null requests
+        // local confirmation without granting any new access.
+        if (method === 'ui.review-update' && data.updateReview !== true) return Promise.resolve(null);
+        return rpc.request(method, args);
+      }, viewState(data.state) ? data.state : {}, typeof data.worldId === 'string' ? data.worldId : null);
       client.visibilityChanged(data.visible !== false);
       const dispose = () => { client.dispose(); rpc.close(); port.close(); clearPresentedLocale(); };
       const present = (value: unknown, revision: unknown) => {
@@ -733,7 +739,7 @@ export class RootBridge {
       ).finally(() => binding.pending.delete(id));
     };
     ports.port1.onmessageerror = () => { void this.#release(binding).catch(() => this.disconnect()); }; ports.port1.start();
-    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), theme: this.#theme, themeRevision: this.#themeRevision, worldId: binding.view.worldId, locale: getLocale(binding.view.worldId), localePreference: getLocalePreference(binding.view.worldId) }, '*', [ports.port2]);
+    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), updateReview: !!this.#intent, theme: this.#theme, themeRevision: this.#themeRevision, worldId: binding.view.worldId, locale: getLocale(binding.view.worldId), localePreference: getLocalePreference(binding.view.worldId) }, '*', [ports.port2]);
     if (data.themeReady !== true) ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#theme });
   }
   // Downloads remain bound to the requesting frame's asset-read authority.
@@ -831,10 +837,11 @@ export class RootBridge {
       return null;
     }
     if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set'].includes(method)) {
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.review-update', 'ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set'].includes(method)) {
       const catalog = await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');
+      if (method === 'ui.review-update' && !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
       if (method === 'ui.views') {
         if (Object.keys(args).length) throw new BridgeError('invalid-request', 'not-started');
         return catalog.filter(v => v.worldId === source.worldId);

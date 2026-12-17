@@ -1,6 +1,6 @@
 //! Checks fetch only the index. A transfer populates the library, never the composition.
 use super::{
-    download::{Download, Request},
+    download::{Document, Download},
     runtime_policy, scoped_composition,
 };
 use crate::kit::{Kit, SOURCE};
@@ -14,7 +14,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub struct Extensions {
     channel: String,
     kit: Option<Kit>,
-    checking: Option<(String, Request, Vec<u8>)>,
+    checking: Option<(String, Document)>,
     queue: VecDeque<String>,
     current: Option<Download>,
     error: Option<&'static str>,
@@ -39,8 +39,8 @@ impl Extensions {
         let platform = runtime_context::build_info()
             .map_err(|_| "unavailable")?
             .platform;
-        match Request::get(format!("{SOURCE}{}/{platform}.json", self.channel), None) {
-            Ok(req) => self.checking = Some((platform, req, Vec::new())),
+        match Document::get(format!("{SOURCE}{}/{platform}.json", self.channel)) {
+            Ok(req) => self.checking = Some((platform, req)),
             Err(error) => self.error = Some(error),
         }
         Ok(())
@@ -84,12 +84,9 @@ impl Extensions {
     }
 
     fn advance(&mut self) -> Result<()> {
-        if let Some((platform, request, bytes)) = &mut self.checking {
-            if request.pump(None, |data| {
-                bytes.extend_from_slice(data);
-                Ok(())
-            })? {
-                self.kit = Some(Kit::parse(bytes, platform, &self.channel)?);
+        if let Some((platform, request)) = &mut self.checking {
+            if let Some(bytes) = request.poll()? {
+                self.kit = Some(Kit::parse(&bytes, platform, &self.channel)?);
                 self.checking = None;
             }
             return Ok(());

@@ -197,3 +197,14 @@
 }
 .update-overlay .rtw-dialog > header { position:absolute; z-index:1; top:16px; right:16px; }
 .update-overlay .rtw-dialog > header h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+
+.rtw-dialog:has(.update-consent) { width:min(540px,calc(100vw - 32px)); }
+.update-consent { margin-top:16px; max-height:55dvh; overflow:auto; overflow-wrap:anywhere; font-size:13px; }
+.update-consent summary { color:var(--rtw-muted); cursor:pointer; margin:14px 0; }
+.update-consent section { border-top:1px solid var(--rtw-border); padding:12px 0 0; }
+.update-consent .permission-choice { margin:0 0 12px; }
+.update-consent code { font-size:11px; color:var(--rtw-muted); }
+.update-consent section code { display:block; margin-top:3px; }
+.update-consent + footer { flex-wrap:wrap; }
+.update-consent + footer .permission-choice { margin:0 auto 0 0; }
+.rtw-dialog:has(.update-consent) input { accent-color:var(--rtw-accent); }

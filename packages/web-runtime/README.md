@@ -2,7 +2,9 @@
 
 Web Runtime is the sandboxed execution target for packaged web components. It
 serves validated bundle assets over loopback HTTP and exposes the current browser
-bridge; it does not implement the retired Portable UI protocol.
+bridge. It checks the HTTP route, Host and Origin before handing an accepted
+connection to Core's WebSocket transport. Install a Core build providing
+`websocket.upgrade` before updating this package.
 
 The provider is distributed as an RTW package containing a WebAssembly Component
 Model component. Each web component declares its capabilities and runtime

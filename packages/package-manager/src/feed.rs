@@ -1,6 +1,30 @@
 //! Advisory metadata for an immutable application archive. The launcher
 //! independently authenticates the installed bytes and the exact build.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+#[derive(Deserialize)]
+struct Envelope {
+    manifest: String,
+    signature: String,
+}
+
+pub fn public_key(value: &str) -> Result<VerifyingKey, &'static str> {
+    let key = STANDARD.decode(value).map_err(|_| "signature")?;
+    let key = VerifyingKey::try_from(key.as_slice()).map_err(|_| "signature")?;
+    Ok(key)
+}
+pub fn authenticate(bytes: &[u8], key: &VerifyingKey) -> Result<Vec<u8>, &'static str> {
+    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
+    let message = STANDARD.decode(envelope.manifest).map_err(|_| "invalid")?;
+    let signature = STANDARD
+        .decode(envelope.signature)
+        .map_err(|_| "signature")?;
+    let signature = Signature::from_slice(&signature).map_err(|_| "signature")?;
+    key.verify_strict(&message, &signature)
+        .map_err(|_| "signature")?;
+    Ok(message)
+}
 
 const RELEASES: &str = "https://github.com/martrtr/rintawa/releases/download/updates-";
 
@@ -28,8 +52,9 @@ impl Source {
 // GitHub issues a short-lived URL for each asset. Never accept an arbitrary
 // destination from the index, or follow redirects from mirrors or the CDN.
 pub fn github_asset(from: &str, to: &str) -> bool {
-    (from.starts_with(RELEASES) || from.starts_with(crate::kit::SOURCE))
-        && to.starts_with("https://release-assets.githubusercontent.com/")
+    crate::hub::github::redirect(from, to)
+        || (from.starts_with(RELEASES) || from.starts_with(crate::kit::SOURCE))
+            && to.starts_with("https://release-assets.githubusercontent.com/")
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

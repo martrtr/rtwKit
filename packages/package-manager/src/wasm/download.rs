@@ -25,6 +25,12 @@ impl Request {
             body: vec![],
             max_response_bytes: 128 * 1024,
         };
+        if url.starts_with("https://api.github.com/") {
+            request.headers.push(http::Header {
+                name: "user-agent".into(),
+                value: "Rintawa-Packages".into(),
+            });
+        }
         if let Some((start, end)) = part {
             request.headers.push(http::Header {
                 name: "range".into(),
@@ -78,6 +84,27 @@ impl Request {
             }
         }
         Ok(false)
+    }
+}
+
+/// Small JSON responses, including release manifests and Hub pages.
+pub struct Document {
+    request: Request,
+    bytes: Vec<u8>,
+}
+impl Document {
+    pub fn get(url: String) -> Result<Self> {
+        Ok(Self {
+            request: Request::get(url, None)?,
+            bytes: Vec::new(),
+        })
+    }
+    pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        let complete = self.request.pump(None, |data| {
+            self.bytes.extend_from_slice(data);
+            Ok(())
+        })?;
+        Ok(complete.then(|| std::mem::take(&mut self.bytes)))
     }
 }
 

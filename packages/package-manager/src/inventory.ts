@@ -1,4 +1,4 @@
-export type Artifact = { digest: string; content: string | null; name: string; version: string | null; subject: string | null; error?: string | null };
+export type Artifact = { hubId?: string | null; digest: string; content: string | null; name: string; version: string | null; subject: string | null; error?: string | null };
 type Page = { items: Artifact[]; next: string | null };
 
 /** Follow the Host's opaque newest-first cursor, retaining exact builds in order. */

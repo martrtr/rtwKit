@@ -1,6 +1,8 @@
 //! Local package policy; native Host owns bytes, capabilities and composition.
 mod download;
 mod extensions;
+mod hub;
+mod social;
 mod updates;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -17,6 +19,14 @@ use rintawa::engine::{
 use rintawa_guest_sdk::{host, runtime_context, transport};
 const APPLICATION_UPDATE: &str = "rintawa.application.replace";
 const POINT: &str = "rintawa/packages/v1";
+
+fn settings_changed() {
+    let _ = transport::publish(
+        "rintawa/packages/update-changed/v1",
+        br#"{"v":1,"resource":null}"#,
+    );
+}
+
 struct Upload {
     owner: runtime_context::Principal,
     handle: u64,
@@ -30,6 +40,8 @@ struct State {
     application_update: Option<(u64, Option<Value>)>,
     updates: Option<updates::Updates>,
     extensions: extensions::Extensions,
+    social: social::Social,
+    hub: hub::Hub,
     policy_check: u64,
     cleanup_at: u64,
     cleanup_cursor: Option<String>,
@@ -47,6 +59,23 @@ struct Manager;
 )]
 enum Call {
     Describe,
+    CheckHub,
+    HubStatus,
+    HubPage {
+        sequence: String,
+        after: Option<String>,
+    },
+    HubPreview {
+        id: String,
+        digest: String,
+    },
+    HubMetrics {
+        ids: Vec<String>,
+    },
+    DownloadHub {
+        id: String,
+        digest: String,
+    },
     ExtensionUpdates,
     CheckExtensions,
     DownloadExtensions {
@@ -73,6 +102,13 @@ enum Call {
         token: String,
     },
     Settings,
+    SetHubStatistics {
+        enabled: bool,
+    },
+    SetHubLike {
+        id: String,
+        enabled: bool,
+    },
     SetAutoCleanup {
         enabled: bool,
     },
@@ -275,6 +311,8 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                     updates.tick(now);
                 }
                 s.extensions.tick();
+                s.hub.tick(&mut s.social);
+                s.social.tick(now);
             }
             s.uploads.retain(|_, u| {
                 if now.saturating_sub(u.touched) >= 120_000 {
@@ -305,6 +343,7 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
             if context.world_id.is_none()
                 && s.uploads.is_empty()
                 && s.extensions.idle()
+                && s.hub.idle()
                 && now >= s.cleanup_at
             {
                 s.cleanup_step(now);
@@ -377,6 +416,8 @@ impl State {
         let settings_call = matches!(
             call,
             Call::Settings
+                | Call::SetHubStatistics { .. }
+                | Call::SetHubLike { .. }
                 | Call::SetAutoCleanup { .. }
                 | Call::CheckApplicationUpdate { .. }
                 | Call::InstallApplicationUpdate { .. }
@@ -409,6 +450,18 @@ impl State {
             return Err("access-denied".into());
         }
         match call {
+            Call::CheckHub => {
+                self.hub.check()?;
+                Ok(self.hub.status())
+            }
+            Call::HubStatus => Ok(self.hub.status()),
+            Call::HubPage { sequence, after } => Ok(self.hub.page(&sequence, after)?),
+            Call::HubMetrics { ids } => Ok(self.hub.metrics(ids, &mut self.social)?),
+            Call::HubPreview { id, digest } => Ok(self.hub.preview(&id, &digest)?),
+            Call::DownloadHub { id, digest } => {
+                self.hub.download(id, digest)?;
+                Ok(self.hub.status())
+            }
             Call::ExtensionUpdates => Ok(self.extensions.status()),
             Call::CheckExtensions => {
                 self.extensions.check()?;
@@ -466,9 +519,25 @@ impl State {
             }
             Call::Settings => {
                 let value = preferences::get("auto-cleanup").map_err(error)?;
-                Ok(
-                    json!({"channel":updates::selected_channel(),"updates":self.updates.as_ref().map(updates::Updates::status),"autoCleanup":value.as_deref()!=Some("false"),"cleanupAvailable":context.world_id.is_none()}),
-                )
+                let host_scope = context.world_id.is_none();
+                Ok(json!({
+                    "channel":updates::selected_channel(),
+                    "updates":self.updates.as_ref().map(updates::Updates::status),
+                    "autoCleanup":value.as_deref()!=Some("false"),
+                    "cleanupAvailable":host_scope,
+                    "hubStatistics":host_scope && social::enabled(),
+                    "hubItems":self.social.installed.union(&self.social.likes).collect::<Vec<_>>(),
+                    "hubLikes":self.social.likes,
+                    "hubFailed":self.social.failed
+                }))
+            }
+            Call::SetHubStatistics { enabled } => {
+                self.social.set_enabled(enabled)?;
+                Ok(Value::Null)
+            }
+            Call::SetHubLike { id, enabled } => {
+                self.social.like(id, enabled)?;
+                Ok(Value::Null)
             }
             Call::SetAutoCleanup { enabled } => {
                 preferences::set("auto-cleanup", if enabled { "true" } else { "false" })
@@ -579,7 +648,8 @@ impl State {
                 } else {
                     None
                 };
-                let items=rows.into_iter().map(|row| json!({"digest":row.digest.unwrap_or(row.key),"content":row.content,"name":row.name.or_else(||row.content.clone()).unwrap_or_else(||"Invalid archive".into()),"version":row.version,"subject":row.subject,"error":row.error})).collect::<Vec<_>>();
+                let receipts = hub::receipts().unwrap_or_default();
+                let items=rows.into_iter().map(|row| json!({"hubId":row.digest.as_ref().and_then(|d|receipts.get(d)),"digest":row.digest.unwrap_or(row.key),"content":row.content,"name":row.name.or_else(||row.content.clone()).unwrap_or_else(||"Invalid archive".into()),"version":row.version,"subject":row.subject,"error":row.error})).collect::<Vec<_>>();
                 Ok(json!({"items":items,"next":next}))
             }
             Call::Selections { scope_id } => {

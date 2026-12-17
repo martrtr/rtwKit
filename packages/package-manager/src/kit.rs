@@ -1,18 +1,13 @@
 //! The installer and Packages authenticate exactly the same release manifest.
 use crate::feed::hex;
+#[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SOURCE: &str = "https://github.com/martrtr/rtwKit/releases/download/recommended-";
 const KEY: &str = "dVd3R0RZkT/g6we0mbSqZIeY0aymxN9e368sM3RhZow=";
-
-#[derive(Deserialize)]
-struct Envelope {
-    manifest: String,
-    signature: String,
-}
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -46,8 +41,7 @@ pub struct Kit {
 
 impl Kit {
     pub fn parse(bytes: &[u8], platform: &str, channel: &str) -> Result<Self, &'static str> {
-        let key = STANDARD.decode(KEY).map_err(|_| "signature")?;
-        let key = VerifyingKey::try_from(key.as_slice()).map_err(|_| "signature")?;
+        let key = crate::feed::public_key(KEY)?;
         Self::verify(bytes, platform, channel, &key)
     }
 
@@ -57,14 +51,7 @@ impl Kit {
         channel: &str,
         key: &VerifyingKey,
     ) -> Result<Self, &'static str> {
-        let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
-        let message = STANDARD.decode(envelope.manifest).map_err(|_| "invalid")?;
-        let signature = STANDARD
-            .decode(envelope.signature)
-            .map_err(|_| "signature")?;
-        let signature = Signature::from_slice(&signature).map_err(|_| "signature")?;
-        key.verify_strict(&message, &signature)
-            .map_err(|_| "signature")?;
+        let message = crate::feed::authenticate(bytes, key)?;
         let doc: Manifest = serde_json::from_slice(&message).map_err(|_| "invalid")?;
         if doc.platform != platform {
             return Err("platform");

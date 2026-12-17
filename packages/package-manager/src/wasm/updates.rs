@@ -8,18 +8,10 @@ use crate::{
         rintawa::engine::{artifact_store, preferences, runtime_policy},
     },
 };
-use rintawa_guest_sdk::transport;
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const INTERVAL: u64 = 6 * 60 * 60 * 1000;
-
-fn changed() {
-    let _ = transport::publish(
-        "rintawa/packages/update-changed/v1",
-        br#"{"v":1,"resource":null}"#,
-    );
-}
 
 enum Phase {
     Idle,
@@ -139,7 +131,7 @@ impl Updates {
             Ok(request) => self.phase = Phase::Checking(request, Vec::new()),
             Err(error) => self.error = Some(error),
         }
-        changed();
+        super::settings_changed();
         Ok(())
     }
 
@@ -161,7 +153,7 @@ impl Updates {
                 .map_err(|_| "unavailable")?;
             self.dismissed = Some(release.identity.commit.clone());
         }
-        changed();
+        super::settings_changed();
         Ok(())
     }
 
@@ -186,7 +178,7 @@ impl Updates {
                 self.phase = Phase::Idle;
             }
         }
-        changed();
+        super::settings_changed();
     }
 
     fn advance(&mut self) -> Result<Option<Phase>> {

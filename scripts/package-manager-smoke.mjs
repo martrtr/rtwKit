@@ -146,7 +146,10 @@ with zipfile.ZipFile(sys.argv[1]) as source:
   await eventually(()=>cdp.evaluate(`document.querySelector('.package-table tr[aria-selected="true"]')?.dataset.archiveDigests.split(' ').includes(${JSON.stringify(artifact.digest)})`,packages),'package selected');
   await cdp.evaluate(`(()=>{const version=document.querySelector('select[aria-label="Package version"]');if(version){version.value=${JSON.stringify(artifact.digest)};version.dispatchEvent(new Event('change',{bubbles:true}));}})()`,packages,true);
   await eventually(()=>cdp.evaluate(`document.querySelector('select[aria-label="Package version"]')?.value===${JSON.stringify(artifact.digest)}||!document.querySelector('select[aria-label="Package version"]')`,packages),'version selected');
-  const label=await cdp.evaluate(`document.querySelector('.details-actions .primary')?.textContent`,packages);await cdp.click(label,packages);await cdp.waitText('Install extension',packages);await cdp.click('Install',packages);
+  const label=await cdp.evaluate(`document.querySelector('.details-actions .primary')?.textContent`,packages);
+  await cdp.click(label,packages);
+  await cdp.waitText(label==='Install'?'Install extension':'Switch version',packages);
+  await eventually(()=>cdp.evaluate('(()=>{const b=document.querySelector("dialog:modal footer .primary:not(:disabled)");if(!b)return false;b.click();return true;})()',packages,true),'confirm selected build');
   await idle();await eventually(()=>cdp.evaluate('!document.querySelector("dialog:modal")',packages),'review closed');
  };
  await scope('world:'+world);await choose(v1);let selected=(await call({method:'selections',scopeId:'world:'+world})).value;assert.equal(selected.length,1);const instance=selected[0].instanceId;assert.equal(selected[0].digest,v1.digest);
@@ -261,6 +264,7 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  let restored;
  try{restored=await eventually(freshManager,'restored manager panel',20000);}
  catch{await cdp.click('Reopen view');restored=await eventually(freshManager,'reopened manager panel',20000);}
+ await eventually(()=>cdp.evaluate('Number(document.querySelector(".package-tabs button:last-child span")?.textContent)>0',restored),'restored manager has loaded its library');
  await cdp.setInput('input[aria-label="Search packages"]','Packages',restored);
  await cdp.click('Delete',restored);await cdp.waitText('Delete important extension',restored);
  await cdp.click('Delete anyway',restored);

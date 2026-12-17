@@ -26,7 +26,8 @@ def assemble(core, artifacts, output, core_commit, platform, channel):
     grants["package-manager"] = {
         "backend": ["background-task", "composition-read", "composition-write",
                     "runtime-policy-read", "world-session-read", "world-session-write",
-                    "asset-import", "native-action", "http-request"],
+                    "asset-import", "native-action", "http-request",
+                    "websocket-connect", "component-secret"],
         "ui": ["background-task", "asset-read"], "settings": ["background-task"],
     }
     packages = []

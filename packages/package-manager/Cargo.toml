@@ -16,5 +16,8 @@ toml.workspace = true
 base64.workspace = true
 ed25519-dalek = { version = "2.2", default-features = false, features = ["fast"] }
 sha2.workspace = true
+k256 = { version = "0.13.4", default-features = false, features = ["schnorr"] }
+hex = "0.4"
+zeroize = "1"
 wit-bindgen = "=0.57.1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
