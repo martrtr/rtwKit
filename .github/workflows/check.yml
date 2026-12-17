@@ -49,14 +49,14 @@ jobs:
         with:
           repository: martrtr/rintawa
           ref: dev
-          path: target/core
+          path: build/core
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           target: x86_64-pc-windows-gnu
           cache-workspaces: |
             . -> target
-            target/core -> target
+            build/core -> target
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -73,7 +73,7 @@ jobs:
       - name: Install the Windows browser linker
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - name: Build changed RTWs and start a disposable Home
-        run: python3 scripts/recommended.py target/core target/recommended
+        run: python3 scripts/recommended.py build/core target/recommended
       - uses: actions/upload-artifact@v4
         with:
           name: recommended
