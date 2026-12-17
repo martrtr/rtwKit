@@ -285,7 +285,7 @@ function Packages(){
    <Button className="primary" disabled={busy||!ready} onClick={()=>fileInput.current?.click()}><Icon name="plus" size={16}/>{t('Import')}</Button><input ref={fileInput} type="file" hidden multiple accept=".rtw" aria-label={t('Import RTW')} disabled={busy||!ready} onChange={event=>{const files=[...(event.currentTarget.files??[])];event.currentTarget.value='';void importFiles(files);}}/></div>}</header>
   {error&&<Notice level="error" message={t(error)} />}{readError&&<div className="packages-error" role="alert"><span>{formatError(readError, undefined, t)}</span><button aria-label={t('Dismiss error')} onClick={()=>setReadError('')}><Icon name="close" size={15}/></button></div>}
   {worldCopy===null?<div className="packages-empty packages-loading"><p>{scopePending||busy? t('Loading packages…') : t('Package configuration unavailable')}</p></div>:hub.open && domain.current && bridge.current && !worldCopy?
-    <Hub client={bridge.current} api={domain.current} hub={hub} scope={scopeTitle} locked={changesBlocked}
+    <Hub client={bridge.current} api={domain.current} hub={hub} scope={scopeTitle} locked={locked} disabled={busy||unknown||!ready}
       review={({cached,installed})=>{if(cached)void (isExtension(cached)?inspect(cached,installed):createWorld(cached));}}
       library={({cached})=>{if(!cached)return;hub.setOpen(false);changeTab('library');
         setSelectedKey(cached.subject?'package:'+cached.subject:cached.digest);setChosenVersion(cached.digest);}}/>

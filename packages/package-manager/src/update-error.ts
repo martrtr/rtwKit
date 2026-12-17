@@ -5,6 +5,7 @@ const errors: Record<string, string> = {
   permission: 'Network permission required', network: 'Could not reach the update server', download: 'Download failed',
   signature: 'Invalid signature', version: 'Not a newer build', platform: 'Incompatible platform',
   identity: 'Mismatched build', busy: 'Installation busy', invalid: 'Invalid release',
+  'stale-release': 'Ignored an older release. The current version is still in use.',
 };
 
 export function updateError(code?:string) {

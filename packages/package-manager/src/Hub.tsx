@@ -11,7 +11,7 @@ import './hub.css';
 
 type Connection={client:Client;api:DomainClient};
 type Props=Connection & {
-  hub:ReturnType<typeof useHub>;scope:string;locked:boolean;
+  hub:ReturnType<typeof useHub>;scope:string;locked:boolean;disabled:boolean;
   review:(item:Entry)=>void;library:(item:Entry)=>void;
 };
 type Metrics={enabled:boolean;failed:boolean;rows:Record<string,{
@@ -43,7 +43,7 @@ function Preview({client,api,row,position=0,large=false}:Connection & {row:Listi
   </div>;
 }
 
-export function Hub({client,api,hub,scope,locked,review,library}:Props){
+export function Hub({client,api,hub,scope,locked,disabled,review,library}:Props){
   const locale=useLocale();
   const [query,setQuery]=useState('');
   const [filter,setFilter]=useState('');
@@ -54,7 +54,8 @@ export function Hub({client,api,hub,scope,locked,review,library}:Props){
   const [metrics,setMetrics]=useState<Metrics>();
   const [liking,setLiking]=useState(false);
   const [failure,setFailure]=useState('');
-  const {state,busy,count,error,run}=hub;
+  const {state,count,error,run}=hub;
+  const busy=disabled || hub.busy;
   const items=hub.items.filter(item=>item.compatible).sort((a,b)=>Number(b.update)-Number(a.update)||a.row.card.name.localeCompare(b.row.card.name,locale));
   const types=Array.from(new Set(items.map(item=>item.row.content))).sort();
   const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query));
