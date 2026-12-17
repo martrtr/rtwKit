@@ -89,6 +89,13 @@ snippets for the current page while keeping their switches saved.
 
 ## Package distribution
 
+The [Linux installer](https://github.com/martrtr/rintawa/tree/dev#install-on-linux)
+offers the [recommended dev kit](https://github.com/martrtr/rtwKit/releases/tag/recommended-dev).
+It includes the desktop shell, Settings, Packages and a Text Roleplay template.
+CI builds changed RTWs, checks the Core interface, starts an isolated Home
+and signs an index of the exact artifacts and initial grants. The installer
+uses those selections only for a new Home.
+
 Tagged package releases publish a versioned `.rtw` artifact to GitHub Releases.
 The registry index is published on GitHub Pages:
 
