@@ -53,6 +53,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
+          target: x86_64-pc-windows-gnu
           cache-workspaces: |
             . -> target
             target/core -> target
@@ -69,6 +70,8 @@ jobs:
           path: target/local-kit
           key: recommended-linux-x86_64-${{ github.sha }}
           restore-keys: recommended-linux-x86_64-
+      - name: Install the Windows browser linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - name: Build changed RTWs and start a disposable Home
         run: python3 scripts/recommended.py target/core target/recommended
       - uses: actions/upload-artifact@v4
@@ -99,11 +102,15 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SIGNING_KEY" > "$key"
           unset SIGNING_KEY
-          jq -e --arg sha "$GITHUB_SHA" '.commit == $sha and .channel == "dev" and .platform == "linux-x86_64"' manifest.json
-          echo "$(jq -r '.digest[7:]' manifest.json)  kit.zip" | sha256sum --check
-          openssl pkeyutl -sign -rawin -inkey "$key" -in manifest.json -out signature
-          jq -n --arg manifest "$(base64 -w0 manifest.json)" --arg signature "$(base64 -w0 signature)" \
-            '{manifest:$manifest,signature:$signature}' > linux-x86_64.json
+          for platform in linux-x86_64 windows-x86_64; do
+            pushd "$platform"
+            jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" '.commit == $sha and .channel == "dev" and .platform == $platform' manifest.json
+            echo "$(jq -r '.digest[7:]' manifest.json)  kit.zip" | sha256sum --check
+            openssl pkeyutl -sign -rawin -inkey "$key" -in manifest.json -out signature
+            jq -n --arg manifest "$(base64 -w0 manifest.json)" --arg signature "$(base64 -w0 signature)" \
+              '{manifest:$manifest,signature:$signature}' > "$platform.json"
+            popd
+          done
       - name: Publish the archive before its signed index
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,16 +123,20 @@ jobs:
             gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title 'Recommended kit · dev' --notes 'Signed desktop packages and Text Roleplay for the Rintawa installer. The signed index identifies the exact revision.'
           fi
-          file="$(jq -r '.digest[7:]' manifest.json).zip"
-          mv kit.zip "$file"
-          gh release view "$tag" --json assets --jq '.assets[].name' > assets
-          if ! grep -Fxq "$file" assets; then gh release upload "$tag" "$file"; fi
-          url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
-          curl -fsSL --retry 3 "$url/$file" | cmp "$file" -
-          index=linux-x86_64.json
-          if grep -Fxq "$index" assets; then gh release download "$tag" -p "$index" -D old; fi
-          if ! gh release upload "$tag" --clobber "$index"; then
-            if [[ -e "old/$index" ]]; then gh release upload "$tag" "old/$index"; fi
-            exit 1
-          fi
-          curl -fsSL --retry 3 "$url/$index" | cmp "$index" -
+          for platform in linux-x86_64 windows-x86_64; do
+            pushd "$platform"
+            file="$(jq -r '.digest[7:]' manifest.json).zip"
+            mv kit.zip "$file"
+            gh release view "$tag" --json assets --jq '.assets[].name' > assets
+            if ! grep -Fxq "$file" assets; then gh release upload "$tag" "$file"; fi
+            url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
+            curl -fsSL --retry 3 "$url/$file" | cmp "$file" -
+            index="$platform.json"
+            if grep -Fxq "$index" assets; then gh release download "$tag" -p "$index" -D old; fi
+            if ! gh release upload "$tag" --clobber "$index"; then
+              if [[ -e "old/$index" ]]; then gh release upload "$tag" "old/$index"; fi
+              exit 1
+            fi
+            curl -fsSL --retry 3 "$url/$index" | cmp "$index" -
+            popd
+          done

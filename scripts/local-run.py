@@ -113,6 +113,7 @@ def package_inputs(kit, packages, metadata, files, env_key):
         selected = {name: value for name, value in files.items()
                     if name in names or any(name.startswith(prefix) for prefix in prefixes)}
         if directory.name == 'web-ui':
+            selected['browser-target'] = os.environ.get('RTWKIT_BROWSER_TARGET', '')
             selected['watch-shell'] = os.environ.get('VITE_RTWKIT_WATCH', '')
         result[config.parent.name + '.rtw'] = fingerprint([selected, env_key])
     return result

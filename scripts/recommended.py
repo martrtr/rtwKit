@@ -1,5 +1,6 @@
-"""Assemble the tested Linux kit and its digest-bound first-run selections."""
+"""Assemble the tested desktop kits and its digest-bound first-run selections."""
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -10,7 +11,6 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 local = runpy.run_path(str(ROOT / "scripts/local-run.py"))
-PLATFORM = "linux-x86_64"
 WEB = {"rintawa.web.port.v1": "0", "rintawa.web.access.v1": "private"}
 
 
@@ -18,7 +18,7 @@ def revision(directory):
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=directory, text=True).strip()
 
 
-def assemble(core, artifacts, output, core_commit):
+def assemble(core, artifacts, output, core_commit, platform):
     # Local development deliberately leaves Package Manager permissions interactive.
     # The installer reviews the signed selection before initializing a new Home.
     grants = dict(local["BASELINE"])
@@ -55,6 +55,13 @@ def assemble(core, artifacts, output, core_commit):
             archive.write(path, name)
     if grants or "TextRoleplay.rtw" not in files:
         raise ValueError("Incomplete desktop kit")
+    browser = next(row for row in packages if row["file"] == "web-ui.rtw")
+    with zipfile.ZipFile(artifacts / browser["file"]) as web:
+        descriptor = tomllib.loads(web.read("browser.toml").decode())
+        executable = descriptor["platforms"][platform]["executable"]
+        with web.open(executable) as program:
+            if program.read(2) != (b"MZ" if platform == "windows-x86_64" else b"\x7fE"):
+                raise ValueError(f"Invalid browser binary for {platform}")
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch) / "home"
         home.mkdir(mode=0o700)
@@ -70,7 +77,7 @@ def assemble(core, artifacts, output, core_commit):
         templates = subprocess.check_output([core, "--home", home, "template-list"], text=True)
         if files["TextRoleplay.rtw"] not in templates:
             raise ValueError("Text Roleplay missing from library")
-    doc = dict(format=1, platform=PLATFORM, channel="dev", commit=revision(ROOT),
+    doc = dict(format=1, platform=platform, channel="dev", commit=revision(ROOT),
                core=core_commit, packages=packages, bytes=bundle.stat().st_size,
                digest=local["digest"](bundle), frontend=["web-ui.rtw", "browser"],
                updater=["package-manager.rtw", "backend"])
@@ -82,5 +89,9 @@ if __name__ == "__main__":
     if (checkout / "crates/extension-engine/wit/engine.wit").read_bytes() != (ROOT / "wit/engine.wit").read_bytes():
         raise SystemExit("Core and kit WIT must match")
     binary = local["build_core"](checkout, "dev")
-    directory = local["build_kit"](binary, ROOT)
-    assemble(binary, directory, Path(sys.argv[2]), revision(checkout))
+    output = Path(sys.argv[2])
+    for platform, target in (("linux-x86_64", "x86_64-unknown-linux-gnu"),
+                             ("windows-x86_64", "x86_64-pc-windows-gnu")):
+        os.environ["RTWKIT_BROWSER_TARGET"] = target
+        directory = local["build_kit"](binary, ROOT)
+        assemble(binary, directory, output / platform, revision(checkout), platform)
