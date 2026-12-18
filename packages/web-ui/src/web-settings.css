@@ -1,0 +1,7 @@
+.web-settings { padding: 20px; }
+.web-settings-fields { display: grid; gap: 8px; justify-items: start; }
+.web-settings small, .web-current-address span { color: var(--rtw-muted); }
+.web-settings input.rtw-input { width: 8em; }
+.web-settings-toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.web-current-address { display: grid; gap: 4px; margin-block: 12px; }
+.web-current-address output { font-family: monospace; }

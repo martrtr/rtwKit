@@ -1,3 +1,4 @@
+import { requestHubAccess, type HubAccess } from './hub-access';
 import { updateError } from './update-error';
 import { t, useLocale } from './i18n';
 import { useEffect, useRef, useState } from 'react';
@@ -8,9 +9,8 @@ import { Button, Notice, NotificationProvider, Status } from '@rintawa/ui';
 import { UpdatePanel, type Updates } from './UpdatePanel';
 import '@rintawa/ui/style.css';
 
-type Settings = {
+type Settings = HubAccess & {
   channel:string; autoCleanup:boolean; cleanupAvailable:boolean; updates?:Updates;
-  hubStatistics:boolean; hubItems:string[]; hubLikes:string[]; hubFailed:boolean;
 };
 
 function App() {
@@ -30,6 +30,9 @@ function App() {
       bridge.current = client = c;
       setModal(c.initialState.presentation === 'application-update');
       api.current = new DomainClient(c,'rintawa/packages/v1');
+      c.onPermissionsChanged(() => {
+        void api.current!.request('retry-hub-sync').finally(() => watch.current?.refresh()).catch(() => {});
+      });
       watch.current = observeResource({
         client:c, points:['rintawa/packages/update-changed/v1'],
         read:signal => api.current!.request<Settings>('settings',{},signal),
@@ -96,13 +99,8 @@ function App() {
         {t('Share Hub statistics via Nostr')}
       </label>
       <Status>{t('Hub installs and likes are public under one local pseudonym. Turning this off does not erase previous posts.')}</Status>
-      {settings.hubStatistics && settings.hubFailed && <Status error>{t('Could not sync with Nostr. Check network and component permissions.')}</Status>}
-      {settings.hubStatistics && settings.hubItems.map(id =>
-        <label key={id} style={{display:'flex',gap:8,alignItems:'center'}}>
-          <input type="checkbox" checked={settings.hubLikes.includes(id)} disabled={busy}
-            onChange={e => void run('set-hub-like',{id,enabled:e.target.checked})}/>
-          {t('Like {item}',{item:id})}
-        </label>)}
+      {settings.hubStatistics && !!settings.hubMissingAccess?.length && <Button disabled={busy}
+        onClick={()=>void requestHubAccess(bridge.current!,settings.hubMissingAccess).catch(()=>{})}>{t('Allow access')}</Button>}
     </>}
     {notice}
   </main>;

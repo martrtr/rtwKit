@@ -20,7 +20,6 @@
 @media(max-width:520px){.packages-workspace{display:flex;flex-direction:column;overflow-y:auto}.package-pane-handle{display:none}.package-browser{flex:1 0 340px}.package-table-scroll{max-height:340px}.package-details{border-left:0;border-top:1px solid var(--rtw-border);padding:18px;flex-shrink:0;overflow:visible;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:12px}.details-icon{width:44px;height:44px;grid-row:1/4;margin-bottom:0;border-radius:9px}.package-details h2{font-size:16px}.details-kind,.single-version{grid-column:2}.single-version{margin:4px 0;font-size:10px}.version-picker,.details-actions,.package-technical,.package-details>.rtw-status{grid-column:1/-1}.version-picker{margin-top:14px}.details-actions{margin-top:16px}.details-actions .rtw-button{min-height:35px}.package-technical{margin-top:14px}.details-empty{grid-column:1/-1;padding:15px}.packages-toolbar{min-height:54px;height:54px;padding-inline:13px;gap:10px}.packages-toolbar h1{font-size:15px;gap:7px}.toolbar-actions{gap:6px}.packages-toolbar .rtw-button{font-size:11px;padding:7px 9px}.packages-status{padding-inline:12px}.packages-empty{padding-top:28px}.package-name>span:not(.row-error):not(.package-icon):not(.important-tag){max-width:170px}.package-filters{padding:12px 16px;gap:7px}.package-filters select{max-width:108px}.package-search{padding:7px}}
 
 .package-table tbody tr.selected .package-version,.package-table tbody tr.selected .package-state,.package-table tbody tr.selected .package-name>svg{color:var(--rtw-selection-text,var(--rtw-text))}
-.package-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}.package-icon img{display:block;width:100%;height:100%;object-fit:contain}
 
 
 .packages-status:has(p:empty):not(:has(button)){display:none}
@@ -71,3 +70,11 @@
 }
 .extension-update-button:hover:enabled { background:var(--rtw-selected); color:var(--rtw-selected-text); }
 .package-version .extension-update-button { margin-left:6px; padding:2px 6px; gap:3px; font-size:11px; vertical-align:middle; }
+.dependency-choice {display:grid;gap:6px;min-width:0;margin:14px 0}
+.dependency-choice code {overflow-wrap:anywhere;color:var(--rtw-muted)}
+.dependency-choice select {width:100%;min-width:0}
+
+.scope-templates{border-top:1px solid var(--rtw-border);margin-top:12px;padding-top:8px}
+.scope-templates h3{font-size:12px;color:var(--rtw-muted);margin:8px 10px}
+.scope-templates>div{display:flex}
+.scope-templates button:last-child{width:auto;flex-shrink:0}

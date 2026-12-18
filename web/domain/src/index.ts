@@ -1,5 +1,5 @@
 /** Single-authority application operations over the raw browser transport. */
-import { BridgeError, parseUniqueJson, type Client } from '@rintawa/bridge';
+import { BridgeError, parseUniqueJson, type Caller, type Client } from '@rintawa/bridge';
 export type Operation = { operation: string; itemIds: string[] };
 export type OperationStatus = { status: 'committed'; itemIds: string[] } | { status: 'failed'; reason: string } | { status: 'unknown'; itemIds: string[] };
 type Pending = { status: 'pending'; text?: string };
@@ -112,3 +112,9 @@ export { observeResource, type Observation } from './observe.ts';
 export { ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type ExecutionProgress, type ExecutionReport } from './execution.ts';
 
 export { readRoleplayRoles, type RoleplayRoles } from "./roleplay.ts";
+
+export async function selectedDomain(client:Client, contract:string, point:string) {
+  const owners = await client.request('runtime-context.selected-providers',{id:contract,version:1}) as Caller[];
+  if(owners.length!==1)return null;
+  return new DomainClient({query:(name,bytes,signal)=>client.queryPeer(name,bytes,owners[0],signal)},point);
+}

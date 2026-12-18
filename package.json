@@ -10,6 +10,7 @@
     "packages/ai-provider",
     "packages/settings-ui",
     "packages/package-manager",
+    "packages/studio",
     "packages/world-atlas",
     "packages/memory",
     "packages/scenes",

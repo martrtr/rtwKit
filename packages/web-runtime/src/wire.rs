@@ -176,6 +176,8 @@ pub enum Call {
         component_id: String,
     },
     ApplyLivePolicy(String),
+    BeginSelection(String),
+    PollSelection(Handle),
     GrantHttpOrigin {
         scope_id: String,
         instance_id: String,
@@ -185,6 +187,8 @@ pub enum Call {
     ListUi,
     Mount(String),
     Unmount(String),
+    WebSettings,
+    SetWebSettings(WebSettings),
     LauncherSettings,
     SelectLauncher(String, bool),
     StopLauncher,
@@ -212,9 +216,13 @@ impl Call {
                 | Self::GrantHttpOrigin { .. }
                 | Self::LivePolicy { .. }
                 | Self::ApplyLivePolicy(_)
+                | Self::BeginSelection(_)
+                | Self::PollSelection(_)
                 | Self::ListUi
                 | Self::Mount(_)
                 | Self::Unmount(_)
+                | Self::WebSettings
+                | Self::SetWebSettings(_)
                 | Self::LauncherSettings
                 | Self::SelectLauncher(_, _)
                 | Self::StopLauncher
@@ -225,6 +233,15 @@ impl Call {
                 | Self::CloseSession
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebSettings {
+    pub port: u16,
+    pub private_url: bool,
+    #[serde(default)]
+    pub auto_port_if_busy: bool,
 }
 
 #[derive(Debug)]
@@ -769,7 +786,10 @@ impl Request {
                     component_id: a.component_id,
                 }
             }
-            "runtime-policy.apply-live-change" => {
+            "runtime-policy.poll-selection" => {
+                Call::PollSelection(args::<ResourceHandle>(value)?.handle)
+            }
+            "runtime-policy.apply-live-change" | "runtime-policy.begin-selection" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Change {
@@ -784,7 +804,11 @@ impl Request {
                 if change.len() > 64 * 1024 {
                     return Err("policy change too large");
                 }
-                Call::ApplyLivePolicy(change)
+                if request.method == "runtime-policy.begin-selection" {
+                    Call::BeginSelection(change)
+                } else {
+                    Call::ApplyLivePolicy(change)
+                }
             }
             "runtime-policy.grant-http-origin" => {
                 #[derive(Deserialize)]
@@ -809,6 +833,11 @@ impl Request {
                     origin: a.origin,
                 }
             }
+            "ui.web-runtime.settings" => {
+                empty(value)?;
+                Call::WebSettings
+            }
+            "ui.web-runtime.apply" => Call::SetWebSettings(args::<WebSettings>(value)?),
             "ui.launcher.settings" => {
                 empty(value)?;
                 Call::LauncherSettings
@@ -876,6 +905,37 @@ mod tests {
         serde_json::to_vec(&json!({"v":1,"id":"r1","channel":"bound","method":method,"args":args}))
             .unwrap()
     }
+    #[test]
+    fn web_runtime_settings_are_shell_only_and_validate_port_and_privacy() {
+        let read = Request::decode(&request("ui.web-runtime.settings", json!({}))).unwrap();
+        assert!(matches!(read.call, Call::WebSettings));
+        assert!(read.call.shell_only());
+        let apply = |value| Request::decode(&request("ui.web-runtime.apply", value));
+        for port in [0, 65535] {
+            let request =
+                apply(json!({"port":port,"privateUrl":true,"autoPortIfBusy":true})).unwrap();
+            assert!(request.call.shell_only());
+            assert!(matches!(
+                request.call,
+                Call::SetWebSettings(WebSettings {
+                    private_url: true,
+                    auto_port_if_busy: true,
+                    ..
+                })
+            ));
+        }
+        for args in [
+            json!({"port":65536,"privateUrl":true}),
+            json!({"port":-1,"privateUrl":true}),
+            json!({"port":"44719","privateUrl":false}),
+            json!({"port":44719,"privateUrl":"false"}),
+            json!({"port":44719,"privateUrl":false,"host":"0.0.0.0"}),
+            json!({"port":44719,"privateUrl":false,"autoPortIfBusy":"true"}),
+        ] {
+            assert!(apply(args).is_err());
+        }
+    }
+
     #[test]
     fn asset_upload_is_bounded_and_uses_its_own_lifecycle() {
         assert!(matches!(
@@ -1252,6 +1312,14 @@ mod origin_tests {
             (
                 "runtime-policy.live-component",
                 serde_json::json!({"scopeId":"world:a","instanceId":"ai","componentId":"backend"}),
+            ),
+            (
+                "runtime-policy.begin-selection",
+                serde_json::json!({"change":{"scopeId":"host","selections":[]}}),
+            ),
+            (
+                "runtime-policy.poll-selection",
+                serde_json::json!({"handle":"1"}),
             ),
             (
                 "runtime-policy.apply-live-change",

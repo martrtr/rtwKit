@@ -64,8 +64,8 @@ async function connect(attempt = 0) {
     connectionMessage = error instanceof BridgeError && error.code === 'session-unavailable'
       ? 'All browser sessions are in use. Close another Rintawa tab and reconnect.'
       : 'Connection unavailable. Check that Rintawa is running and reconnect.';
-    // A watched Host restart may take several seconds to sync the stock kit.
-    const retries = import.meta.env.VITE_RTWKIT_WATCH === '1' ? 9 : 2;
+    // Replacing the Web Runtime can take several seconds to rebind the listener.
+    const retries = import.meta.env.VITE_RTWKIT_WATCH === '1' ? 9 : bridge ? 5 : 2;
     if (hasSession() && attempt < retries) {
       reconnectTimer = setTimeout(() => void connect(attempt + 1), 750 * (attempt + 1));
       return;

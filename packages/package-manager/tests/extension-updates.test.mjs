@@ -44,3 +44,11 @@ test('review already cached matching extensions and reject malformed or unrelate
   }
   assert.equal(extensionChanges(null,[installed],new Map()).rows.length,0);
 });
+
+test('local builds are excluded from bulk and individual release updates without hiding other slots',()=>{
+  const local={...installed,local:true};
+  const cached={...build,content:'rintawa.extension@1',subject:installed.subject};
+  const library=new Map([[build.digest,cached]]);
+  assert.deepEqual(extensionChanges(kit,[local],library).rows,[]);
+  assert.deepEqual(extensionChanges(kit,[local,installed],library).rows.map(r=>r.selection),[installed]);
+});

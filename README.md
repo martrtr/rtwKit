@@ -140,6 +140,47 @@ The initial app build uses Core's optimized incremental `app-dev` profile;
 reuse verified RTWs by package and actual local dependencies; the stock
 template is rebuilt when its embedded packages, Core or authoring inputs change.
 
+### Test a local extension in the installed app
+
+Studio is optional. Install Studio in **General** with Packages, review its
+runtime permissions and use a Core, Web UI and [rtw-cli](https://github.com/martrtr/rtw-cli)
+that support project tools. Bind the trusted executable once in the same Home.
+Use an absolute path to your own copy, outside the projects being tested.
+
+```sh
+rintawa native grant rintawa.rtwkit.studio backend rtw.project --program /absolute/path/to/rtw --timeout-seconds 600
+```
+
+This gives that exact Studio build the ability to run local build commands and
+use your GitHub CLI. Only connect repositories whose code and contributors you
+trust. A new Studio build needs approval for the binding again. To revoke it,
+run `rintawa native revoke rintawa.rtwkit.studio backend rtw.project`.
+
+1. In **Studio → Add project**, enter a full folder path, find the package,
+   select General and any number of stopped Worlds, then confirm trust.
+   Leave all unchecked to import into the library only. A ready extension
+   directory with `rtw.toml` needs no build command. Keep only package files
+   there. Studio builds the working tree, including untracked files, excluding
+   dotfiles. Projects with `rtwkit.toml` run their declared build command and
+   require their usual toolchain.
+2. Use **Apply and follow** for each destination. Packages groups local
+   and downloaded builds by manifest ID. One rebuild updates all approved
+   instances. Changing the selection elsewhere pauses that instance only. New permissions and native action bindings require
+   review. Use Packages to update Studio itself.
+3. Press **Rebuild** after edits or enable **Rebuild after saving files**.
+   Startup builds are enabled by default. Closing the panel leaves automation
+   running. Disconnecting the folder leaves both your files and the installed
+   version in place. Stop a running World before switching its build. Some
+   Host changes also need a restart, as indicated by the shell.
+4. In **Hub**, open a file-based item or create one in a local fork. Edit
+   listing metadata and save the checked RTW. Version comes from the extension
+   manifest. Commit changes on a topic branch. **Publish** asks before pushing
+   the branch and opening a public pull request with GitHub CLI.
+
+The selected provider of `rintawa.development@1` may request the shell's
+`ui.review-update` dialog from its visible Host view, just like the selected
+package manager. The shell owns consent. This role grants no native binding.
+
 ### Package and GUI development
 
 ```sh

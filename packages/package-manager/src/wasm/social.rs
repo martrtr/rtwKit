@@ -1,4 +1,4 @@
-//! Host only. Publishing requires a verified Hub download. Anonymous reads are on demand.
+//! Host only. Only downloads with verified receipts count as installations. Anonymous reads are on demand.
 use super::{
     artifact_store, host, preferences,
     rintawa::engine::{secrets, websocket as ws},
@@ -14,6 +14,19 @@ const LIKES: &str = "hub-likes";
 const RELAY: &str = "wss://nos.lol";
 const INTERVAL: u64 = 60_000;
 
+fn saved_likes() -> Option<Items> {
+    match preferences::get(LIKES).ok()? {
+        Some(data) => {
+            let likes: Items = serde_json::from_str(&data).ok()?;
+            likes
+                .iter()
+                .all(|id| crate::hub::valid_id(id))
+                .then_some(likes)
+        }
+        None => Some(Items::new()),
+    }
+}
+
 pub fn enabled() -> bool {
     preferences::get(ENABLED).is_ok_and(|v| matches!(v.as_deref(), None | Some("true")))
 }
@@ -24,9 +37,8 @@ pub struct Social {
     scan: Option<Scan>,
     pending: Option<Delivery>,
     pub reactions: Reactions,
-    pub installed: Items,
+    installed: Items,
     pub likes: Items,
-    pub failed: bool,
 }
 
 struct Scan {
@@ -50,6 +62,12 @@ impl Drop for Delivery {
 }
 
 impl Social {
+    pub fn retry(&mut self) {
+        self.changed();
+        self.reactions.next = 0;
+        settings_changed();
+    }
+
     pub fn changed(&mut self) {
         self.next = 0;
         self.scan = None;
@@ -62,10 +80,10 @@ impl Social {
     }
 
     pub fn like(&mut self, id: String, value: bool) -> Result<(), String> {
-        if !enabled() || !(self.installed.contains(&id) || !value && self.likes.contains(&id)) {
+        if !enabled() {
             return Err("access-denied".into());
         }
-        let mut likes = self.likes.clone();
+        let mut likes = saved_likes().ok_or("invalid")?;
         if value {
             likes.insert(id);
         } else {
@@ -94,15 +112,10 @@ impl Social {
             };
             return;
         }
-        let failed = self.failed;
         if self.advance(now).is_none() {
             self.pending = None;
             self.scan = None;
-            self.failed = true;
             self.next = now.saturating_add(INTERVAL);
-        }
-        if self.failed != failed {
-            settings_changed();
         }
     }
 
@@ -125,7 +138,6 @@ impl Social {
                             preferences::set(ACK, &delivery.fingerprint).ok()?;
                             self.reactions.next = 0;
                             self.pending = None;
-                            self.failed = false;
                         }
                         Some(false) => return None,
                         None => {}
@@ -133,27 +145,29 @@ impl Social {
                 }
                 ws::Event::Pending
                 | ws::Event::Received(ws::Message::Ping(_) | ws::Message::Pong(_)) => {}
-                _ => return None,
+                _ => {
+                    return None;
+                }
             }
             return Some(());
         }
         if self.scan.is_none() {
             // Private backend metadata. Never infer origin from a subject,
             // a matching build in an index, or a client-supplied list.
-            let Some(raw) = preferences::get(super::hub::RECEIPTS).ok()? else {
-                self.next = now.saturating_add(INTERVAL);
-                self.failed = false;
-                return Some(());
-            };
+            let receipts = super::hub::receipts().ok()?;
             self.scan = Some(Scan {
-                receipts: nostr::receipts(&raw)?,
+                receipts,
                 after: None,
                 found: Items::new(),
                 present: Receipts::new(),
             });
         }
         let scan = self.scan.as_mut()?;
-        let page = artifact_store::list_rtw(scan.after.as_deref(), 32).ok()?;
+        let page = if scan.receipts.is_empty() {
+            Vec::new()
+        } else {
+            artifact_store::list_rtw(scan.after.as_deref(), 32).ok()?
+        };
         for row in &page {
             if row.error.is_none()
                 && let Some(digest) = &row.digest
@@ -174,25 +188,13 @@ impl Social {
             present,
             ..
         } = self.scan.take()?;
-        let likes = match preferences::get(LIKES).ok()? {
-            Some(data) => serde_json::from_str(&data).ok()?,
-            None => Items::new(),
-        };
-        // Only previously installed public IDs can be liked, even if
-        // preferences were damaged or restored from another snapshot.
-        let known: Items = receipts.values().cloned().collect();
-        if !likes.is_subset(&known) {
-            return None;
-        }
-        // Retire absent receipts. Keep explicitly liked identities until unlike.
-        let mut keep = present;
-        for (digest, id) in &receipts {
-            if likes.contains(id) && !found.contains(id) {
-                keep.insert(digest.clone(), id.clone());
-            }
-        }
-        if keep != receipts {
-            preferences::set(super::hub::RECEIPTS, &serde_json::json!(keep).to_string()).ok()?;
+        let likes = saved_likes()?;
+        if present != receipts {
+            preferences::set(
+                super::hub::RECEIPTS,
+                &serde_json::json!(present).to_string(),
+            )
+            .ok()?;
         }
         if self.installed != found || self.likes != likes {
             self.installed = found;
@@ -205,7 +207,6 @@ impl Social {
         if prior.as_ref() == Some(&fingerprint)
             || (prior.is_none() && self.installed.is_empty() && self.likes.is_empty())
         {
-            self.failed = false;
             return Some(());
         }
         let key = Zeroizing::new(secrets::get_or_create("nostr").ok()?);
@@ -300,7 +301,8 @@ impl Reactions {
             return;
         }
         self.next = now.saturating_add(INTERVAL);
-        self.reading = socket().map(|socket| Subscription {
+        let Some(socket) = socket() else { return };
+        self.reading = Some(Subscription {
             socket,
             deadline: now.saturating_add(20000),
             tally: Default::default(),
@@ -320,8 +322,10 @@ impl Reactions {
         }
         match sub.poll(now) {
             Some(false) => return,
-            Some(true) => self.counts = Some(std::mem::take(&mut sub.tally).counts()),
-            None => self.counts = None,
+            Some(true) => {
+                self.counts = Some(std::mem::take(&mut sub.tally).counts());
+            }
+            None => {}
         }
         self.reading = None;
         settings_changed();

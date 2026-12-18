@@ -18,6 +18,14 @@ entry = "web-bundle.toml"
 runtime = ["background-task", "asset-read"]
 
 [[components]]
+id = "hub"
+kind = "ui"
+target = "rintawa.runtime.web-bundle@2"
+entry = "hub-bundle.toml"
+[components.permissions]
+runtime = ["background-task", "asset-read"]
+
+[[components]]
 id = "settings"
 kind = "ui"
 target = "rintawa.runtime.web-bundle@2"

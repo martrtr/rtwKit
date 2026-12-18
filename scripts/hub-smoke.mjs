@@ -9,9 +9,17 @@ import {eventually,pause,redact} from './browser-driver.mjs';
 
 const root=await mkdtemp(join(tmpdir(),'rtw-hub-'));
 const {core,home,cli,manager,runtime}=await installDesktop(root);
-cli('grant-runtime',manager,'backend','http-request');
+const offline=process.argv.includes('--offline');
+const group=['character','narrator','chat','scenes','memory'];
+if(offline){
+  for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
+}else {
+  cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,'chat.rtw'));
+  cli('grant-runtime',manager,'backend','http-request');
+}
 const profile=join(home,'profiles/baseline.toml');
-for(const [instance,component,key,value] of [[runtime,'runtime','rintawa.web.port.v1','0'],[manager,'backend','hub-statistics','false']]){
+const world=/^world = (.+)$/m.exec(cli('world-create'))[1];
+for(const [instance,component,key,value] of [[runtime,'runtime','rintawa.web.port.v1','0']]){
   await appendFile(profile, '\n[[preferences]]\nscope-id = "host"\ninstance-id = "'+instance+'"\ncomponent-id = "'+component+'"\nkey = "'+key+'"\nvalue = "'+value+'"\n');
 }
 const host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
@@ -30,32 +38,145 @@ try{
   await cdp.call('Emulation.setDeviceMetricsOverride',{width:1360,height:860,deviceScaleFactor:1,mobile:false});
   cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;
   await cdp.waitShell();
+  await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.home-apps button')]
+    .map(button=>button.textContent.trim()).filter(title=>['Hub','Packages'].includes(title)).sort().join(',')==='Hub,Packages'`),
+    'separate Hub and Packages tabs');
   await cdp.click('Packages');
-  pm=await eventually(async()=>(await cdp.panelContexts('.packages'))[0],'Packages');
-  await cdp.click('Hub',pm);
-  const check=expr=>cdp.evaluate(expr,pm);
-  const card='article[data-hub-id="martrtr/afterglow"]';
-  const find=selector=>'document.querySelector('+JSON.stringify(card+' '+selector)+')';
-  await eventually(()=>check('!!'+find('img')),'verified Hub preview',60000);
-  await eventually(()=>check('document.querySelectorAll("article[data-hub-id] img").length>=2'),'second preview',45000);
-  await capture('hub');
-  await cdp.setInput('.package-hub input[type=search]','afterglow',pm);
-  assert.equal(await check('document.querySelectorAll("[data-hub-id]").length'),1);
-  await check(find('.hub-open')+'.click()');
-  await cdp.waitText("What's New",pm);
-  await pause(550);
-  await capture('hub-detail');
-  await cdp.click('Download Afterglow',pm);
-  await eventually(()=>check('document.querySelector(".hub-detail footer")?.innerText.includes("Local library")'),'verified library download',45000);
-  assert.ok((await readFile(profile,'utf8')).includes('martrtr/afterglow'));
-  await cdp.click('Local library',pm);
-  await cdp.waitText('rintawa.ui.theme@1',pm);
-  console.log('Signed Hub catalog, image, filter, details, download, receipt and library OK');
+  pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages');
+  assert.equal(await cdp.evaluate('!!document.querySelector(".hub-switch, .package-hub")',pm),false);
+  if(offline){
+    await cdp.waitText('Local library',pm);
+    await cdp.evaluate('document.querySelector(".scope-worlds button").click()',pm);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".scope-worlds button.active")',pm),'World selected');
+    await cdp.evaluate('document.querySelector(".package-tabs button:last-child").click()',pm);
+    await cdp.waitText('Psychology',pm);
+    await cdp.setInput('.package-search input','Psychology',pm);
+  }else await browse();
+  const composition=()=>readFile(join(home,'worlds',world,'composition.toml'),'utf8');
+  async function review(){
+    await cdp.click('Install',pm);
+    if(!offline){
+      await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal select")',pm),'destination dialog');
+      await cdp.evaluate(`(()=>{const field=document.querySelector('dialog:modal select');field.value='world:${world}';field.dispatchEvent(new Event('change',{bubbles:true}))})()`,pm,true);
+      await cdp.click('Continue',pm);
+    }
+    await eventually(async()=>await cdp.evaluate('!!document.querySelector(".dependency-choice")',pm) ||
+      await cdp.evaluate('!!document.querySelector(".update-consent")'),'dependency or access review',30000);
+    const dependencies=await cdp.evaluate('document.querySelectorAll(".dependency-choice select").length',pm);
+    if(offline)assert.equal(dependencies,4);
+    if(dependencies)await cdp.click('Review installation',pm);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'permission review',90000);
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent section").length'),dependencies+1);
+  }
+  await review();
+  assert.ok((await cdp.body()).includes(world));
+  assert.equal(await cdp.evaluate('document.querySelector(".update-consent + footer .primary").disabled'),true);
+  await cdp.click('Cancel');
+  assert.doesNotMatch(await composition(),/rintawa\.rtwkit\.memory/);
+  await review();
+  await cdp.evaluate('document.querySelector(".update-consent > label input").click()');
+  await cdp.click('Install');
+  await eventually(async()=>/rintawa\.rtwkit\.memory/.test(await composition()),'World selection',30000);
+  assert.match(await composition(),/background-task/);
+  assert.doesNotMatch(await readFile(profile,'utf8'),/rintawa\.rtwkit\.memory/);
+  if(offline)for(const slug of group)assert.ok((await composition()).includes('rintawa.rtwkit.'+slug));
+  console.log(offline?'Local dependencies, cancellation and scoped group installation OK':
+    'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');
 }catch(error){
-  if(pm){console.error(redact((await cdp.body(pm)).slice(-1100)));await capture('hub-error');}
+  if(cdp){
+    console.error(redact((await cdp.body().catch(()=> '')).slice(-900)));
+    const panel=(await cdp.panelContexts('.packages'))[0];
+    if(panel)console.error(redact((await cdp.body(panel).catch(()=> '')).slice(-1100)));
+    if(cdp.errors.length)console.error(cdp.errors.slice(-5));
+    await capture('hub-error').catch(()=>{});
+  }
   console.error(redact(log.slice(-950)));
   throw error;
 }finally{
   chrome?.kill();
   host.kill('SIGINT');
+}
+
+async function browse(){
+  async function openHub(){
+    await cdp.click('Hub');
+    pm=await eventually(async()=>(await cdp.panelContexts('.package-hub'))[0],'Hub');
+  }
+  await openHub();
+  await cdp.waitText('Connect to WebSocket servers');
+  await cdp.waitText('Create and read private keys for this component');
+  await cdp.click('Cancel');
+  await eventually(async()=> (await readFile(profile,'utf8')).includes('hub-access-offered'),'permission prompt remembered');
+  await cdp.click('Packages');
+  await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages');
+  await openHub();
+  const check=expr=>cdp.evaluate(expr,pm);
+  const card='article[data-hub-id="martrtr/afterglow"]';
+  const find=selector=>'document.querySelector('+JSON.stringify(card+' '+selector)+')';
+  await cdp.setInput('.package-hub input[type=search]','martrtr/chat',pm);
+  await eventually(()=>check(`!!document.querySelector('[data-hub-id="martrtr/chat"] .hub-avatar img')`),'Hub avatar',30000);
+  await cdp.setInput('.package-hub input[type=search]','',pm);
+  assert.ok(!(await cdp.body()).includes('Connect to WebSocket servers'));
+  assert.ok(!(await cdp.body(pm)).includes('Nostr sync is paused'));
+  assert.ok(!(await cdp.body(pm)).includes('public under one pseudonym'));
+  assert.equal(await check('document.querySelectorAll(".hub-types select").length'),0);
+  const heart=find('.hub-stats button');
+  await eventually(()=>check('!!'+heart+' && !'+heart+'.disabled'),'reaction control ready');
+  await check(heart+'.click()');
+  await eventually(()=>check(heart+'.getAttribute("aria-pressed")==="true"'),'like without a receipt');
+  const liked=await readFile(profile,'utf8');
+  assert.ok(liked.includes('hub-likes') && liked.includes('martrtr/afterglow'));
+  assert.ok(!liked.includes('hub-receipts'));
+  await eventually(()=>check('!'+heart+'.disabled'),'reaction control ready again');
+  await check(heart+'.click()');
+  await eventually(()=>check(heart+'.getAttribute("aria-pressed")==="false"'),'unlike without downloading');
+  await capture('hub');
+  await cdp.setInput('.package-hub input[type=search]','martrtr/package-manager',pm);
+  await check('document.querySelector("[data-hub-id] .hub-open").click()');
+  const picture='document.querySelector(".hub-detail .hub-picture img")?.src';
+  const first=await eventually(()=>check(picture),'first extension screenshot',45000);
+  await cdp.click('2',pm);
+  await eventually(async()=>{const next=await check(picture);return next&&next!==first;},'second extension screenshot',45000);
+  await capture('hub-extension-gallery');
+  await cdp.click('Close dialog',pm);
+  await cdp.setInput('.package-hub input[type=search]','afterglow',pm);
+  assert.equal(await check('document.querySelectorAll("[data-hub-id]").length'),1);
+  await check(find('.hub-open')+'.click()');
+  await cdp.waitText("What's New",pm);
+  await eventually(()=>check('!!document.querySelector(".hub-detail .hub-picture img")'),'verified preview',45000);
+  await capture('hub-detail');
+  await cdp.click('Download Afterglow',pm);
+  await eventually(()=>check('document.querySelector(".hub-detail footer")?.innerText.includes("Local library")'),'verified library download',45000);
+  assert.ok((await readFile(profile,'utf8')).includes('martrtr/afterglow'));
+  await cdp.click('Remove from library',pm);
+  await cdp.waitText('Cancel',pm);
+  await cdp.click('Remove from library',pm);
+  await eventually(()=>check('!!'+find('button[aria-label="Download Afterglow"]')),'delete exact archive');
+  await cdp.click('Download Afterglow',pm);
+  await cdp.waitText('Manage',pm);
+  await cdp.click('Manage',pm);
+  const themeDigest=await check('document.querySelector(".hub-detail details code")?.textContent');
+  assert.match(themeDigest,/^sha256:[a-f0-9]{64}$/);
+  await cdp.click('Local library',pm);
+  pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages library');
+  await eventually(()=>check(`document.querySelector('.package-table [aria-selected="true"]')
+    ?.dataset.archiveDigests===${JSON.stringify(themeDigest)}`),'exact downloaded archive selected');
+  await openHub();
+  await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);
+  await cdp.click('Download Psychology',pm);
+  await eventually(()=>check('document.querySelector("[data-hub-id] footer")?.innerText.includes("Install")'),'verified extension download',60000);
+  await cdp.click('Manage',pm);
+  await cdp.click('Local library',pm);
+  pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'downloaded extension in Packages');
+  await eventually(()=>cdp.evaluate(`(()=>{
+    const link=[...document.querySelectorAll('.package-details button')]
+      .find(button=>button.textContent.trim().startsWith('Hub · martrtr/memory ·'));
+    if(link)link.click();
+    return !!link;
+  })()`,pm,true),'link to the downloaded listing');
+  pm=await eventually(async()=>(await cdp.panelContexts('.package-hub'))[0],'Hub opened from Packages');
+  await eventually(()=>check('document.querySelector("dialog:modal .hub-identity")?.textContent.includes("martrtr/memory")'),
+    'linked listing open');
+  await cdp.click('Close dialog',pm);
+  await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);
 }

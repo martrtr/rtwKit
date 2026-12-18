@@ -31,6 +31,8 @@
     "packages/ai-provider/**/*.tsx",
     "packages/settings-ui/**/*.ts",
     "packages/settings-ui/**/*.tsx",
+    "packages/studio/**/*.ts",
+    "packages/studio/**/*.tsx",
     "packages/package-manager/**/*.ts",
     "packages/package-manager/**/*.tsx",
     "packages/world-atlas/**/*.ts",

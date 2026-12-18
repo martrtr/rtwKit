@@ -123,7 +123,24 @@ pub struct Card {
     changes: Vec<String>,
 }
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contracts {
+    #[serde(default)]
+    provides: Vec<String>,
+    #[serde(default)]
+    requires: Vec<String>,
+}
+#[derive(Deserialize, Serialize)]
+pub struct Avatar {
+    pub image: Blob,
+    pixelated: bool,
+}
+#[derive(Deserialize, Serialize)]
 pub struct Listing {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Avatar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contracts: Option<Contracts>,
     pub id: String,
     pub card: Card,
     pub platform: String,
@@ -153,8 +170,15 @@ pub fn append(items: &mut Items, page: &Blob, bytes: &[u8]) -> Result<()> {
             return Err("invalid");
         }
         row.file.check(&["rtw"], 256 * 1024 * 1024)?;
+        if let Some(avatar) = &row.avatar {
+            avatar.image.check(&["webp", "png"], 256 * 1024)?;
+        }
         for p in &row.previews {
-            p.check(&["webp", "png"], 4 * 1024 * 1024)?
+            if p.file.ends_with(".webm") || p.file.ends_with(".mp4") {
+                p.check(&["webm", "mp4"], 8 * 1024 * 1024)?;
+            } else {
+                p.check(&["webp", "png"], 4 * 1024 * 1024)?;
+            }
         }
         if items.insert(row.id.clone(), row).is_some() {
             return Err("identity");
@@ -199,6 +223,34 @@ mod tests {
         assert!(parse(&sign(&root), 1).is_err());
         root["source"] = json!("other");
         assert!(matches!(parse(&sign(&root), 1), Err("identity")));
+    }
+    #[test]
+    fn media_files_are_bound_to_their_hash_type_and_size() {
+        let hash = "1".repeat(64);
+        let blob = |ext: &str, size: u64| json!({"digest":format!("sha256:{hash}"),"file":format!("{hash}.{ext}"),"bytes":size});
+        let accepts = |avatar: &str, clip: &str, size: u64| {
+            let page = json!([{
+                "id":"author/item","content":"example.book@1","platform":"any",
+                "card":{"name":"Book","summary":"Story","version":"1.0.0","license":"MIT"},
+                "file":blob("rtw",200),
+                "avatar":{"image":blob(avatar,512),"pixelated":false},
+                "previews":[blob("png",4096),blob(clip,size)]
+            }]);
+            let data = serde_json::to_vec(&page).unwrap();
+            let digest = format!("{:x}", Sha256::digest(&data));
+            let descriptor = Blob {
+                digest: format!("sha256:{digest}"),
+                file: format!("{digest}.json"),
+                bytes: data.len() as u64,
+            };
+            append(&mut Items::new(), &descriptor, &data).is_ok()
+        };
+        assert!(accepts("png", "webm", 8 * 1024 * 1024));
+        assert!(accepts("webp", "mp4", 1000));
+        assert!(!accepts("mp4", "mp4", 1000));
+        assert!(!accepts("png", "../demo.mp4", 1000));
+        assert!(!accepts("png", "webm", 8 * 1024 * 1024 + 1));
+        assert!(!accepts("png", "png", 4 * 1024 * 1024 + 1));
     }
     #[test]
     fn only_fixed_snapshot_and_cdn_redirects() {

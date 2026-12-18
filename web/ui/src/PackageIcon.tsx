@@ -18,8 +18,8 @@ function presentation(domain: DomainClient, digest: string) {
   }
   return result;
 }
-export function PackageIcon({ digest, template, size, client, domain, previewName }: {
-  digest: string; template: boolean; size: number; client: Client | null; domain: DomainClient | null; previewName?:string;
+export function PackageIcon({ digest, size, client, domain, previewName }: {
+  digest: string; size: number; client: Client | null; domain: DomainClient | null; previewName?:string;
 }) {
   const container = useRef<HTMLSpanElement>(null);
   const [image, setImage] = useState<{ digest: string; url: string; blob:Blob; reference:AssetRef; rendering: 'auto' | 'pixelated'; revoke: () => void } | null>(null);
@@ -47,6 +47,6 @@ export function PackageIcon({ digest, template, size, client, domain, previewNam
   const current = image?.digest === digest ? image : null;
   return <span ref={container} className="package-icon" style={{ width: size, height: size }}>
     {current ? <img {...(previewName&&client?previewImageProps(client,{blob:current.blob,reference:current.reference,name:previewName}):{})} src={current.url} alt={previewName??""} style={{ imageRendering: current.rendering }} onError={() => { current.revoke(); setImage(null); }} />
-      : <Icon name={template ? 'world' : 'grid'} size={size} />}
+      : <Icon name="grid" size={size} />}
   </span>;
 }

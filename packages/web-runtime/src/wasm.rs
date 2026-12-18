@@ -13,7 +13,7 @@ use crate::{
     layout::{Layout, RestoreKey, layout_key},
     presentation::{WEB_TARGET, stored_views, view_icon},
     session::{AccessMode, Owner, Ready, ResourceKind as Kind, Resources, Sessions},
-    wire::{self, Call, Handle, Request},
+    wire::{self, Call, Handle, Request, WebSettings},
 };
 wit_bindgen::generate!({path:"../../wit",world:"runtime-provider-task-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
 use exports::rintawa::engine::target_provider::{ComponentDescriptor, Error as TargetError};
@@ -197,6 +197,14 @@ impl Socket {
         true
     }
 }
+const WEB_SETTINGS_KEY: &str = "rintawa.web.settings.v1";
+
+struct WebSettingsChange {
+    request: Request,
+    connection: u64,
+    settings: WebSettings,
+}
+
 struct PromptLink {
     handle: u64,
     channel: String,
@@ -211,6 +219,9 @@ struct State {
     bytes: usize,
     listener: Option<network::Listener>,
     access: AccessMode,
+    configured_port: u16,
+    auto_port_if_busy: bool,
+    web_change: Option<WebSettingsChange>,
     root_task: Option<u64>,
     sockets: HashMap<u64, Socket>,
     sessions: Sessions,
@@ -263,22 +274,37 @@ fn principal_json(principal: &runtime_context::Principal) -> Value {
         "activation": Handle(principal.activation),
     })
 }
+fn read_web_settings() -> WebSettings {
+    if let Some(value) = preferences::get(WEB_SETTINGS_KEY).expect("read Web Runtime settings") {
+        return serde_json::from_str(&value).expect("invalid Web Runtime settings");
+    }
+    let port = preferences::get(crate::WEB_PORT_KEY).expect("read Web Runtime port preference");
+    let access =
+        preferences::get("rintawa.web.access.v1").expect("read Web Runtime access preference");
+    WebSettings {
+        port: crate::web_port(port.as_deref()).expect("invalid Web Runtime port preference"),
+        private_url: AccessMode::parse(access.as_deref())
+            .expect("invalid Web Runtime access preference")
+            == AccessMode::Private,
+        auto_port_if_busy: true,
+    }
+}
+
+fn bind_web_listener(settings: WebSettings) -> Result<network::Listener, network::Error> {
+    match network::listen_loopback(settings.port) {
+        Err(network::Error::Unavailable) if settings.auto_port_if_busy && settings.port != 0 => {
+            network::listen_loopback(0)
+        }
+        result => result,
+    }
+}
 impl exports::rintawa::engine::guest::Guest for Runtime {
     fn register() {}
     fn start() {
         execution_targets::register_target(TARGET).expect("publish web target");
-        let configured =
-            preferences::get(crate::WEB_PORT_KEY).expect("read Web Runtime port preference");
-        let port =
-            crate::web_port(configured.as_deref()).expect("invalid Web Runtime port preference");
-        let access = AccessMode::parse(
-            preferences::get("rintawa.web.access.v1")
-                .expect("read Web Runtime access preference")
-                .as_deref(),
-        )
-        .expect("invalid Web Runtime access preference");
-        let listener = network::listen_loopback(port).unwrap_or_else(|error| {
-            host::log(host::LogLevel::Error, &format!("Cannot listen on 127.0.0.1:{port}: {error:?}. Check port availability or configure another Web Runtime port."));
+        let settings = read_web_settings();
+        let listener = bind_web_listener(settings).unwrap_or_else(|error| {
+            host::log(host::LogLevel::Error, &format!("Cannot listen on 127.0.0.1:{}: {error:?}. Check port availability or configure another Web Runtime port.", settings.port));
             panic!("Web Runtime listener unavailable");
         });
         host::log(
@@ -292,7 +318,13 @@ impl exports::rintawa::engine::guest::Guest for Runtime {
             runtime_tasks::spawn_transport_pump(10).expect("web runtime needs background-task");
         STATE.with_borrow_mut(|state| {
             state.listener = Some(listener);
-            state.access = access;
+            state.access = if settings.private_url {
+                AccessMode::Private
+            } else {
+                AccessMode::Local
+            };
+            state.configured_port = settings.port;
+            state.auto_port_if_busy = settings.auto_port_if_busy;
             state.root_task = Some(task);
         });
     }
@@ -300,6 +332,7 @@ impl exports::rintawa::engine::guest::Guest for Runtime {
         STATE.with_borrow_mut(|state| {
             state.listener = None;
             state.root_task = None;
+            state.web_change = None;
             state.sockets.clear();
             state.sessions = Sessions::default();
             state.retired.clear();
@@ -528,6 +561,29 @@ impl exports::rintawa::engine::task_handler::Guest for Runtime {
                     continue;
                 };
                 let connection = state.sessions.channels[&channel].connection;
+                if let Call::SetWebSettings(settings) = request.call {
+                    if is_shell && state.web_change.is_none() {
+                        // Listener handles and preferences belong to the runtime, not the delegated shell task.
+                        state.web_change = Some(WebSettingsChange {
+                            request,
+                            connection,
+                            settings,
+                        });
+                    } else {
+                        let code = if is_shell {
+                            "limit-exceeded"
+                        } else {
+                            "channel-closed"
+                        };
+                        state.sessions.complete(&channel, &request.id);
+                        state.send(
+                            connection,
+                            wire::failure(&request.id, &channel, code, false),
+                        );
+                    }
+                    continue;
+                }
+
                 let mut resources = std::mem::take(
                     &mut state.sessions.channels.get_mut(&channel).unwrap().resources,
                 );
@@ -1088,8 +1144,12 @@ impl State {
             Call::DeleteWorld(id)=>{host_result(world_sessions::delete(id))?;Value::Null}
             Call::SetActive {world_id,active}=>{host_result(world_sessions::set_active(world_id,*active))?;Value::Null}
             Call::LivePolicy{scope_id,instance_id,component_id}=>serde_json::from_str(&host_result(runtime_policy::live_component_policy(scope_id,instance_id,component_id))?).map_err(|_|Failure::reject("invalid-stored-data"))?,
+            Call::BeginSelection(change)=>json!(Handle(host_result(runtime_policy::begin_selection(change))?)),
+            Call::PollSelection(handle)=>json!(host_result(runtime_policy::poll_selection(handle.0))?),
             Call::ApplyLivePolicy(change)=>{host_result(runtime_policy::apply_live_change(change))?;Value::Null}
             Call::GrantHttpOrigin {scope_id,instance_id,component_id,origin}=>{host_result(runtime_policy::grant_http_origin(scope_id,instance_id,component_id,origin))?;Value::Null}
+            Call::WebSettings => self.web_settings()?,
+            Call::SetWebSettings(_) => return Err(Failure::reject("invalid-request")),
             Call::LauncherSettings=>match host_result(runtime_policy::launcher_settings())?{
                 None=>Value::Null,
                 Some(options)=>json!({"selected":options.selected,"approved":options.approved,"stale":options.stale}),
@@ -1200,7 +1260,127 @@ impl State {
         let first = candidates.next()?;
         candidates.next().is_none().then_some(first)
     }
+    fn web_settings(&self) -> Result<Value, Failure> {
+        let listener = self
+            .listener
+            .as_ref()
+            .ok_or_else(|| Failure::reject("unavailable"))?;
+        Ok(json!({
+            "port": self.configured_port,
+            "actualPort": listener.port,
+            "privateUrl": self.access == AccessMode::Private,
+            "autoPortIfBusy": self.auto_port_if_busy,
+        }))
+    }
+
+    fn apply_web_settings(
+        &mut self,
+        change: &WebSettingsChange,
+        time: u64,
+    ) -> Result<Value, Failure> {
+        let channel = self
+            .sessions
+            .check(&change.request.channel, change.connection, time)
+            .map_err(Failure::reject)?;
+        if !channel.shell || !selected_shell(&channel.owner) {
+            return Err(Failure::reject("channel-closed"));
+        }
+        let listener_port = self
+            .listener
+            .as_ref()
+            .ok_or_else(|| Failure::reject("unavailable"))?
+            .port;
+        let port = change.settings.port;
+        let access = if change.settings.private_url {
+            AccessMode::Private
+        } else {
+            AccessMode::Local
+        };
+        let auto_port_if_busy = change.settings.auto_port_if_busy;
+        if port == self.configured_port
+            && access == self.access
+            && auto_port_if_busy == self.auto_port_if_busy
+        {
+            return Ok(json!({ "changed": false }));
+        }
+
+        let rebind = port != listener_port
+            && (port != self.configured_port
+                || (port != 0 && self.auto_port_if_busy && !auto_port_if_busy));
+        let reconnect = rebind || access != self.access;
+        let bootstrap = if reconnect && access == AccessMode::Private {
+            Some(fresh().map_err(Failure::reject)?)
+        } else {
+            None
+        };
+        let stored = serde_json::to_string(&change.settings)
+            .map_err(|_| Failure::reject("invalid-request"))?;
+        let mut replacement = None;
+        if rebind {
+            replacement = Some(bind_web_listener(change.settings).map_err(
+                |error| match error {
+                    network::Error::PermissionDenied => Failure::reject("permission-denied"),
+                    _ => Failure::reject("web-port-unavailable"),
+                },
+            )?);
+        }
+        if let Err(error) = preferences::set(WEB_SETTINGS_KEY, &stored) {
+            if let Some(listener) = replacement {
+                let _ = network::close(listener.handle);
+            }
+            return Err(error.into());
+        }
+        if let Some(listener) = replacement
+            && let Some(old) = self.listener.replace(listener)
+        {
+            let _ = network::close(old.handle);
+        }
+        self.configured_port = port;
+        self.auto_port_if_busy = auto_port_if_busy;
+        self.access = access;
+        if reconnect {
+            for channel in std::mem::take(&mut self.sessions).channels.into_values() {
+                self.retire(channel.owner, channel.resources);
+            }
+            if let Some(token) = &bootstrap {
+                self.sessions.bootstrap(token.clone(), time);
+            }
+            let previous: Vec<_> = self
+                .sockets
+                .keys()
+                .copied()
+                .filter(|id| *id != change.connection)
+                .collect();
+            for id in previous {
+                self.close_socket(id);
+            }
+            // The response is flushed on this socket, but its session cannot make more requests.
+            if let Some(socket) = self.sockets.get_mut(&change.connection) {
+                socket.closing = true;
+            }
+        }
+        Ok(json!({
+            "changed": reconnect,
+            "actualPort": self.listener.as_ref().map(|listener| listener.port),
+            "bootstrap": bootstrap,
+        }))
+    }
+
     fn tick(&mut self, time: u64) {
+        if let Some(change) = self.web_change.take() {
+            let reply = match self.apply_web_settings(&change, time) {
+                Ok(value) => wire::success(&change.request.id, &change.request.channel, value),
+                Err(error) => wire::failure(
+                    &change.request.id,
+                    &change.request.channel,
+                    &error.code,
+                    error.invoked,
+                ),
+            };
+            self.sessions
+                .complete(&change.request.channel, &change.request.id);
+            self.send(change.connection, reply);
+        }
         let Some(listener) = self.listener.as_ref() else {
             return;
         };

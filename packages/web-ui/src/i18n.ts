@@ -2,6 +2,18 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Apply","Применить","Anwenden","Appliquer","Aplicar","Aplicar","应用","適用"],
+  ["Port","Порт","Port","Port","Puerto","Porta","端口","ポート"],
+  ["Private URL","Приватная ссылка","Privater Link","Lien privé","Enlace privado","Link privado","私密链接","プライベート URL"],
+  ["Current address","Текущий адрес","Aktuelle Adresse","Adresse actuelle","Dirección actual","Endereço atual","当前地址","現在のアドレス"],
+  ["Default port: 44719","Порт по умолчанию — 44719","Standardport: 44719","Port par défaut : 44719","Puerto predeterminado: 44719","Porta padrão: 44719","默认端口：44719","既定のポートは 44719"],
+  ["Choose a port automatically if busy","Выбирать порт автоматически, если занят","Bei belegtem Port automatisch einen anderen wählen","Choisir automatiquement un port si celui-ci est occupé","Elegir un puerto automáticamente si está ocupado","Escolher uma porta automaticamente se estiver ocupada","端口被占用时自动选择其他端口","使用中の場合は自動的に別のポートを選ぶ"],
+  ["New browser sessions need a private launch link.","Для новых сеансов браузера нужна приватная ссылка запуска.","Neue Browsersitzungen benötigen einen privaten Startlink.","Les nouvelles sessions du navigateur nécessitent un lien de démarrage privé.","Las nuevas sesiones del navegador requieren un enlace de inicio privado.","Novas sessões do navegador precisam de um link privado de inicialização.","新浏览器会话需要私密启动链接。","新しいブラウザーセッションにはプライベート起動リンクが必要です。"],
+  ["The port is unavailable. Choose another port.","Порт недоступен. Выберите другой порт.","Der Port ist nicht verfügbar. Wähle einen anderen Port.","Ce port est indisponible. Choisissez-en un autre.","El puerto no está disponible. Elige otro puerto.","A porta não está disponível. Escolha outra porta.","端口不可用。请选择其他端口。","ポートを使用できません。別のポートを選んでください。"],
+
+  ["Install","Установить","Installieren","Installer","Instalar","Instalar","安装","インストール"],
+  ["Install extension","Установить расширение","Erweiterung installieren","Installer l’extension","Instalar extensión","Instalar extensão","安装扩展","拡張機能をインストール"],
+  ["Allow background work to start these components.","Разрешите фоновую работу для запуска этих компонентов.","Zum Starten dieser Komponenten Hintergrundarbeit erlauben.","Autorisez les tâches en arrière-plan pour démarrer ces composants.","Permite tareas en segundo plano para iniciar estos componentes.","Permita tarefas em segundo plano para iniciar estes componentes.","请允许后台任务以启动这些组件。","コンポーネントの起動にはバックグラウンド処理を許可してください。"],
   ["Connect to WebSocket servers","Соединяться с серверами WebSocket","Mit WebSocket-Servern verbinden","Se connecter aux serveurs WebSocket","Conectarse a servidores WebSocket","Conectar a servidores WebSocket","连接 WebSocket 服务器","WebSocket サーバーに接続"],
   ["Allow unencrypted public WebSocket connections","Разрешить публичные подключения WebSocket без шифрования","Unverschlüsselte öffentliche WebSocket-Verbindungen zulassen","Autoriser les connexions WebSocket publiques non chiffrées","Permitir conexiones WebSocket públicas sin cifrar","Permitir conexões WebSocket públicas sem criptografia","允许未加密的公网 WebSocket 连接","暗号化されていない公開 WebSocket 接続を許可"],
   ["Create and read private keys for this component","Создавать и читать собственные секретные ключи компонента","Eigene geheime Schlüssel der Komponente erstellen und lesen","Créer et lire les clés privées de ce composant","Crear y leer claves privadas de este componente","Criar e ler chaves privadas deste componente","创建和读取此组件的私钥","このコンポーネントの秘密鍵を作成・読み取り"],

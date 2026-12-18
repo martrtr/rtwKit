@@ -4,7 +4,7 @@ import { LaunchControls } from './LaunchControls';
 import { Secrets } from './Secrets';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelProps, type IDockviewPanelHeaderProps, type IDockviewHeaderActionsProps, type AddPanelPositionOptions } from 'dockview-react';
-import { BridgeError, RootBridge, resolveView, setActiveLocaleScope, setLocalePreference, normalizeLocale, type View, type ViewState, type RestoreKey, type WorkspaceView, type ComponentReference, type PermissionReview, type AssetRef } from '@rintawa/bridge';
+import { BridgeError, RootBridge, resolveView, setActiveLocaleScope, setLocalePreference, normalizeLocale, type Caller, type View, type ViewState, type RestoreKey, type WorkspaceView, type ComponentReference, type PermissionReview, type AssetRef } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { FileInput, AssetImage, uploadImage, MAX_PREVIEW_BYTES, Button, Dialog, Icon, Input, Notice, Status, formatError, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
@@ -31,8 +31,7 @@ type Template = { digest: string; name: string; description: string; invalidReas
 type TemplateInfo = { components: TemplateComponent[]; composition: { requestedGrants: { slot: string; componentId: string; permission: string }[] }; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 // RootBridge.connect() replaces the address with / during authentication.
 // Remember the runtime-issued shell ID before that happens.
-const watchedShell = import.meta.env.VITE_RTWKIT_WATCH === '1'
-  ? location.pathname.match(/^\/shell\/([^/]+)\//)?.[1] : undefined;
+const loadedShell = location.pathname.match(/^\/shell\/([^/]+)\//)?.[1];
 const SETTINGS_RENDERER = 'rintawa.ui.settings.renderer';
 type Launcher = { views: LauncherItem[]; ready: boolean; onOpen: (view: PanelCandidate, position?: AddPanelPositionOptions) => void; onDragStart: (event: React.DragEvent, view: PanelCandidate) => void; onDragEnd: () => void; onShown:()=>void };
 type Workspace = { settingsIcon?: View['icon']; showingWorldPage: boolean; showTabTitles: boolean; pinnedPanels: ReadonlySet<string>; launcher: Launcher; bridge: RootBridge; entries: Map<string, SavedPanel>; views: View[]; selectedWorld: string | null; initialStates: Map<string, ViewState>; liveWorlds: Set<string>; panelMetadata: Map<string, WorkspaceView> };
@@ -198,11 +197,11 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const catalogWatch=useRef<Observation|null>(null),catalogValue=useRef<{catalog:View[];worlds:World[]}|null>(null);
   useEffect(()=>{
     const watch=observeResource({client:bridge.client,
-      interval: watchedShell ? 1000 : 5000,
+      interval: import.meta.env.VITE_RTWKIT_WATCH === '1' ? 1000 : 5000,
       read:async()=>({catalog:await bridge.list(),worlds:await readHost(bridge,'world-sessions.list-worlds') as World[],initialState:initialized.current?undefined:await bridge.client.getState()}),
       apply:value=>{
-        if (watchedShell && value.catalog.some(view => view.worldId === null && view.id !== watchedShell &&
-          view.provides.some(contract => contract.id === 'rintawa.host.shell' && contract.version === 1 && contract.selected))) {
+        const shell=selectedView(value.catalog,null,'rintawa.host.shell');
+        if (loadedShell && shell && shell.id !== loadedShell) {
           location.replace('/');
           return;
         }
@@ -597,12 +596,35 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   };
   useEffect(()=>bridge.onIntent(async(method,args,source)=>{
     const provides=(id:string)=>source.provides.some(p=>p.id===id&&p.version===1&&p.selected);
+    if (method === 'ui.web-runtime.settings' || method === 'ui.web-runtime.apply') {
+      if (source.worldId !== null || source.restoreKey.componentId !== 'settings')
+        throw new BridgeError('permission-denied','not-started');
+      const shell = await bridge.client.request('runtime-context.selected-providers', { id: 'rintawa.host.shell', version: 1 }) as Caller[];
+      if (shell.length !== 1 || shell[0].instanceId !== source.restoreKey.instanceId)
+        throw new BridgeError('permission-denied','not-started');
+      if (method === 'ui.web-runtime.settings') return bridge.client.request(method,args);
+
+      const result = await bridge.client.request(method,args) as { changed: boolean; actualPort?: number; bootstrap?: string | null };
+      if (!result.changed) return bridge.client.request('ui.web-runtime.settings');
+      const {actualPort, bootstrap} = result;
+      if (typeof actualPort !== 'number' || !Number.isInteger(actualPort) || actualPort < 1 || actualPort > 65535 ||
+          (args.privateUrl ? typeof bootstrap !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(bootstrap) : bootstrap !== null))
+        throw new BridgeError('protocol-error','unknown');
+      const address = new URL(`http://127.0.0.1:${actualPort}/${bootstrap ? '#' + bootstrap : ''}`);
+      if (address.origin === location.origin) {
+        // A fragment-only navigation would leave the old browser bridge mounted.
+        history.replaceState(null, '', address);
+        location.reload();
+      } else {
+        location.replace(address);
+      }
+      return null;
+    }
     if(method==='ui.review-update'){
       if(consentPending.current)throw new BridgeError('limit-exceeded','not-started');
       consentPending.current=true;
       try {
         const review=await inspectUpdate(bridge,source,args);
-        if(!review.rights.some(c=>Object.keys(c.actions).length||c.additional.length))return null;
         const {promise,resolve}=Promise.withResolvers<boolean>();
         const cancel=()=>resolve(false);
         const timer=setTimeout(cancel,100000);
@@ -778,7 +800,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     {updateReview && <UpdatePermissions bridge={bridge} review={updateReview} failed={()=>setError(t('Could not confirm permissions. Check the installed build and its access.'))}/>}
     {permissionRequest && <Permissions bridge={bridge} source={permissionRequest} scopeTitle={permissionRequest.view.worldId ? worlds.find(w => w.worldId === permissionRequest.view.worldId)?.title ?? permissionRequest.view.worldId : tr('Home')} close={closePermissions} />}
     <Dialog open={createOpen} title={tr('Create a world')} onClose={closeCreate}>{creationUnconfirmed?<section><p>{tr('The creation request may already have saved a World. Check its exact identity before creating another.')}</p>{error&&<Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Close and review Worlds')}</Button><Button disabled={busy} onClick={discardCreationReview}>{tr('Discard this review')}</Button><Button className="primary" disabled={busy} onClick={()=>void createWorld()}>{tr('Check created world')}</Button></footer></section>:<form onSubmit={event => { event.preventDefault(); void createWorld(); }}>
-      <label htmlFor="world-template">{tr('Template')}</label><input ref={fileInput} className="template-file" type="file" accept=".rtw" hidden disabled={uploadBusy || busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importTemplate(file); }} /><select id="world-template" value={template} disabled={busy || uploadBusy} onChange={event => { if (event.target.value === '__file__') fileInput.current?.click(); else setTemplate(event.target.value); }}>{!templates.length && <option value="">{tr('No installed templates')}</option>}{templates.map(row => <option key={row.digest} value={row.digest} disabled={!!row.invalidReason}>{row.name}{row.invalidReason ? tr(' · unavailable') : ''}</option>)}<option value="__file__">{tr('From file (.rtw)…')}</option></select>
+      <label htmlFor="world-template">{tr('Template')}</label><input ref={fileInput} className="template-file" type="file" accept=".rtw" hidden disabled={uploadBusy || busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importTemplate(file); }} /><select id="world-template" value={template} disabled={busy || uploadBusy} onChange={event => { if (event.target.value === '__file__') fileInput.current?.click(); else setTemplate(event.target.value); }}>{!templates.length && <option value="">{tr('No installed templates')}</option>}{templates.map(row => <option key={row.digest} value={row.digest} disabled={!!row.invalidReason}>{row.name}{templates.some(other=>other!==row && other.name===row.name) && ' · '+row.digest.slice(7,15)}{row.invalidReason ? tr(' · unavailable') : ''}</option>)}<option value="__file__">{tr('From file (.rtw)…')}</option></select>
       {uploadProgress && <Status>{uploadProgress.startsWith('Uploading template… ')?tr('Uploading template… {percent}%',{percent:parseInt(uploadProgress.slice('Uploading template… '.length),10)}):tr(uploadProgress)}</Status>}
       <label htmlFor="world-name">{tr('World name')}</label><Input id="world-name" value={worldName} onChange={event => setWorldName(event.target.value)} placeholder={tr('Give your world a name')} autoFocus disabled={busy} />
       <label>{tr('Cover (PNG)')}<FileInput accept="image/png" disabled={busy} onChange={event=>setCoverFile(event.target.files?.[0]??null)} /></label>{coverPreview&&coverFile&&<img className="world-cover-preview" src={coverPreview} alt={tr('World cover')} tabIndex={0} onClick={()=>setViewer({preview:{blob:coverFile,name:coverFile.name}})} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setViewer({preview:{blob:coverFile,name:coverFile.name}});}}}/>}

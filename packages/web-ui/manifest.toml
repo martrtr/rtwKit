@@ -24,3 +24,11 @@ kind = "runtime"
 target = "rintawa.runtime.native@1"
 entry = "browser.toml"
 required = false
+
+[[components]]
+id = "settings"
+kind = "ui"
+target = "rintawa.runtime.web-bundle@2"
+entry = "settings-bundle.toml"
+[components.permissions]
+runtime = ["background-task"]

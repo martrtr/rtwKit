@@ -8,13 +8,13 @@ import type { Selection } from './scope';
 import type { Artifact } from './inventory';
 import { t, useLocale } from './i18n';
 import { updateError } from './update-error';
-import { PackageIcon } from './PackageIcon';
+import { PackageIcon } from '@rintawa/ui/package-icon';
 
 type State = { channel:string; kit:Kit|null; checking:boolean; downloading:string|null; received:number; error?:string };
 type Props = {
   client:Client|null; api:DomainClient|null; channel:string; scope:string; title:string; installed:Selection[];
   library:Map<string,Artifact>; disabled:boolean; locked:boolean;
-  refresh:()=>Promise<unknown>; review:(artifact:Artifact,selection:Selection)=>void;
+  refresh:()=>Promise<unknown>; review:(choices:{artifact:Artifact;replacing:Selection}[],target:string)=>Promise<void>;
 };
 
 export function useExtensionUpdates({client,api,channel,scope,title,installed,library,disabled,locked,refresh,review}:Props) {
@@ -42,7 +42,14 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
   const size = (value:number) => new Intl.NumberFormat(locale,{ style:'unit',unit:value<1000000?'kilobyte':'megabyte',maximumFractionDigits:1 })
     .format(value<1000000?value/1000:value/1000000);
 
-  async function run(download?:string[],allow=false) {
+  const confirm=async(changes:typeof rows)=>{
+    setOpen(false);
+    await review(changes.map(({selection,build,cached})=>({replacing:selection,artifact:cached??{
+      digest:build.digest,content:'rintawa.extension@1',name:selection.name,subject:selection.subject,version:build.version,
+    }})),scope);
+  };
+
+  async function run(download?:string[],allow=false,changes?:typeof rows) {
     if (busy || !api || !client) return;
     setBusy(true);
     setError('');
@@ -53,8 +60,9 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
       // Rejoin an admitted transfer after reopening Packages. Never replay a mutation.
       const poll = () => domainRead<State>(api,'extension-updates');
       let result = await poll();
-      const transferring = !!download || !!result.downloading;
-      if (!result.checking && !result.downloading) {
+      const transferring = !!result.downloading;
+      const started = !result.checking && !result.downloading;
+      if (started) {
         result = download ? await api.request<State>('download-extensions',{ scopeId:scope,digests:download })
           : await api.request<State>('check-extensions');
       }
@@ -66,7 +74,9 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
       }
       if (active.current) {
         setState(result);
-        if (transferring) await refresh();
+        if (transferring || (started && download)) await refresh();
+        if (active.current && !locked && changes && download && started && !result.error
+          && result.kit?.commit===kit?.commit) await confirm(changes);
       }
     } catch (failure) {
       if (active.current) setError(failure instanceof Error ? failure.message : String(failure));
@@ -78,7 +88,7 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
   const current = state?.downloading && state.kit?.packages[state.downloading];
   const button = t('Extension updates');
   const badge = (item?:Selection) => {
-    if (!api || (item && !all.rows.some(row=>row.selection.instanceId===item.instanceId))) return null;
+    if (!api || (!item && kit && !all.rows.length && !error && !state?.error) || (item && !all.rows.some(row=>row.selection.instanceId===item.instanceId))) return null;
     const label = item ? t('Update {name}',{name:item.name}) : button;
     const value = item ? 1 : kit ? all.rows.length : error || state?.error ? '!' : '…';
     return <Button className="extension-update-button" title={label} aria-label={label} disabled={disabled}
@@ -102,9 +112,9 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
           : busy && !kit && <Status>{t('Checking for updates…')}</Status>}
         {error || state?.error ? <Status error>{error || updateError(state?.error)}</Status> :
           !busy && kit && !rows.length && <Status>{t('No changes for installed rtwKit extensions.')}</Status>}
-        {open && rows.length>0 && <ul>{rows.map(({selection,build,cached}) =>
+        {open && rows.length>0 && <ul>{rows.map(({selection,build,cached},index) =>
           <li key={selection.instanceId}>
-            <PackageIcon digest={selection.digest} template={false} size={26} client={client} domain={api}/>
+            <PackageIcon digest={selection.digest} size={26} client={client} domain={api}/>
             <div><strong>{selection.name}</strong>
               <div className="kit-build"><span>{selection.version}</span>
                 <code title={selection.digest}>{selection.digest.slice(7,15)}</code>
@@ -112,15 +122,16 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
                 {selection.version!==build.version && <span>{build.version}</span>}
                 <code title={build.digest}>{build.digest.slice(7,15)}</code></div>
             </div>
-            {cached ? <Button disabled={busy||disabled||locked} onClick={()=>{setOpen(false);review(cached,selection);}}>{t('Review')}</Button>
-              : <Button disabled={busy||disabled} aria-label={t('Download {name}',{name:selection.name})} onClick={()=>void run([build.digest])}>
+            {cached ? <Button disabled={busy||disabled||locked} onClick={()=>void confirm([rows[index]])}>{t('Switch version')}</Button>
+              : <Button disabled={busy||disabled} aria-label={t('Download {name}',{name:selection.name})} onClick={()=>void run([build.digest],false,[rows[index]])}>
                 <Icon name="download" size={14}/>{size(build.bytes)}</Button>}
           </li>)}</ul>}
       </div>
-      {(state?.error==='permission' || digests.length>1) && <footer>
+      {(state?.error==='permission' || rows.length>1) && <footer>
         {state?.error==='permission' && <Button onClick={()=>void run(undefined,true)} disabled={busy}>{t('Allow access')}</Button>}
-        {digests.length>1 && <Button className="primary" disabled={busy||disabled} onClick={()=>void run(digests)}>
-          {t('Download all')} · {size(bytes)}</Button>}
+        {rows.length>1 && <Button className="primary" disabled={busy||disabled||locked}
+          onClick={()=>void (digests.length?run(digests,false,rows):confirm(rows))}>
+          {t('Review all updates')}{bytes>0 && ' · '+size(bytes)}</Button>}
       </footer>}
     </Dialog>
   </>;

@@ -7,17 +7,17 @@ import type {Selection} from './scope';
 import {domainRead} from './read';
 
 type State={
-  sequence:string;checking:boolean;error:string|null;
+  sequence:string;checking:boolean;counting:boolean;error:string|null;
   transfer:{id:string;received:number}|null;
   outcome:{id:string;digest:string;error:string|null}|null;
 };
 type Input={
   client:Client|null;api:DomainClient|null;library:Map<string,Artifact>;
-  selections:Selection[];refresh:()=>Promise<unknown>;
+  selections:Selection[];refresh:()=>Promise<unknown>;browse:boolean;
 };
 
-export function useHub({api,client,library,selections,refresh}:Input) {
-  const [open,setOpen]=useState(false);
+export function useHub({api,client,library,selections,refresh,browse}:Input) {
+  const [detail,setDetail]=useState<string|null>(null);
   const [snapshot,setSnapshot]=useState<Snapshot>({rows:[],platform:''});
   const [state,setState]=useState<State|null>(null);
   const [error,setError]=useState('');
@@ -30,11 +30,11 @@ export function useHub({api,client,library,selections,refresh}:Input) {
   const known=useMemo(()=>Array.from(library.values()).some(a=>a.hubId),[library]);
   useEffect(()=>()=>stop.current?.abort(),[]);
   useEffect(()=>{
-    if(api && (open || known) && !checked.current){
+    if(api && (browse || known) && !checked.current){
       checked.current=true;
       void run();
     }
-  },[api,open,known]);
+  },[api,browse,known]);
 
   async function run(row?:Listing,allow=false){
     if(!api || !client || running.current)return;
@@ -50,7 +50,8 @@ export function useHub({api,client,library,selections,refresh}:Input) {
       const poll=()=>domainRead<State>(api,'hub-status',{},signal);
       let current=await poll();
       const transferring=!!current.transfer || !!row;
-      if(!current.checking && !current.transfer){
+      const started=!current.checking && !current.transfer;
+      if(started){
         current=row?await api.request<State>('download-hub',{id:row.id,digest:row.file.digest},signal)
           :await api.request<State>('check-hub',{},signal);
       }
@@ -67,6 +68,8 @@ export function useHub({api,client,library,selections,refresh}:Input) {
         if(!signal.aborted)setSnapshot(next);
       }
       setError(current.outcome?.error || current.error || '');
+      return !signal.aborted && started && row && current.outcome?.id===row.id
+        && current.outcome.digest===row.file.digest && !current.outcome.error;
     }catch(failure){
       if(!signal.aborted){
         setError(failure instanceof Error?failure.message:'network');
@@ -77,5 +80,22 @@ export function useHub({api,client,library,selections,refresh}:Input) {
       if(!signal.aborted)setBusy(false);
     }
   }
-  return {open,setOpen,items,count,error,busy,state,run};
+  async function providers(){
+    if(!api)return [];
+    const status=()=>domainRead<State>(api,'hub-status');
+    let current=await status();
+    if(current.sequence==='0' && !current.checking){
+      await run();
+      current=await status();
+    }
+    const deadline=Date.now()+5000;
+    while((current.checking || current.counting) && Date.now()<deadline){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      current=await status();
+    }
+    if(current.sequence==='0')return [];
+    const next=await readCatalog(after=>domainRead<Page>(api,'hub-page',{sequence:current.sequence,after}));
+    return next.rows.filter(row=>row.platform==='any'||row.platform===next.platform);
+  }
+  return {detail,setDetail,items,count,error,busy,state,run,providers};
 }

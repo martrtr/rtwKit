@@ -70,7 +70,7 @@ pub struct Hub {
     outcome: Option<Value>,
     previews: BTreeMap<String, Value>,
     queue: VecDeque<Blob>,
-    images: Vec<(Blob, Image)>,
+    media: Vec<(Blob, Media)>,
     counts: Option<(u32, Document)>,
     downloads: BTreeMap<String, u64>,
 }
@@ -99,7 +99,7 @@ impl Hub {
         Ok(())
     }
     pub fn status(&self) -> Value {
-        json!({"sequence":self.sequence.to_string(),"checking":self.refresh.is_some(),
+        json!({"sequence":self.sequence.to_string(),"checking":self.refresh.is_some(),"counting":self.counts.is_some(),
             "error":self.error,"outcome":self.outcome,
             "transfer":self.transfer.as_ref().map(|(id,d)|json!({"id":id,"received":d.received}))})
     }
@@ -115,7 +115,8 @@ impl Hub {
             std::ops::Bound::Excluded(after.unwrap_or_default()),
             std::ops::Bound::Unbounded,
         )) {
-            let data = json!(row);
+            let mut data = json!(row);
+            data["downloads"] = json!(self.downloads.get(&row.file.digest));
             size += data.to_string().len() + 1;
             if size > 54 * 1024 {
                 next = last;
@@ -177,14 +178,19 @@ impl Hub {
         let p = self
             .items
             .get(id)
-            .and_then(|r| r.previews.iter().find(|p| p.digest == digest))
+            .and_then(|r| {
+                r.previews
+                    .iter()
+                    .chain(r.avatar.iter().map(|a| &a.image))
+                    .find(|p| p.digest == digest)
+            })
             .ok_or("invalid")?;
         if let Some(reference) = self.previews.get(digest) {
             return Ok(reference.clone());
         }
         if self.queue.len() < 32
             && !self.queue.iter().any(|q| q.digest == digest)
-            && !self.images.iter().any(|(p, _)| p.digest == digest)
+            && !self.media.iter().any(|(p, _)| p.digest == digest)
         {
             self.queue.push_back(p.clone());
         }
@@ -200,7 +206,7 @@ impl Hub {
                     self.items = std::mem::take(&mut refresh.items);
                     self.refresh = None;
                     self.queue.clear();
-                    self.images.clear();
+                    self.media.clear();
                     self.previews.clear();
                     self.downloads.clear();
                     self.counts = Document::get(github::counts(1)).ok().map(|d| (1, d));
@@ -225,17 +231,17 @@ impl Hub {
             }
         }
         // Leave capacity for the package, release checks and application update.
-        if self.images.len() < 3
+        if self.media.len() < 3
             && let Some(p) = self.queue.pop_front()
         {
-            match Image::new(&p) {
-                Ok(job) => self.images.push((p, job)),
+            match Media::new(&p) {
+                Ok(job) => self.media.push((p, job)),
                 Err(_) => {
                     self.previews.insert(p.digest, Value::Null);
                 }
             }
         }
-        self.images.retain_mut(|(p, job)| match job.poll(p) {
+        self.media.retain_mut(|(p, job)| match job.poll(p) {
             Ok(None) => true,
             result => {
                 self.previews.insert(
@@ -276,6 +282,10 @@ impl Hub {
         };
         Ok(())
     }
+    pub fn contains(&self, id: &str) -> bool {
+        self.items.contains_key(id)
+    }
+
     pub fn metrics(&self, ids: Vec<String>, social: &mut social::Social) -> Result<Value> {
         if ids.len() > 48 {
             return Err("invalid");
@@ -287,31 +297,36 @@ impl Hub {
         let mut rows = BTreeMap::new();
         for id in ids {
             let item = self.items.get(&id).ok_or("stale-release")?;
-            rows.insert(id.clone(),json!({"downloads":self.downloads.get(&item.file.digest),
-                "likes":social.reactions.likes(&id),"liked":enabled && social.likes.contains(&id),"owned":enabled && social.installed.contains(&id)}));
+            rows.insert(
+                id.clone(),
+                json!({"downloads":self.downloads.get(&item.file.digest),
+                "likes":social.reactions.likes(&id),"liked":enabled && social.likes.contains(&id)}),
+            );
         }
-        Ok(json!({"rows":rows,"enabled":enabled,"failed":social.failed}))
+        Ok(json!({"rows":rows,"enabled":enabled}))
     }
 }
 
-struct Image {
+struct Media {
     request: Request,
     handle: u64,
     hash: Sha256,
     range: String,
 }
-impl Drop for Image {
+impl Drop for Media {
     fn drop(&mut self) {
         let _ = asset_store::cancel_upload(self.handle);
     }
 }
-impl Image {
+impl Media {
     fn new(p: &Blob) -> Result<Self> {
         let request = Request::get(github::object(&p.file), Some((0, p.bytes)))?;
-        let media = if p.file.ends_with(".png") {
-            "image/png"
-        } else {
-            "image/webp"
+        let media = match p.file.rsplit_once('.').map(|(_, ext)| ext) {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            Some("mp4") => "video/mp4",
+            Some("webm") => "video/webm",
+            _ => return Err("invalid"),
         };
         let handle = asset_store::begin_upload(media, p.bytes).map_err(|_| "permission")?;
         Ok(Self {

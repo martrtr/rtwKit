@@ -20,9 +20,16 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = {
     'web-runtime': {'runtime': ['background-task', 'loopback-listen']},
-    'web-ui': {'shell': ['background-task', 'world-session-read', 'composition-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read']},
+    'web-ui': {'shell': ['background-task', 'world-session-read', 'composition-read', 'world-session-write', 'runtime-policy-write', 'secret-manage', 'asset-read', 'asset-import'], 'home': ['background-task', 'world-session-read', 'asset-read'], 'settings': ['background-task']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
-    'package-manager': {'ui': ['background-task'], 'backend': ['background-task'], 'settings': ['background-task']},
+    'package-manager': {
+        "backend": ["background-task", "composition-read", "composition-write",
+                    "runtime-policy-read", "world-session-read", "world-session-write",
+                    "asset-import", "native-action", "http-request",
+                    "websocket-connect", "component-secret"],
+        "ui": ["background-task", "asset-read"], "hub": ["background-task", "asset-read"],
+        "settings": ["background-task"],
+    },
     'ai-provider': {'backend': ['background-task', 'shared-credential-read'], 'settings': ['background-task', 'secret-prompt', 'credential-manage']},
     'translator': {'backend': ['background-task', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], 'settings': ['background-task', 'credential-manage']},
 }
@@ -213,7 +220,7 @@ def build_kit(core, kit, selected=None):
 
     if selected is None:
         # The template embeds these packages, not the independent Host shell or manager.
-        template_sources = {name: artifacts[name] for name in expected if name not in ('web-ui.rtw', 'package-manager.rtw')}
+        template_sources = {name: artifacts[name] for name in expected if name not in ('web-ui.rtw', 'package-manager.rtw', 'studio.rtw')}
         template_key = fingerprint([template_sources, digest(core),
                                     {name: files.get(name) for name in ('scripts/build-roleplay-template.py', 'scripts/roleplay_seed.py')}])
         if not valid('TextRoleplay.rtw', template_key):

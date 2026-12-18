@@ -10,6 +10,7 @@
     "./editor-messages": "./src/locales/editor.ts",
     "./style.css": "./src/style.css",
     "./i18n": "./src/i18n.ts",
+    "./package-icon": "./src/PackageIcon.tsx",
     "./packages": "./src/packages.ts",
     "./actions": "./src/actions.ts",
     "./contributions": "./src/contributions.ts",

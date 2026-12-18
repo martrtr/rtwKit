@@ -1006,6 +1006,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rintawa-studio-extension"
+version = "0.1.0"
+dependencies = [
+ "rintawa-guest-sdk",
+ "serde",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "rintawa-tavern"
 version = "0.1.0"
 dependencies = [

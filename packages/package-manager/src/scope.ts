@@ -1,6 +1,6 @@
 import type { AssetRef } from '@rintawa/bridge';
 
-export type Selection = { subject:string; slot:string|null; name:string; version:string|null; digest:string; enabled:boolean; instanceId:string; scopeId:string; important?:string[] };
+export type Selection = { local?:boolean; subject:string; slot:string|null; name:string; version:string|null; digest:string; enabled:boolean; instanceId:string; scopeId:string; important?:string[] };
 export type World = { worldId:string; title:string; cover?:AssetRef|null; active:boolean; pendingActive:boolean|null };
 export type BaselineStatus = {message:string;restartToken:string|null};
 type Read = <T>(method:string,args?:Record<string,unknown>) => Promise<T>;

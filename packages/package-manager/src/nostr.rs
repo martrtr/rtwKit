@@ -1,5 +1,4 @@
-//! Public RTW Hub state. Only Packages' own verified install receipts can
-//! contribute IDs. A matching name in the local library proves nothing.
+//! Public RTW Hub state. Installation receipts and explicit reactions are independent.
 use k256::schnorr::SigningKey;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

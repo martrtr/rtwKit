@@ -6,19 +6,44 @@ updates for installed rtwKit extensions.
 
 ## RTW Hub
 
-Select a target in Packages and open **Hub**. Search by name, author or tag,
+Open the **Hub** tab in the main menu and search by name, author or tag,
 switch between the grid and list, and open a card for screenshots, changes,
 license and exact digest. The [catalog](https://github.com/martrtr/rtw-hub)
 is authenticated with a pinned Ed25519 key. Packages checks the signed
 sequence, page hashes, file sizes and SHA-256 before trusting a download.
 If a refresh fails, the last verified catalog stays visible for this session.
 
-**Download** adds an RTW to the local library. **Install** opens permission
-review for the current target. **Create World** opens the template chooser.
+Local edits and Hub releases with the same extension manifest ID share a
+version picker. Open a Hub card to see other builds in the library. When the
+catalog is loaded, the package details also link back to matching Hub cards.
+Give an independent fork its own ID. A matching ID alone never counts as a
+verified download. When your development provider reports the exact installed
+build as local, Packages hides release update prompts for that build. You can
+still select a release in the version picker. The provider shares manifest IDs
+and hashes with Packages and keeps project paths private.
+
+Cards show the listing avatar or a local package icon. Open a card for screenshots
+and choose **Load video** to fetch a clip. Playback uses the browser's native controls.
+
+**Download** stores a verified RTW locally. World templates appear below the
+Worlds in the Packages sidebar. Select a template to create a new World. **Manage** opens the
+target picker, version controls and **Remove from library**. The Host refuses
+to delete builds still referenced by a World, template or profile. **Install** opens the destination picker. Choose **General** or a saved World before reviewing permissions. Stop a running World before installing there.
+If several named copies exist, select the exact copy in **Installed** and
+choose the downloaded version there. **Create World** checks the template's
+exact Host requirements. If a required build is inactive, use **Show in library**
+to enable it or switch to it in General before creating the World.
 Other content stays in the library until a compatible tool uses it. A theme
-download does not change your appearance. The Hub arrow counts changes to
-builds acquired from that listing. Installing, switching versions and
-granting access always need separate review.
+download does not change your appearance. **Update available** filters the
+catalog to newer builds from listings you downloaded. Changes to the selected build require confirmation.
+
+Extensions may declare exact versioned contracts in `contracts.json` at the
+archive root. For example, `{"provides":["example.story@1"],"requires":["rintawa.character@2"]}`.
+Packages checks the selected scope and proposed builds first. For missing
+contracts, review the suggested providers from the library and Hub, ranked
+by available GitHub request counts. Choose another provider if desired.
+All additional builds and permissions appear in one confirmation. A disabled
+copy stays disabled. Enable it separately to make its contracts available.
 
 GitHub reports download requests for the current file. Range requests can
 count more than once. A dash means no verified count is available.
@@ -26,7 +51,11 @@ count more than once. A dash means no verified count is available.
 Settings → Package Manager → RTW Hub controls Nostr statistics. The default
 is on. Hub installs and likes are public under a persistent local pseudonym.
 Turning this off stops publishing and cannot remove copies on relays.
-The backend needs `websocket-connect` and `component-secret` for this feature.
+You can like any listed item before downloading. The desktop kit grants
+`websocket-connect` and `component-secret` at installation. For an existing
+installation with missing access, review **Packages → General → Packages →
+Permissions**.
+Relay failures are shown separately and retried automatically.
 Local imports, the recommended kit and its updates do not create Hub receipts.
 When sharing is enabled, opening the Hub requests up to 500 recent public
 snapshots from nos.lol. Likes count the latest valid signed snapshot per
@@ -36,7 +65,7 @@ not activated it. Disable sharing before downloading to keep this private.
 
 Build with `bash packages/package-manager/build.sh`. Initial bootstrap uses the
 existing CLI: install the RTW, grant `background-task` to its `ui`, and grant its
-backend the runtime permissions declared in `manifest.toml` except optional `native-action`, `http-request`, `websocket-connect` and `component-secret`. The running Host applies
+backend the runtime permissions declared in `manifest.toml` including `http-request`, `websocket-connect` and `component-secret` for online features. The running Host applies
 the saved selection through its baseline lifecycle.
 Select **Allow access** to review the manager’s permissions together. You can
 approve them here or remember them for this build in Home and all Worlds.
@@ -60,15 +89,17 @@ updates Rintawa. Changing the branch can offer older versions.
 
 Packages compares exact hashes, including builds with the same version number.
 An entry means the published build differs. Switching from a custom or local
-build can replace your changes. Select a size to download one archive, or
-**Download all** to fetch the missing builds for this scope. Downloads go to
-the local library. They do not change any selection.
+build can replace your changes. Select the size to download a single archive,
+or **Review all updates** to fetch all missing builds for this scope. The
+shell then shows the exact changes. **Cancel** leaves the downloads in the
+library. **Switch version** saves the selection and approved grants together
+before startup. Stop a running World before switching its extensions.
 
-Choose **Review** and check the digest and requested permissions before
-**Switch version**. Stop a running World before switching its extensions.
-Existing Worlds keep their own selections. For an active Host extension, the
-Web UI lists any additional runtime permissions. Select them individually or
-choose **Allow all additional permissions**. They start unchecked.
+Select extra runtime permissions individually or choose **Allow all additional
+permissions**. They start unchecked. Allow background work for components
+that request it before starting them. To grant missing access for an installed
+build, select **Permissions** in its details. The review requires matching
+versions of Core, Web Runtime and Web UI.
 
 **Keep permissions** is checked by default when a component has approved
 native actions, including the Packages action for updating Rintawa. It rebinds
@@ -173,6 +204,6 @@ with their digest selected. This action creates nothing and approves nothing unt
 the user submits that chooser. Packages keeps its own isolated view and privileges.
 Reference: https://prismlauncher.org/wiki/help-pages/loader-mods/
 
-In General Settings, Package Manager stores the automatic cleanup preference (enabled by default). The Host manager periodically removes older unreferenced extension builds using Core’s exact-digest deletion operation. It retains the newest locally published build of each package and any build still in use.
+In General Settings, Package Manager stores the automatic cleanup preference (enabled by default). The Host manager periodically removes older unreferenced extension builds using Core’s exact-digest deletion operation. It retains the newest local build and the newest verified build from each Hub item for that package, plus all builds still in use.
 
 The Host inventory marks packages that provide recovery-critical UI roles using the active role and the installed web bundle declarations. Native providers can advertise their offline advisory role with an optional root-level `recovery-roles.toml` containing a `roles` list. Supported native roles are `rintawa.packages` and `rintawa.runtime.web-bundle@2`.

@@ -1,0 +1,7 @@
+entry = "web/settings.html"
+title = "Web UI"
+launchable = false
+
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"id":"web-ui","title":"Web UI","order":10,"scope":"global"}'

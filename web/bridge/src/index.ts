@@ -837,11 +837,11 @@ export class RootBridge {
       return null;
     }
     if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.review-update', 'ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set'].includes(method)) {
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.review-update', 'ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set', 'ui.web-runtime.settings', 'ui.web-runtime.apply'].includes(method)) {
       const catalog = await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');
-      if (method === 'ui.review-update' && !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
+      if ((method === 'ui.review-update' || method === 'ui.web-runtime.apply') && !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
       if (method === 'ui.views') {
         if (Object.keys(args).length) throw new BridgeError('invalid-request', 'not-started');
         return catalog.filter(v => v.worldId === source.worldId);

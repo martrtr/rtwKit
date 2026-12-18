@@ -12,7 +12,7 @@ export function hasInstallation(previous:Selection[] | undefined, installed:Sele
 
 export function extensionChanges(kit:Kit | null, installed:Selection[], library:Map<string,Artifact>) {
   const rows = installed.flatMap(selection => {
-    if (!kit || !Object.hasOwn(kit.packages,selection.subject)) return [];
+    if (selection.local || !kit || !Object.hasOwn(kit.packages,selection.subject)) return [];
     const build = kit.packages[selection.subject];
     if (build.digest === selection.digest) return [];
     const item = library.get(build.digest);

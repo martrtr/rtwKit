@@ -14,7 +14,7 @@ use std::{
 wit_bindgen::generate!({path:"../../wit",world:"task-runtime-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
 use rintawa::engine::{
     artifact_store, asset_store, composition, preferences, registration, runtime_policy,
-    runtime_tasks, scoped_composition, world_sessions,
+    runtime_tasks, scoped_composition, scoped_runtime_policy, world_sessions,
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
 const APPLICATION_UPDATE: &str = "rintawa.application.replace";
@@ -45,7 +45,7 @@ struct State {
     policy_check: u64,
     cleanup_at: u64,
     cleanup_cursor: Option<String>,
-    cleanup_seen: BTreeSet<String>,
+    cleanup_seen: BTreeSet<(String, Option<String>)>,
     cleanup_pending: VecDeque<String>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
@@ -67,6 +67,12 @@ enum Call {
     },
     HubPreview {
         id: String,
+        digest: String,
+    },
+    Contracts {
+        digest: String,
+    },
+    DeleteArchive {
         digest: String,
     },
     HubMetrics {
@@ -105,6 +111,7 @@ enum Call {
     SetHubStatistics {
         enabled: bool,
     },
+    RetryHubSync,
     SetHubLike {
         id: String,
         enabled: bool,
@@ -132,11 +139,8 @@ enum Call {
         digest: String,
         content: Option<String>,
     },
-    Select {
+    RuntimeGrants {
         scope_id: String,
-        digest: String,
-        slot: Option<String>,
-        replacing: Option<String>,
     },
     SetEnabled {
         scope_id: String,
@@ -376,11 +380,15 @@ impl State {
             return;
         };
         let next = (rows.len() == 16).then(|| rows.last().unwrap().key.clone());
+        // A local test build must not evict the latest verified Hub version.
+        let Ok(origins) = hub::receipts() else { return };
         for row in rows {
             if row.error.is_none()
                 && row.content.as_deref() == Some("rintawa.extension@1")
                 && let (Some(subject), Some(digest)) = (row.subject, row.digest)
-                && !self.cleanup_seen.insert(subject)
+                && !self
+                    .cleanup_seen
+                    .insert((subject, origins.get(&digest).cloned()))
             {
                 self.cleanup_pending.push_back(digest);
             }
@@ -417,7 +425,7 @@ impl State {
             call,
             Call::Settings
                 | Call::SetHubStatistics { .. }
-                | Call::SetHubLike { .. }
+                | Call::RetryHubSync
                 | Call::SetAutoCleanup { .. }
                 | Call::CheckApplicationUpdate { .. }
                 | Call::InstallApplicationUpdate { .. }
@@ -425,11 +433,35 @@ impl State {
         );
         let sibling = owner.instance_id == context.principal.instance_id;
         let allowed = match &call {
+            Call::Presentation { .. } if !sibling => {
+                context.world_id.is_none() && runtime_context::selected_providers("rintawa.development",1)
+                    .is_ok_and(|providers| matches!(providers.as_slice(), [p] if p.instance_id==owner.instance_id))
+            }
             Call::ApplicationBadge => {
                 context.world_id.is_none()
                     && runtime_context::selected_providers("rintawa.host.shell", 1)
                         .is_ok_and(|v| v.len() == 1 && same(&v[0], owner))
             }
+            _ if sibling && owner.component_id == "hub" => matches!(
+                call,
+                Call::Describe
+                    | Call::Inventory { .. }
+                    | Call::Selections { .. }
+                    | Call::Presentation { .. }
+                    | Call::CheckHub
+                    | Call::HubStatus
+                    | Call::HubPage { .. }
+                    | Call::HubPreview { .. }
+                    | Call::HubMetrics { .. }
+                    | Call::DownloadHub { .. }
+                    | Call::DeleteArchive { .. }
+                    | Call::Settings
+                    | Call::RetryHubSync
+                    | Call::SetHubLike { .. }
+                    | Call::Contracts { .. }
+                    | Call::Inspect { .. }
+                    | Call::RuntimeGrants { .. }
+            ),
             _ if settings_call => {
                 sibling && matches!(owner.component_id.as_str(), "settings" | "ui")
             }
@@ -456,6 +488,24 @@ impl State {
             }
             Call::HubStatus => Ok(self.hub.status()),
             Call::HubPage { sequence, after } => Ok(self.hub.page(&sequence, after)?),
+            Call::Contracts { digest } => {
+                match artifact_store::read_rtw_file(&digest, "contracts.json", 8192) {
+                    Ok(bytes) => serde_json::from_slice::<crate::hub::Contracts>(&bytes)
+                        .map(|value| json!(value))
+                        .map_err(|_| "invalid-contracts".into()),
+                    Err(artifact_store::FileError::NotFound) => Ok(json!({})),
+                    Err(artifact_store::FileError::Unavailable) => Err("unavailable".into()),
+                    Err(_) => Err("invalid-contracts".into()),
+                }
+            }
+            Call::DeleteArchive { digest } => match artifact_store::delete_artifact(&digest) {
+                Ok(()) | Err(artifact_store::DeleteError::NotFound) => {
+                    self.social.changed();
+                    Ok(Value::Null)
+                }
+                Err(artifact_store::DeleteError::InUse) => Err("archive-in-use".into()),
+                Err(e) => Err(error(e)),
+            },
             Call::HubMetrics { ids } => Ok(self.hub.metrics(ids, &mut self.social)?),
             Call::HubPreview { id, digest } => Ok(self.hub.preview(&id, &digest)?),
             Call::DownloadHub { id, digest } => {
@@ -520,22 +570,50 @@ impl State {
             Call::Settings => {
                 let value = preferences::get("auto-cleanup").map_err(error)?;
                 let host_scope = context.world_id.is_none();
+                let hub_statistics = host_scope && social::enabled();
+                let hub_missing_access = if hub_statistics {
+                    scoped_runtime_policy::list_components("host")
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|policy| {
+                            policy.instance_id == context.principal.instance_id
+                                && policy.component_id == context.principal.component_id
+                        })
+                        .map(|policy| {
+                            ["websocket-connect", "component-secret"]
+                                .into_iter()
+                                .filter(|permission| {
+                                    !policy.granted.iter().any(|grant| grant == *permission)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    vec![]
+                };
                 Ok(json!({
                     "channel":updates::selected_channel(),
                     "updates":self.updates.as_ref().map(updates::Updates::status),
                     "autoCleanup":value.as_deref()!=Some("false"),
                     "cleanupAvailable":host_scope,
-                    "hubStatistics":host_scope && social::enabled(),
-                    "hubItems":self.social.installed.union(&self.social.likes).collect::<Vec<_>>(),
-                    "hubLikes":self.social.likes,
-                    "hubFailed":self.social.failed
+                    "hubStatistics":hub_statistics,
+                    "hubMissingAccess":hub_missing_access
                 }))
             }
             Call::SetHubStatistics { enabled } => {
                 self.social.set_enabled(enabled)?;
                 Ok(Value::Null)
             }
+            Call::RetryHubSync => {
+                if social::enabled() {
+                    self.social.retry();
+                }
+                Ok(Value::Null)
+            }
             Call::SetHubLike { id, enabled } => {
+                if !self.hub.contains(&id) {
+                    return Err("stale-release".into());
+                }
                 self.social.like(id, enabled)?;
                 Ok(Value::Null)
             }
@@ -697,40 +775,19 @@ impl State {
                 if content.as_deref() == Some("rintawa.world-template@1") {
                     let descriptor = world_sessions::template_info(&digest).map_err(error)?;
                     let value: Value = serde_json::from_str(&descriptor).map_err(error)?;
-                    return Ok(
-                        json!({"name":value["name"],"version":null,"subject":null,"components":[]}),
-                    );
+                    return Ok(json!({"hostRequirements":value["hostRequirements"]}));
                 }
                 let info = runtime_policy::inspect_artifact(&digest).map_err(error)?;
                 Ok(
                     json!({"subject":info.subject,"name":info.name,"version":info.version,"components":info.components.into_iter().map(|c|json!({"componentId":c.component_id,"requested":c.requested})).collect::<Vec<_>>()}),
                 )
             }
-            Call::Select {
-                scope_id,
-                digest,
-                slot,
-                replacing,
-            } => {
+            Call::RuntimeGrants { scope_id } => {
                 check_scope(&scope_id, true)?;
-                if let Some(previous) = replacing {
-                    let info = runtime_policy::inspect_artifact(&digest).map_err(error)?;
-                    if !scoped_composition::list_activations(&scope_id)
-                        .map_err(error)?
-                        .iter()
-                        .any(|a| {
-                            a.slot == slot && a.subject == info.subject && a.digest == previous
-                        })
-                    {
-                        return Err(
-                            "The saved configuration changed. Select the package again.".into()
-                        );
-                    }
-                }
-                Ok(selection(
-                    scoped_composition::select_artifact(&scope_id, &digest, slot.as_deref(), None)
-                        .map_err(error)?,
-                ))
+                let rows = scoped_runtime_policy::list_components(&scope_id).map_err(error)?;
+                Ok(Value::Array(rows.into_iter().filter(|c| !c.granted.is_empty()).map(|c|
+                    json!({"instanceId":c.instance_id,"componentId":c.component_id,"granted":c.granted})
+                ).collect()))
             }
             Call::SetEnabled {
                 scope_id,

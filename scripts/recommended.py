@@ -12,7 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 local = runpy.run_path(str(ROOT / "scripts/local-run.py"))
-WEB = {"rintawa.web.port.v1": "0", "rintawa.web.access.v1": "private"}
+WEB = {"rintawa.web.access.v1": "private"}
 
 
 def revision(directory):
@@ -20,16 +20,7 @@ def revision(directory):
 
 
 def assemble(core, artifacts, output, core_commit, platform, channel):
-    # Local development deliberately leaves Package Manager permissions interactive.
-    # The installer reviews the signed selection before initializing a new Home.
     grants = dict(local["BASELINE"])
-    grants["package-manager"] = {
-        "backend": ["background-task", "composition-read", "composition-write",
-                    "runtime-policy-read", "world-session-read", "world-session-write",
-                    "asset-import", "native-action", "http-request",
-                    "websocket-connect", "component-secret"],
-        "ui": ["background-task", "asset-read"], "settings": ["background-task"],
-    }
     packages = []
     files = json.loads((artifacts / "sources.json").read_text())["artifacts"]
     output.mkdir(parents=True, exist_ok=True)

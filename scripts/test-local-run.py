@@ -185,6 +185,13 @@ class LocalRunTests(unittest.TestCase):
         stored.write_bytes(path.read_bytes())
         return digest
 
+    def test_packages_has_network_and_signing_access_at_bootstrap(self):
+        manifest = tomllib.loads((local.ROOT / 'packages/package-manager/manifest.toml').read_text())
+        backend = next(c for c in manifest['components'] if c['id'] == 'backend')
+        rights = set(local.BASELINE['package-manager']['backend'])
+        self.assertTrue({'http-request', 'websocket-connect', 'component-secret'} <= rights)
+        self.assertTrue(rights <= set(backend['permissions']['runtime']))
+
     def test_shared_catalog_owners_are_available_in_general_settings(self):
         for slug in ('ai-provider', 'translator'):
             with self.subTest(slug=slug):

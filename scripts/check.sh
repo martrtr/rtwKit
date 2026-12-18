@@ -15,7 +15,7 @@ bash scripts/scan-secrets.sh
 
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-tavern -p rintawa-translator -p rintawa-events -p rintawa-initiative -p rintawa-execution -p rintawa-narrative-policy -p rintawa-narrative-direction -p rintawa-inference-provider -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -p rintawa-world-discovery -- -D warnings
+cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-tavern -p rintawa-translator -p rintawa-events -p rintawa-initiative -p rintawa-execution -p rintawa-narrative-policy -p rintawa-narrative-direction -p rintawa-inference-provider -p rintawa-studio-extension -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -p rintawa-world-discovery -- -D warnings
 cargo test --locked --workspace --all-features
 for example in examples/*/Cargo.toml; do
     cargo check --locked --target wasm32-unknown-unknown --target-dir "$repository_root/target" --manifest-path "$example"
@@ -45,6 +45,7 @@ bash packages/narrative-direction/build.sh
 bash packages/ai-provider/build.sh
 
 bash packages/package-manager/build.sh
+bash packages/studio/build.sh
 
 bash packages/world-atlas/build.sh
 bash packages/memory/build.sh
