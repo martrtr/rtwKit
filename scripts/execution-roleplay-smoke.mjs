@@ -13,7 +13,7 @@ const root=await mkdtemp(join(process.env.RTWKIT_EVIDENCE_ROOT??tmpdir(),'execut
 console.log('EVIDENCE',root);
 const checks=[],requests=[],analysisRequests=[],timeline=[],counts=new Map(),held=new Map();
 const image64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=';
-// A valid multi-megabyte PNG exercises the cached asset transfer, not just cache lookup.
+// A valid multi-megabyte PNG exercises the chunked media transfer, not just cache lookup.
 const logo=await readFile(new URL('../web/ui/src/brand-logo.png',import.meta.url));
 const padding=Buffer.concat([Buffer.from('tEXtComment\0'),Buffer.alloc(4*1024*1024,65)]);
 const chunkLength=Buffer.alloc(4),chunkCrc=Buffer.alloc(4);
@@ -164,7 +164,7 @@ async function freshWorld(){
 try{
  const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
- install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
+ install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  world=await freshWorld();
@@ -264,7 +264,7 @@ try{
   await mutate(narrator,np,'begin-finalize',{});
   const roles=await nc('get-roles');assert.deepEqual((await ac('get',{itemId:roles.narratorId})).profile.portrait,portrait);
   await cdp.evaluate(`document.querySelector('[aria-label="Open world Imported artwork"]').click()`);
-  await cdp.splitPanel('Characters');
+  await cdp.openPanel('Characters');
   await eventually(async()=>{for(const frame of await cdp.panelContexts('.characters'))if(await cdp.evaluate(`Array.from(document.querySelectorAll('.character-portrait')).some(img=>img.complete&&img.naturalWidth>0)`,frame))return true;return false;},'Character portrait paints',30000);
   checks.push('Real PNG imports all 89 openings, finalizes with portrait; asset upload roundtrip and World/Character images paint');
  } else {
@@ -590,8 +590,10 @@ try{
   assert.deepEqual((await cc('recent',{conversationId:newIds[0]})).items.at(-1).message.attachments,[files[0]]);
   assert.deepEqual((await cc('recent',{conversationId})).items.at(-1).message.attachments,[files[1]]);
   checks.push('Fork edit replaces attachment snapshot without mutating original');
-  await cdp.selectConversation('Edited attachments',frame);
-  await cdp.selectConversation('Native story',frame);
+  // Edits can only be selected on the message, not as another chat.
+  await cdp.click('Next version',frame);
+  await eventually(()=>cdp.evaluate(`document.querySelector('.version-controls span')?.textContent==='2 / 2'&&!document.querySelector('.message-markdown video')`,frame),'edited message without the original video');
+  await cdp.click('Previous version',frame);
   await eventually(()=>cdp.evaluate(`document.querySelector('video[aria-label="remote video"]')?.src===${JSON.stringify(firstVideoUrl)}`,frame),'same cached video object URL across chat switching',30000);
   assert.equal(remoteVideoRequests,1);
   checks.push('Reopening a conversation reuses the decoded video Blob, not only the disk reference');
@@ -607,20 +609,30 @@ try{
   await eventually(()=>cdp.evaluate('document.querySelector(".reply-preview .message-markdown strong")?.textContent==="Live bold"',frame),'live semantic Markdown',60000);
   await eventually(()=>cdp.evaluate(`document.querySelector('.reply-preview img[alt="cached stream"]')?.naturalWidth>0`,frame),'cached remote image renders before reply completion',30000);
   assert.equal(remoteImageRequests,1,'streaming cached media does not access HTTP');
-  emit(held.get('markdown-stream'),'**\n\n- streamed item',true);held.delete('markdown-stream');
+  emit(held.get('markdown-stream'),'**\n\nThe *guide* said «Welcome».\n\n- streamed item',true);held.delete('markdown-stream');
   await eventually(()=>cdp.evaluate('!document.querySelector(".reply-preview")&&Array.from(document.querySelectorAll(".message-markdown li")).some(e=>e.textContent==="streamed item")',frame),'canonical formatted reply replaces streaming preview',60000);
   assert.equal(remoteImageRequests,1,'unrelated stream updates do not re-fetch cached images');
   checks.push('Streaming Markdown and cached images render before completion and transition to the same saved response');
   const roleplayColors=[];
   for(const mode of ['light','dark']){
-   await cdp.openSettingsSection('Appearance','general');
-   const appearance=await eventually(async()=>(await cdp.panelContexts('.settings-general'))[0],'appearance panel',30000);
+   await cdp.click('Worlds');
+   await cdp.manageSection('Appearance');
+   const appearance=await eventually(async()=>(await cdp.panelContexts('.appearance #settings-theme'))[0],'appearance panel',30000);
    await cdp.evaluate(`(()=>{const e=document.querySelector('#settings-theme');e.value=${JSON.stringify(mode)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`,appearance);
    await eventually(()=>cdp.evaluate(`document.documentElement.style.colorScheme===${JSON.stringify(mode)}`),'shell theme',30000);
-   await cdp.click('Close dialog');
+   await cdp.click('Worlds');
+   await cdp.openWorld('Markdown attachments');
+   await cdp.openPanel('Chat');
    frame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'visible themed Chat',30000);
    await eventually(()=>cdp.evaluate(`document.documentElement.style.colorScheme===${JSON.stringify(mode)}&&!!document.querySelector('.message-markdown li')`,frame),'formatted Chat at selected theme',30000);
-   const colors=await cdp.evaluate(`(()=>{const em=document.querySelector('.message-markdown em'),speech=document.querySelector('.message-markdown .rtw-dialogue'),prose=em.closest('p');const token=name=>{const probe=document.createElement('span');probe.style.color='var('+name+')';prose.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color;};return {plain:getComputedStyle(prose).color,italic:getComputedStyle(em).color,speech:getComputedStyle(speech).color,expectedItalic:token('--rtw-roleplay-emphasis'),expectedSpeech:token('--rtw-roleplay-dialogue')};})()`,frame);
+   const colors=await cdp.evaluate(`(()=>{const em=document.querySelector('.message:not([data-role=user]) .message-markdown em'),prose=em.closest('p'),speech=prose.querySelector('.rtw-dialogue');const token=name=>{const probe=document.createElement('span');probe.style.color='var('+name+')';prose.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color;};return {plain:getComputedStyle(prose).color,italic:getComputedStyle(em).color,speech:getComputedStyle(speech).color,expectedItalic:token('--rtw-roleplay-emphasis'),expectedSpeech:token('--rtw-roleplay-dialogue')};})()`,frame);
+   // Authored user bubbles use on-primary on a solid primary background.
+   assert.ok(await cdp.evaluate(`(()=>{
+     const bubble=document.querySelector('.message[data-role=user] .message-markdown em').closest('.message-body');
+     const probe=document.createElement('span');probe.style.color='var(--rtw-on-accent)';bubble.append(probe);
+     const ink=getComputedStyle(probe).color;probe.remove();
+     return ['em','.rtw-dialogue'].every(selector=>getComputedStyle(bubble.querySelector(selector)).color===ink);
+   })()`,frame));
    assert.equal(colors.italic,colors.expectedItalic);assert.equal(colors.speech,colors.expectedSpeech);assert.equal(new Set([colors.plain,colors.italic,colors.speech]).size,3);
    roleplayColors.push({mode,...colors});
    const shot=await cdp.call('Page.captureScreenshot',{format:'png'});await writeFile(join(root,mode+'-markdown.png'),Buffer.from(shot.data,'base64'));
@@ -628,7 +640,7 @@ try{
   assert.notEqual(roleplayColors[0].italic,roleplayColors[1].italic);assert.notEqual(roleplayColors[0].speech,roleplayColors[1].speech);await writeFile(join(root,'roleplay-colors.json'),JSON.stringify(roleplayColors,null,2));
   await cdp.call('Emulation.setDeviceMetricsOverride',{width:430,height:720,deviceScaleFactor:1,mobile:false});
   await eventually(()=>cdp.evaluate('innerWidth<=430',frame),'narrow Chat viewport',10000);
-  if(await cdp.evaluate('document.querySelector(".chat").dataset.open==="true"',frame))await cdp.click('Toggle conversations',frame);
+  if(await cdp.evaluate('!!document.querySelector(".chat-drawer.right[open]")',frame))await cdp.click('Close',frame);
   await eventually(()=>cdp.evaluate('(()=>{const t=document.querySelector(".transcript");return t&&t.clientWidth>0&&t.scrollWidth<=t.clientWidth+1})()',frame),'no horizontal transcript overflow at narrow width',10000);
   const narrow=await cdp.call('Page.captureScreenshot',{format:'png'});await writeFile(join(root,'narrow-markdown.png'),Buffer.from(narrow.data,'base64'));
   await cdp.call('Emulation.clearDeviceMetricsOverride');
@@ -647,10 +659,10 @@ try{
     await cdp.click('Close dialog',provider);
     await cdp.click('Close dialog');
     checks.push('AI provider icon opens root preview from sandboxed picker without selecting provider');
-    await cdp.click('New World');
+    await cdp.click('New World');await cdp.chooseTemplate('blank');
     await eventually(()=>cdp.evaluate("!!document.querySelector('dialog:modal input[accept=\"image/png\"]')"),'world creation cover input');
     await cdp.evaluate(`(()=>{const input=document.querySelector('dialog:modal input[accept="image/png"]'),transfer=new DataTransfer();transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image64)}),c=>c.charCodeAt(0))],'cover.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,undefined,true);
-    await eventually(()=>cdp.evaluate("document.querySelector('.world-cover-preview')?.naturalWidth>0"),'world cover preview');
+    await eventually(()=>cdp.evaluate("document.querySelector('.world-cover-preview img')?.naturalWidth>0"),'world cover preview');
     await cdp.evaluate("document.querySelector('.world-cover-preview').click()",undefined,true);
     await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-popup:modal img')?.naturalWidth>0"),'world creation cover viewer');
     await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
@@ -664,22 +676,23 @@ try{
   await eventually(async()=>!(await admin('ui.list')).some(row=>row.worldId===world),'World stopped',30000);
   await admin('world-sessions.set-active',{worldId:world,active:true});
   channels.delete(String(world)+'Chat');
-  const cachedChat=await channel('Chat',world);
-  const cacheIndex=await call(cachedChat,cp,'cached-media',{});
-  assert.ok(cacheIndex.some(row=>row.reference.mediaType==='image/png'&&/^[0-9a-f]{64}$/.test(row.urlHash)));
-  assert.ok(cacheIndex.some(row=>row.reference.mediaType==='video/webm'));
-  const cached=await call(cachedChat,cp,'begin-media',{url:origin+'/chat-fixture.png'});
-  assert.equal(cached.status,'ready');assert.ok(cached.reference.digest);assert.equal(remoteImageRequests,1);
-  const cachedVideo=await call(cachedChat,cp,'begin-media',{url:origin+'/chat-fixture.webm'});assert.equal(cachedVideo.status,'ready');assert.equal(cachedVideo.reference.mediaType,'video/webm');assert.equal(remoteVideoRequests,1);
-  const handle=await rpc(cachedChat,'asset-store.open-asset',{reference:cached.reference}),chunks=[];
-  const started=performance.now();
-  try {
-    let remaining=Number(cached.reference.size);
-    while(remaining){const bytes=Buffer.from(await rpc(cachedChat,'asset-store.read-asset',{handle,maximumBytes:Math.min(512*1024,remaining)}),'base64');assert.ok(bytes.length>0);remaining-=bytes.length;chunks.push(bytes);}
-  } finally {await rpc(cachedChat,'asset-store.close-asset',{handle});}
-  assert.deepEqual(Buffer.concat(chunks),remoteImage);assert.equal(chunks.length,Math.ceil(remoteImage.length/(512*1024)));
-  console.log('CACHED_MEDIA_TRANSFER',remoteImage.length,'bytes',chunks.length,'reads',Math.round(performance.now()-started),'ms');
-  checks.push('Remote image reference is persisted and returned without HTTP after World restart');
+  await channel('Chat',world);
+  const cachedBytes=await cdp.evaluate(`(async()=>{
+    const db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open('rintawa-ui-cache');
+      req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    try{
+      const read=db.transaction('bodies').objectStore('bodies').getAll();
+      const blobs=await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)});
+      return Promise.all(blobs.map(async b=>[b.type,b.size,Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer()))).join('.')]));
+    }finally{db.close()}
+  })()`,undefined,true);
+  const hash=Array.from(await crypto.subtle.digest('SHA-256',remoteImage).then(b=>new Uint8Array(b))).join('.');
+  assert.ok(cachedBytes.some(([type,size,h])=>type==='image/png'&&size===remoteImage.length&&h===hash));
+  assert.ok(cachedBytes.some(([type])=>type==='video/webm'));
+  assert.equal(remoteImageRequests,1);assert.equal(remoteVideoRequests,1);
+  checks.push('Remote media stays in the browser cache across World restart, separate from exportable attachments');
   await admin('world-sessions.set-active',{worldId:world,active:false});
   await eventually(async()=>!(await admin('ui.list')).some(row=>row.worldId===world),'World stopped after cache check',30000);
   const exported=join(root,'AttachmentExport.rtw');cli('world-export',world,exported);
@@ -794,16 +807,15 @@ try{
   await cdp.openPanel('Characters');
   const characterFrame=await eventually(async()=>(await cdp.panelContexts('.characters'))[0],'Characters master-detail');
   await eventually(()=>cdp.evaluate("(()=>{const b=[...document.querySelectorAll('.character-card-toggle')].find(b=>b.querySelector('strong')?.textContent==='Automatic NPC');if(!b)return false;b.click();return true})()",characterFrame),'select Automatic NPC');
-  await cdp.click('Psychology',characterFrame);
-  const psychologyFrame=await eventually(async()=>(await cdp.panelContexts('.psychology-dashboard'))[0],'contributed Psychology frame',30000);
-  await cdp.waitText('Arousal',psychologyFrame);
-  // Roleplay's initial Chat launch can focus another dock after opening Characters.
-  await cdp.openPanel('Characters');
-  await eventually(()=>cdp.evaluate("[...document.querySelectorAll('.psy-navigation button')].some(b=>b.getClientRects().length>0)",psychologyFrame),'visible Psychology tab',30000);
+  await cdp.click('Emotions',characterFrame);
+  const moodFrame=await eventually(async()=>(await cdp.panelContexts('.mood-plot'))[0],'emotions',30000);
+  await cdp.waitText('Arousal',moodFrame);
   await writeFile(join(root,'psychology-before-tabs.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
-  await cdp.click('Memory',psychologyFrame);
-  await cdp.waitText('I remember the silver ring.',psychologyFrame);
-  await cdp.click('Overview',psychologyFrame);
+  await cdp.click('Memory',characterFrame);
+  const recordsFrame=await eventually(async()=>(await cdp.panelContexts('.memory-recollections'))[0],'memories',30000);
+  await cdp.waitText('I remember the silver ring.',recordsFrame);
+  await cdp.click('Links',characterFrame);
+  const psychologyFrame=await eventually(async()=>(await cdp.panelContexts('.relationship-panel'))[0],'relationships',30000);
   await cdp.click('World',psychologyFrame);
   await eventually(()=>cdp.evaluate(`!!document.querySelector('svg[aria-label="World relationship network"]')`,psychologyFrame),'World graph');
   await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
@@ -825,7 +837,7 @@ try{
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...dragEnd,button:'left',buttons:1},psychologyFrame.sessionId);
   await eventually(async()=>{const p=await nodeBox();return Math.hypot(p.x-dragEnd.x,p.y-dragEnd.y)<3;},'dragged node follows pointer');
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...dragEnd,button:'left',clickCount:1},psychologyFrame.sessionId);
-  assert.equal(await cdp.evaluate("document.querySelector('.character-card-toggle.selected strong')?.textContent",characterFrame),'Automatic NPC');
+  assert.equal(await cdp.evaluate("document.querySelector('.character-identity h2')?.textContent",characterFrame),'Automatic NPC');
   await pause(3200);
   const zoomAnchor=await nodeBox();
   const graphWidth=()=>cdp.evaluate("document.querySelector('.graph-node circle[pointer-events=all]').getBoundingClientRect().width",psychologyFrame);
@@ -847,7 +859,7 @@ try{
   const q=box.model.content,point={x:(q[0]+q[4])/2,y:(q[1]+q[5])/2};
   await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1},psychologyFrame.sessionId);
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1},psychologyFrame.sessionId);
-  await eventually(()=>cdp.evaluate(`document.querySelector('.character-card-toggle.selected strong')?.textContent===${JSON.stringify(playerName)}`,characterFrame),'graph click selects player in character list',15000);
+  await eventually(()=>cdp.evaluate(`document.querySelector('.character-identity h2')?.textContent===${JSON.stringify(playerName)}`,characterFrame),'graph click selects player in character list',15000);
   const playerPsychology=await eventually(async()=>{
    for(const frame of await cdp.panelContexts('.player-relationships')){
     if(await cdp.evaluate("!!document.querySelector('.graph-edge[aria-label=\"Automatic NPC toward Morgan\"]')",frame))return frame;
@@ -1003,14 +1015,14 @@ try{
  await cdp.click('Continue',liveFrame);
  await cdp.waitText('CANCEL_VISIBLE_PREFIX continued.',liveFrame);
  await eventually(()=>cdp.evaluate('!document.querySelector("[data-testid=reply-live]")',liveFrame),'resume committed',30000);
- const versionId=await cdp.evaluate('document.querySelector(".version-history").value',liveFrame);
+ const versionId=await cdp.evaluate('document.querySelector(".chat.thread").dataset.conversationId',liveFrame);
  const resumed=await cc('recent',{conversationId:versionId});
  assert.equal(resumed.conversation.version.parent,conversationId);
  assert.equal(resumed.items.length,stoppedRows.length);
  assert.equal(resumed.items.at(-1).attribution.actorId,stoppedRows.at(-1).attribution.actorId);
  assert.equal(resumed.items.at(-1).message.text,'CANCEL_VISIBLE_PREFIX continued.');
  await cdp.click('Previous version',liveFrame);
- await eventually(()=>cdp.evaluate('document.querySelector(".version-history").value',liveFrame).then(id=>id===conversationId),'restored interrupted version');
+ await eventually(()=>cdp.evaluate('document.querySelector(".chat.thread").dataset.conversationId',liveFrame).then(id=>id===conversationId),'restored interrupted version');
  checks.push('Continue completes the same actor message and the previous version preserves the interrupted prefix');
  const cancelled=await appendCase('stop-routing');
  const cancelling=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:configuration.profileId,inputSchema:configuration.inputSchema,input:{config:configuration.config,request:{conversationId,trigger:{kind:'message',messageId:cancelled.messageId}}}});

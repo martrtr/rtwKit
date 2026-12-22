@@ -5,6 +5,9 @@ import {editorMessages} from '@rintawa/ui/editor-messages';
 
 export const messages = catalogFromRows([
   ...editorMessages,
+  ["Location background","Фон локации","Ortshintergrund","Fond du lieu","Fondo del lugar","Fundo do local","地点背景","場所の背景"],
+  ["Remove background","Убрать фон","Hintergrund entfernen","Retirer le fond","Eliminar fondo","Remover fundo","移除背景","背景を削除"],
+  ["Choose a PNG, JPEG or WebP up to 64 MiB.","Выберите PNG, JPEG или WebP до 64 МиБ.","PNG, JPEG oder WebP bis 64 MiB wählen.","PNG, JPEG ou WebP de 64 Mio maximum.","PNG, JPEG o WebP de hasta 64 MiB.","PNG, JPEG ou WebP de até 64 MiB.","选择不超过 64 MiB 的 PNG、JPEG 或 WebP。","64 MiB 以下の PNG、JPEG、WebP を選択。"],
   ["Save or cancel your changes to this note first.","Сначала сохраните или отмените правки этой заметки.","Änderungen zuerst speichern oder verwerfen.","Enregistrez ou annulez d’abord les modifications.","Primero guarda o cancela los cambios.","Salve ou cancele as alterações primeiro.","请先保存或取消此笔记的更改。","先にこのメモの変更を保存または破棄してください。"],
   ["Applied to {done} of {total}.","Изменено {done} из {total}.","{done} von {total} geändert.","{done} sur {total} modifiés.","{done} de {total} actualizados.","{done} de {total} alterados.","已更新 {done}/{total}。","{total} 件中 {done} 件を更新しました。"],
   ["The result is not confirmed. Reload the lorebook.","Результат не подтверждён. Обновите лорбук.","Ergebnis unbestätigt. Lorebuch neu laden.","Résultat non confirmé. Rechargez le livre.","Resultado sin confirmar. Recarga el libro.","Resultado não confirmado. Recarregue o livro.","结果未确认，请重新加载世界书。","結果を確認できません。再読み込みしてください。"],

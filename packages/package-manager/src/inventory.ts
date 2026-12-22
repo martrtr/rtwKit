@@ -18,3 +18,16 @@ export async function readInventory(read: (after: string | null) => Promise<Page
   } while (after);
   return [...items.values()];
 }
+
+// Same retention groups as cleanup_step. A template or an invalid row is never a candidate.
+export function olderBuilds(items: Artifact[], used: Set<string>) {
+  const newest = new Set<string>();
+  return items.filter(item => {
+    if (item.error || item.content !== 'rintawa.extension@1' || !item.subject ||
+        !/^sha256:[a-f0-9]{64}$/.test(item.digest)) return false;
+    const group = JSON.stringify([item.subject, item.hubId ?? null]);
+    if (newest.has(group)) return !used.has(item.digest);
+    newest.add(group);
+    return false;
+  });
+}

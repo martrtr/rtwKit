@@ -2,6 +2,19 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Color style","Стиль палитры","Farbstil","Style de couleur","Estilo de color","Estilo de cor","配色风格","配色スタイル"],
+  ["All themes", "Все темы", "All themes", "All themes", "All themes", "All themes", "All themes", "All themes"],
+  ["Overview","Обзор","Übersicht","Aperçu","Resumen","Visão geral","概览","概要"],
+  ["Quick access","Быстрый доступ","Schnellzugriff","Accès rapide","Acceso rápido","Acesso rápido","快捷访问","クイックアクセス"],
+  ["Sunset","Закат","Abendrot","Crépuscule","Ocaso","Pôr do sol","日落","夕暮れ"],
+  ["Mint","Мята","Minze","Menthe","Menta","Menta","薄荷","ミント"],
+  ["Twilight","Сумерки","Dämmerung","Nuit","Crepúsculo","Crepúsculo","暮色","薄明"],
+  ["Orbit · Light", "Орбита · Светлая", "Orbit · Light", "Orbit · Light", "Orbit · Light", "Orbit · Light", "Orbit · Light", "Orbit · Light"],
+  ["Orbit · Dark", "Орбита · Тёмная", "Orbit · Dark", "Orbit · Dark", "Orbit · Dark", "Orbit · Dark", "Orbit · Dark", "Orbit · Dark"],
+  ["Interface", "Интерфейс", "Interface", "Interface", "Interface", "Interface", "Interface", "Interface"],
+  ["Manage", "Управление", "Manage", "Manage", "Manage", "Manage", "Manage", "Manage"],
+  ["Find a setting", "Найти настройку", "Find a setting", "Find a setting", "Find a setting", "Find a setting", "Find a setting", "Find a setting"],
+  ["No results", "Ничего не найдено", "No results", "No results", "No results", "No results", "No results", "No results"],
   ["CSS snippets", "CSS-сниппеты", "CSS-Snippets", "Extraits CSS", "Fragmentos CSS", "Trechos de CSS", "CSS 片段", "CSS スニペット"],
   ["New snippet", "Новый сниппет", "Neues Snippet", "Nouvel extrait", "Nuevo fragmento", "Novo trecho", "新建片段", "新しいスニペット"],
   ["Snippet name", "Имя сниппета", "Snippet-Name", "Nom de l’extrait", "Nombre del fragmento", "Nome do trecho", "片段名称", "スニペット名"],
@@ -20,8 +33,6 @@ export const messages = catalogFromRows([
   ["Could not update CSS snippets.", "Не удалось обновить CSS-сниппеты.", "CSS-Snippets konnten nicht aktualisiert werden.", "Impossible de mettre à jour les extraits CSS.", "No se pudieron actualizar los fragmentos CSS.", "Não foi possível atualizar os trechos de CSS.", "无法更新 CSS 片段。", "CSS スニペットを更新できませんでした。"],
   ["A CSS snippet can be up to 1 MiB.", "Размер CSS-сниппета — до 1 МиБ.", "Ein CSS-Snippet darf höchstens 1 MiB groß sein.", "Un extrait CSS peut peser jusqu’à 1 Mio.", "Un fragmento CSS puede ocupar hasta 1 MiB.", "Um trecho CSS pode ocupar até 1 MiB.", "CSS 片段最大为 1 MiB。", "CSS スニペットの上限は 1 MiB です。"],
   ["Could not read the CSS file.", "Не удалось прочитать файл CSS.", "Die CSS-Datei konnte nicht gelesen werden.", "Impossible de lire le fichier CSS.", "No se pudo leer el archivo CSS.", "Não foi possível ler o arquivo CSS.", "无法读取 CSS 文件。", "CSS ファイルを読み込めませんでした。"],
-  ["Tab styles", "Стиль вкладок", "Tab-Design", "Style des onglets", "Estilo de las pestañas", "Estilo das abas", "标签页样式", "タブのスタイル"],
-  ["Show icons instead of tab names", "Показывать иконки вместо названий вкладок", "Symbole statt Tab-Namen anzeigen", "Afficher les icônes à la place des noms des onglets", "Mostrar iconos en lugar de nombres de pestañas", "Mostrar ícones em vez dos nomes das abas", "用图标替代标签页名称", "タブ名の代わりにアイコンを表示"],
   ["AMOLED black", "Чёрная (AMOLED)", "AMOLED-Schwarz", "Noir AMOLED", "Negro AMOLED", "Preto AMOLED", "AMOLED 纯黑", "AMOLED ブラック"],
   ["Appearance", "Оформление", "Erscheinungsbild", "Apparence", "Apariencia", "Aparência", "外观", "外観"],
   ["Language", "Язык", "Sprache", "Langue", "Idioma", "Idioma", "语言", "言語"],

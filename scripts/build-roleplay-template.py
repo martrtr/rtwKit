@@ -40,8 +40,8 @@ CONTRACTS["translator"] = "rintawa.translation"
 POINTS["translator"] = "rintawa/translation/v1"
 CONTRACTS["world-atlas"] = "rintawa.world-atlas"
 POINTS["world-atlas"] = "rintawa/world-atlas/v1"
-CONTRACTS.update({"narrative-policy":"rintawa.execution-policy","narrative-direction":"rintawa.direction","memory":"rintawa.memory","scenes":"rintawa.scenes","world-discovery":"rintawa.discovery"})
-POINTS.update({"memory":"rintawa/memory/v1","scenes":"rintawa/scenes/v2","world-discovery":"rintawa/discovery/v1"})
+CONTRACTS.update({"narrative-policy":"rintawa.execution-policy","narrative-direction":"rintawa.direction","memory":"rintawa.memory","scenes":"rintawa.scenes"})
+POINTS.update({"memory":"rintawa/memory/v1","scenes":"rintawa/scenes/v2"})
 
 
 def archive_entry(name: str, data: bytes) -> tuple[zipfile.ZipInfo, bytes]:
@@ -80,7 +80,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
                character_expressions=False, custom_expressions=()) -> tuple[dict, dict[str, bytes]]:
     scenes = True  # Every stock conversation has a persistent editable scene.
     packages = {}
-    optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes),("world-discovery",world_atlas), ("events", events or initiative), ("initiative", initiative)] if enabled)
+    optional = tuple((slug, f"rintawa.rtwkit.{slug}") for slug, enabled in [("world-atlas",world_atlas),("memory",memory),("scenes",scenes), ("events", events or initiative), ("initiative", initiative)] if enabled)
     sources = SOURCES + optional
     domains = DOMAIN + tuple(slug for slug,_ in optional)
     for slug, expected_id in sources:

@@ -2,6 +2,20 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Location", "Локация", "Location", "Location", "Location", "Location", "Location", "Location"],
+  ["No location", "Без локации", "No location", "No location", "No location", "No location", "No location", "No location"],
+  ["Participants", "Участники", "Participants", "Participants", "Participants", "Participants", "Participants", "Participants"],
+  ["Find a character", "Найти персонажа", "Find a character", "Find a character", "Find a character", "Find a character", "Find a character", "Find a character"],
+  ["The narrator and player are always available.", "Рассказчик и игрок всегда доступны.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available."],
+  ["Chat name", "Название чата", "Chat name", "Chat name", "Chat name", "Chat name", "Chat name", "Chat name"],
+  ["Save", "Сохранить", "Save", "Save", "Save", "Save", "Save", "Save"],
+  ["Start a conversation or send an empty message for the narrator’s turn.", "Начните разговор или отправьте пустое сообщение для хода рассказчика.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn."],
+  ["Empty chat", "Пустой чат", "Empty chat", "Empty chat", "Empty chat", "Empty chat", "Empty chat", "Empty chat"],
+  ["More options", "Дополнительно", "More options", "More options", "More options", "More options", "More options", "More options"],
+  ["Scene library", "Библиотека сцен", "Scene library", "Scene library", "Scene library", "Scene library", "Scene library", "Scene library"],
+  ["Save participants", "Сохранить состав", "Save participants", "Save participants", "Save participants", "Save participants", "Save participants", "Save participants"],
+  ["Context changed. Reopen the scene to edit the latest version.", "Состав изменился. Откройте сцену заново, чтобы увидеть новую версию.", "Context changed. Reopen the scene to edit the latest version.", "Context changed. Reopen the scene to edit the latest version.", "Context changed. Reopen the scene to edit the latest version.", "Context changed. Reopen the scene to edit the latest version.", "Context changed. Reopen the scene to edit the latest version.", "Context changed. Reopen the scene to edit the latest version."],
+
   ["Add", "Добавить", "Hinzufügen", "Ajouter", "Añadir", "Adicionar", "添加", "追加"],
   ["Add an item by ID", "Добавить предмет по ID", "Objekt per ID hinzufügen", "Ajouter un objet par ID", "Añadir objeto por ID", "Adicionar item por ID", "按 ID 添加项目", "ID で項目を追加"],
   ["Add item", "Добавить предмет", "Objekt hinzufügen", "Ajouter un objet", "Añadir objeto", "Adicionar item", "添加项目", "項目を追加"],
@@ -40,7 +54,6 @@ export const messages = catalogFromRows([
   ["Save scene", "Сохранить сцену", "Szene speichern", "Enregistrer la scène", "Guardar escena", "Salvar cena", "保存场景", "シーンを保存"],
   ["Scene changed while reading; waiting for current context.", "Сцена изменилась во время загрузки. Ожидание нового контекста.", "Szene beim Laden geändert. Der aktuelle Kontext wird erwartet.", "La scène a changé pendant la lecture. Attente du contexte actuel.", "La escena cambió durante la lectura. Esperando el contexto actual.", "A cena mudou durante a leitura. Aguardando o contexto atual.", "读取期间场景已改变。正在等待当前上下文。", "読み込み中にシーンが変わりました。現在のコンテキストを待っています。"],
   ["Scene description", "Описание сцены", "Szenenbeschreibung", "Description de la scène", "Descripción de la escena", "Descrição da cena", "场景描述", "シーンの説明"],
-  ["Scene editor", "Редактор сцен", "Szeneneditor", "Éditeur de scènes", "Editor de escenas", "Editor de cenas", "场景编辑器", "シーンエディター"],
   ["Scene name", "Название сцены", "Szenenname", "Nom de la scène", "Nombre de la escena", "Nome da cena", "场景名称", "シーン名"],
   ["Scene selection saved.", "Выбор сцен сохранён.", "Szenenauswahl gespeichert.", "Sélection des scènes enregistrée.", "Selección de escenas guardada.", "Seleção de cenas salva.", "场景选择已保存。", "シーンの選択を保存しました。"],
   ["Scenes", "Сцены", "Szenen", "Scènes", "Escenas", "Cenas", "场景", "シーン"],

@@ -41,6 +41,10 @@ export function observeResource<T>({ client, points = [], resource, read, apply,
       if (closed) return;
       failures = Math.min(failures + 1, 5);
       blockedUntil = performance.now() + Math.min(30000, 250 * 2 ** failures) * (1 + Math.random() * .2);
+      // Keep an explicit refresh pending during the first automatic retry.
+      // Short provider startup gaps should not publish a failure before the
+      // panel has had a chance to read its data. Closing cancels the timer.
+      if (failures === 1 && error instanceof Error && 'code' in error && error.code === 'unavailable') return;
       current?.reject(error); current = undefined;
       failed(error);
     } finally {

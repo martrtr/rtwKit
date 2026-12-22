@@ -8,7 +8,8 @@ import {installDesktop,openBrowser} from './launcher-fixture.mjs';
 import {eventually,pause,redact} from './browser-driver.mjs';
 
 const root=await mkdtemp(join(tmpdir(),'rtw-hub-'));
-const {core,home,cli,manager,runtime}=await installDesktop(root);
+const {core,home,cli,manager,runtime,install}=await installDesktop(root);
+install('settings-ui',{settings:['background-task'],appearance:['background-task']});
 const offline=process.argv.includes('--offline');
 const group=['character','narrator','chat','scenes','memory'];
 if(offline){
@@ -39,18 +40,19 @@ try{
   cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;
   await cdp.waitShell();
   await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.home-apps button')]
-    .map(button=>button.textContent.trim()).filter(title=>['Hub','Packages'].includes(title)).sort().join(',')==='Hub,Packages'`),
-    'separate Hub and Packages tabs');
-  await cdp.click('Packages');
+    .map(button=>button.textContent.trim()).filter(title=>['Hub','Manage','Packages'].includes(title)).sort().join(',')==='Hub,Manage'`),
+    'Hub and Manage in global navigation');
+  await cdp.manageSection('Packages');
   pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages');
   assert.equal(await cdp.evaluate('!!document.querySelector(".hub-switch, .package-hub")',pm),false);
   if(offline){
-    await cdp.waitText('Local library',pm);
-    await cdp.evaluate('document.querySelector(".scope-worlds button").click()',pm);
-    await eventually(()=>cdp.evaluate('!!document.querySelector(".scope-worlds button.active")',pm),'World selected');
-    await cdp.evaluate('document.querySelector(".package-tabs button:last-child").click()',pm);
+    await cdp.waitText('Packages',pm);
+    await cdp.evaluate('document.querySelector(".packages>.manage-scope").click()',pm);
+    await cdp.evaluate(`document.querySelector('.scope-panel [data-scope^="world:"]').click()`,pm);
+    await eventually(()=>cdp.evaluate('document.querySelector(".packages>.manage-scope").dataset.local==="true"',pm),'World selected');
     await cdp.waitText('Psychology',pm);
-    await cdp.setInput('.package-search input','Psychology',pm);
+    await cdp.setInput('.library-actions input','Psychology',pm);
+    await cdp.evaluate('document.querySelector(".library-rows [data-package-key]").click()',pm);
   }else await browse();
   const composition=()=>readFile(join(home,'worlds',world,'composition.toml'),'utf8');
   async function review(){
@@ -107,7 +109,7 @@ async function browse(){
   await cdp.waitText('Create and read private keys for this component');
   await cdp.click('Cancel');
   await eventually(async()=> (await readFile(profile,'utf8')).includes('hub-access-offered'),'permission prompt remembered');
-  await cdp.click('Packages');
+  await cdp.manageSection('Packages');
   await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages');
   await openHub();
   const check=expr=>cdp.evaluate(expr,pm);
@@ -159,7 +161,7 @@ async function browse(){
   assert.match(themeDigest,/^sha256:[a-f0-9]{64}$/);
   await cdp.click('Local library',pm);
   pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages library');
-  await eventually(()=>check(`document.querySelector('.package-table [aria-selected="true"]')
+  await eventually(()=>check(`document.querySelector('.library-rows [aria-current="true"]')
     ?.dataset.archiveDigests===${JSON.stringify(themeDigest)}`),'exact downloaded archive selected');
   await openHub();
   await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);

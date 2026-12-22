@@ -24,7 +24,7 @@ core = str(Path(core).resolve())
 artifacts = args.artifacts.resolve()
 packages = {
     'web-runtime': {'runtime': ['background-task', 'loopback-listen']},
-    'web-ui': {'shell': ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write'], 'home': ['background-task', 'world-session-read']},
+    'web-ui': {'settings': ['background-task'], 'shell': ['background-task', 'world-session-read', 'world-session-write', 'composition-read', 'asset-read', 'runtime-policy-write'], 'home': ['background-task', 'world-session-read', 'asset-read']},
     'settings-ui': {'settings': ['background-task'], 'appearance': ['background-task']},
     'ai-provider': {'backend': ['background-task'], 'settings': ['background-task']},
     'translator': {'backend': ['background-task', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], 'settings': ['background-task', 'credential-manage']},

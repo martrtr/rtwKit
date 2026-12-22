@@ -1,11 +1,23 @@
 export type VersionAction = 'edit' | 'regenerate' | 'resume' | 'delete' | 'truncate';
 export type Conversation = {
+  trash?: { trashed: boolean; revision: string };
   title: string;
   revision: string;
   lastEntryId: string | null;
   version?: { root: string; parent: string; action: VersionAction; target: string; alternative: string | null };
 };
 export type ConversationRow = { id: string; conversation: Conversation };
+
+export function splitTrash(rows: ConversationRow[], selected: string|null) {
+  const groups=groupChats(rows,selected);
+  const trash:ConversationRow[]=[];
+  for(const row of rows){
+    if(row.conversation.version || !row.conversation.trash?.trashed)continue;
+    groups.delete(row.id);
+    trash.push(row);
+  }
+  return {groups,trash};
+}
 
 export function groupChats(rows: ConversationRow[], selected: string | null) {
   const groups = new Map<string, ConversationRow[]>();

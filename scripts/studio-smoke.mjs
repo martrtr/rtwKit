@@ -11,7 +11,8 @@ import { installDesktop, openBrowser } from './launcher-fixture.mjs';
 import { eventually, redact } from './browser-driver.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'rtw-studio-test-'));
-const { core, home, cli, install, runtime } = await installDesktop(root);
+const { core, home, cli, install, runtime, manager } = await installDesktop(root);
+install('settings-ui',{settings:['background-task'],appearance:['background-task']});
 const worlds = Array.from({ length: 2 }, () => /^world = (.+)$/m.exec(cli('world-create'))[1]);
 const checkWorlds = async (digest) => {
   for (const id of worlds)
@@ -49,7 +50,9 @@ await appendFile(
     runtime +
     '"\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n',
 );
-const project = join(root, 'test-project');
+// This scenario compares and reinstalls old builds from the library.
+await appendFile(profile, `\n[[preferences]]\nscope-id = "host"\ninstance-id = "${manager}"\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n`);
+const project = join(root, 'working-copy-' + 'long-directory-name-'.repeat(8), 'test-project');
 await mkdir(join(project, 'web'), { recursive: true });
 await writeFile(join(project, 'rtw.toml'), 'format=1\ncontent="rintawa.extension@1"\nentry="manifest.toml"\n');
 const manifest =
@@ -91,9 +94,21 @@ try {
   });
   cdp.rootFrame = (await cdp.call('Page.navigate', { url })).frameId;
   await cdp.waitShell();
-  await cdp.click('Studio');
+  await cdp.manageSection('Studio');
   panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio');
+  // Replacing a live extension can recreate the Manage frame and invalidate
+  // the old Chromium execution context. Read the currently visible panel.
+  const waitSelected = () => eventually(async () => {
+    const current = (await cdp.panelContexts('.studio'))[0];
+    if (!current || !(await cdp.body(current).catch(() => '')).includes('Build selected')) return false;
+    panel = current;
+    return true;
+  }, 'selected Studio build');
   const click = (text) => cdp.click(text, panel);
+  const openProbe = async () => {
+    await cdp.click('Workspace controls');
+    await cdp.click('Probe');
+  };
   await click('Add project');
   await cdp.setInput('.folder', project, panel);
   await click('Find packages');
@@ -130,7 +145,7 @@ try {
       'confirmed destination',
     );
   }
-  await cdp.waitText('Build selected', panel);
+  await waitSelected();
   const selected = async () =>
     /subject = "example.probe"[\s\S]*?artifact = "(sha256:\w+)"/.exec(await readFile(profile, 'utf8'))?.[1];
   const first = await selected();
@@ -140,12 +155,20 @@ try {
     () => cdp.evaluate('document.querySelectorAll(".studio .package-icon img[style*=pixelated]").length===2',panel),
     'package icon in Studio sidebar and heading',
   );
-  await cdp.click('Probe');
+  await openProbe();
   const firstView = await eventually(async () => (await cdp.panelContexts('.probe'))[0], 'running first build');
   await cdp.waitText('first', firstView);
-  await cdp.click('Studio');
+  await cdp.manageSection('Studio');
   panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after opening the first build');
   await writeFile(entry, '<div class="probe">second</div><script type="module" src="./main.js"></script>');
+  // Batch builds must leave even followed instances untouched until approval.
+  await click('Rebuild all and restart');
+  await cdp.waitText('Review updates');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".selection-group").length'), 3);
+  await cdp.click('Cancel');
+  await cdp.waitText('Review builds', panel);
+  assert.equal(await selected(), first);
+  await checkWorlds(first);
   await click('Rebuild');
   const changed = async (before) =>
     eventually(
@@ -158,25 +181,53 @@ try {
     );
   const second = await changed(first);
   await checkWorlds(second);
-  await cdp.waitText('Build selected', panel);
-  await cdp.click('Probe');
+  await waitSelected();
+  await openProbe();
   const secondView = await eventually(async () => (await cdp.panelContexts('.probe')).find(
     (candidate) => candidate.id !== firstView.id || candidate.sessionId !== firstView.sessionId,
   ), 'replacement view');
   await cdp.waitText('second', secondView);
   assert.equal(host.exitCode, null);
-  await cdp.click('Studio');
+  await cdp.manageSection('Studio');
   panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after opening the rebuilt view');
-  await cdp.evaluate('document.querySelector(".watch").click()', panel);
+  await eventually(() => cdp.evaluate(`(() => {
+    const watch = document.querySelector(".watch:enabled");
+    if (!watch) return false;
+    watch.click();
+    return true;
+  })()`, panel), 'watch control ready');
   await eventually(async () => (await readFile(profile, 'utf8')).includes('"watch":true'), 'watch');
   await writeFile(join(project, 'manifest.toml'), 'invalid');
   await cdp.waitText('Check build', panel);
+  await eventually(() => cdp.evaluate('document.querySelector(".build-details pre")?.textContent.includes("manifest")', panel), 'compiler details');
   assert.equal(await selected(), second);
   await writeFile(join(project, 'manifest.toml'), manifest);
   await writeFile(entry, '<div class="probe">third</div><script type="module" src="./main.js"></script>');
   const third = await changed(second);
   await checkWorlds(third);
-  await cdp.waitText('Build selected', panel);
+  await waitSelected();
+  console.log('Studio rebuilt and selected three builds across General and two Worlds');
+  // Check reflow as the effective viewport width decreases.
+  for (const width of [1360, 900, 520, 360, 280]) {
+    await cdp.call('Emulation.setDeviceMetricsOverride', {
+      width, height: 860, deviceScaleFactor: 1, mobile: false,
+    });
+    await eventually(async () => {
+      const current = (await cdp.panelContexts('.studio'))[0];
+      if (!current) return false;
+      return cdp.evaluate(`(() => {
+      const studio = document.querySelector('.studio');
+      if (!studio || studio.clientWidth > ${width}) return false;
+      const nodes = [document.documentElement, studio, ...studio.querySelectorAll('aside, nav, main, .destinations')];
+      return nodes.every(node => node.scrollWidth <= node.clientWidth + 1);
+    })()`, current).catch(() => false);
+    }, 'Studio fits ' + width);
+  }
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1360, height: 860, deviceScaleFactor: 1, mobile: false,
+  });
+  await waitSelected();
+  console.log('Studio fits viewports from 280px to 1360px');
   if (process.env.STUDIO_SCREENSHOT)
     await writeFile(
       process.env.STUDIO_SCREENSHOT,
@@ -199,15 +250,14 @@ try {
       JSON.parse(await readFile(join(root, 'items/example/probe/hub.json'), 'utf8')).summary === 'Updated summary',
     'edit listing',
   );
-  await cdp.click('Packages');
+  await cdp.manageSection('Packages');
   const pm = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'Packages');
   await cdp.waitText('Probe', pm);
-  await cdp.waitText('Local build', pm);
   await eventually(
     () =>
       cdp.evaluate(
         `(()=>{
-    const rows=[...document.querySelectorAll('[data-package-key="example.probe"]')];
+    const rows=[...document.querySelectorAll('[data-package-key="package:example.probe"]')];
     const digests=rows[0]?.dataset.archiveDigests.split(' ')??[];
     return rows.length===1&&digests.includes('${third}')&&digests.includes('${second}');
   })()`,
@@ -215,7 +265,16 @@ try {
       ),
     'same-ID builds grouped in Packages',
   );
-  await cdp.click('Probe');
+  await cdp.evaluate(`document.querySelector('[data-package-key="package:example.probe"]').click()`, pm);
+  await eventually(() => cdp.evaluate(`(() => {
+    const details = document.querySelector('.package-details > details');
+    if (!details) return false;
+    details.open = true;
+    return true;
+  })()`, pm), 'package details open');
+  await cdp.waitText('Local build', pm);
+  await cdp.click('Close dialog', pm);
+  await openProbe();
   const probe = await eventually(async () => (await cdp.panelContexts('.probe'))[0], 'Probe');
   await cdp.waitText('third', probe);
   // Startup applies a build without opening the development panel.

@@ -2,15 +2,27 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BridgeError } from '@rintawa/bridge';
 import { acquireRemoteMedia } from '../src/remote-media-cache.ts';
-const ref={digest:'sha256:'+'a'.repeat(64),size:'1',mediaType:'video/webm'};
 const reply=value=>[new TextEncoder().encode(JSON.stringify({ok:true,value}))];
-function fixture(){
-  let queries=0,reads=0,revocations=0;const requests=[];
+function fixture(cache=new Map()){
+  let queries=0,reads=0;
   const client={
-    async query(_point,bytes){queries++;requests.push(JSON.parse(new TextDecoder().decode(bytes)));return reply({status:'ready',reference:ref});},
-    async media(){reads++;return {url:'blob:fixture-'+reads,revoke(){revocations++;}};}
+    async request(method,{key,blob}){
+      if(method==='ui.cache.get')return cache.get(key);
+      if(method==='ui.cache.put')cache.set(key,blob);
+      else assert.fail(method);
+    },
+    async query(_point,bytes){
+      const req=JSON.parse(new TextDecoder().decode(bytes));
+      switch(req.method){
+        case 'begin-media':queries++;return reply({status:'pending',operation:'token'});
+        case 'media-status':return reply({status:'ready'});
+        case 'media-chunk':reads++;return reply({size:1,bytes:'AA==',mediaType:'video/webm'});
+        case 'release-media':return reply(null);
+        default:assert.fail(req.method);
+      }
+    }
   };
-  return {client,requests,counts:()=>({queries,reads,revocations})};
+  return {client,counts:()=>({queries,reads})};
 }
 test('remote media stays decoded across unmount and remount within the same channel',async()=>{
   const f=fixture();
@@ -18,59 +30,48 @@ test('remote media stays decoded across unmount and remount within the same chan
   const value=await one.media;one.release();
   const two=acquireRemoteMedia(f.client,'https://example.invalid/video.webm');
   assert.equal((await two.media).url,value.url);two.release();
-  assert.deepEqual(f.counts(),{queries:1,reads:1,revocations:0});
+  assert.deepEqual(f.counts(),{queries:1,reads:1});
 });
 test('remote cache is channel isolated and bounds released object URLs',async()=>{
  const a=fixture(),b=fixture();
  for(let i=0;i<65;i++){const lease=acquireRemoteMedia(a.client,'https://example.invalid/'+i);await lease.media;lease.release();}
- assert.deepEqual(a.counts(),{queries:65,reads:65,revocations:1});
+ assert.deepEqual(a.counts(),{queries:65,reads:65});
+ const first=acquireRemoteMedia(a.client,'https://example.invalid/0');
+ assert.equal(first.loaded,undefined);await first.media;first.release();
+ assert.equal(a.counts().queries,65);
  const other=acquireRemoteMedia(b.client,'https://example.invalid/64');await other.media;other.release();
  assert.equal(b.counts().reads,1);
 });
-test('missing locally cached bytes trigger exactly one refetch',async()=>{
- const f=fixture(),original=f.client.media;
- let first=true;
- f.client.media=async()=>{if(first){first=false;throw new BridgeError('invalid-asset');}return original();};
- const lease=acquireRemoteMedia(f.client,'https://example.invalid/stale');await lease.media;lease.release();
- assert.equal(f.requests.length,2);assert.equal(f.requests[1].refresh,true);
+test('a new channel reads a warm entry without HTTP, eviction allows a new fetch',async()=>{
+ const cache=new Map(),url='https://example.invalid/image';
+ for(const count of [1,0,1]){
+   const f=fixture(cache);
+   const lease=acquireRemoteMedia(f.client,url);assert.equal((await lease.media).blob.type,'video/webm');lease.release();
+   assert.equal(f.counts().queries,count);
+   if(!count)cache.clear();
+ }
 });
-test('a transient local reader failure is retried without another HTTP admission',async()=>{
- const f=fixture(),original=f.client.media;
+test('a transient chunk failure is retried without another HTTP admission',async()=>{
+ const f=fixture(),original=f.client.query;
  let first=true;
- f.client.media=async()=>{if(first){first=false;throw new BridgeError('unavailable');}return original();};
+ f.client.query=async(point,bytes)=>{
+  if(first&&JSON.parse(new TextDecoder().decode(bytes)).method==='media-chunk'){first=false;throw new BridgeError('unavailable')}
+  return original(point,bytes);
+ };
  const lease=acquireRemoteMedia(f.client,'https://example.invalid/busy');await lease.media;lease.release();
- assert.equal(f.requests.length,1);
+ assert.equal(f.counts().queries,1);
+ assert.equal(first,false);
 });
-test('idle media reuses a bounded byte budget and never evicts a live lease',async()=>{
+test('idle byte budget cannot evict a live lease',async()=>{
  const f=fixture();
- f.client.query=async()=>reply({status:'ready',reference:{...ref,size:String(32*1024*1024)}});
+ const blob=new Blob([new Uint8Array(32*1024*1024)]);
+ f.client.request=async()=>blob;
  const live=acquireRemoteMedia(f.client,'https://example.invalid/live');await live.media;
  for(let i=0;i<3;i++){const lease=acquireRemoteMedia(f.client,'https://example.invalid/idle-'+i);await lease.media;lease.release();}
- assert.equal(f.counts().revocations,1);
+ const first=acquireRemoteMedia(f.client,'https://example.invalid/idle-0');assert.equal(first.loaded,undefined);await first.media;first.release();
  const again=acquireRemoteMedia(f.client,'https://example.invalid/live');assert.equal((await again.media).url,(await live.media).url);
- again.release();live.release();assert.equal(f.counts().revocations,2);
+ again.release();live.release();
 });
-
-import { createHash } from 'node:crypto';
-import { primeRemoteMediaCache } from '../src/remote-media-cache.ts';
-test('one warm index lookup bypasses individual begin-media calls for cached URLs',async()=>{
- const f=fixture();
- const urls=['https://example.invalid/first','https://example.invalid/second'];
- const methods=[];
- f.client.query=async(_point,bytes)=>{
-  const request=JSON.parse(new TextDecoder().decode(bytes));methods.push(request.method);
-  assert.equal(request.method,'cached-media');
-  return reply(urls.map(url=>({urlHash:createHash('sha256').update(url).digest('hex'),reference:ref})));
- };
- primeRemoteMediaCache(f.client);
- const leases=urls.map(url=>acquireRemoteMedia(f.client,url));
- await Promise.all(leases.map(lease=>lease.media));
- leases.forEach(lease=>lease.release());
- assert.deepEqual(methods,['cached-media']);
- assert.equal(f.counts().reads,2);
- const warm=acquireRemoteMedia(f.client,urls[0]);assert.ok(warm.loaded);warm.release();
-});
-
 test('streaming cache misses never begin HTTP, and completed text can retrieve the same URL',async()=>{
  const f=fixture(),url='https://example.invalid/cold';
  const partial=acquireRemoteMedia(f.client,url,false);

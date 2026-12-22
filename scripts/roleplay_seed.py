@@ -91,13 +91,6 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
     policy = {'source': 'source', 'context': context, 'direction': 'direction',
               'preset': 'preset', 'inference': 'inference', 'output': 'output', 'modelChoice': None,
               'maxOutputs': 3, 'allowUnattributed': False}
-    if 'world-discovery' in slots:
-        bind('introductions', 'world-discovery', 'rintawa.discovery', ['introduce'], 'effect',
-             'rintawa.discovery.introductions@1', 'rintawa.discovery.joined@1')
-        bind('perspective', 'world-discovery', 'rintawa.discovery', ['perspective'], 'read',
-             'rintawa.discovery.subject@1', 'rintawa.discovery.perspective@1')
-        policy['introductions'] = {'binding': 'introductions', 'perspective': 'perspective', 'actorKind': 'rintawa.character.actor',
-                                   'placeKind': 'rintawa.world-atlas.location'}
     if structured:
         policy['characterExpressions'] = True
     if tags:
@@ -114,7 +107,7 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
     chat_ui = ['allocate', 'begin-attributed-append']
     values = [
         ('execution', PROFILE, 'rintawa.execution.profile@2', profile),
-        ('execution', ROOT, 'rintawa.execution.admission@1', acl([rule('chat', ['begin'], 'ui')] + ([rule('world-discovery', ['maintenance-acquire', 'maintenance-renew', 'maintenance-release'])] if 'world-discovery' in slots else []))),
+        ('execution', ROOT, 'rintawa.execution.admission@1', acl([rule('chat', ['begin'], 'ui')])),
         ('chat', ROOT, 'rintawa.chat.execution@1', {'revision': '1', 'profileId': PROFILE,
          'inputSchema': 'rintawa.narrative.request@1', 'config': policy}),
         ('chat', ROOT, 'rintawa.chat.admission@1', acl([
@@ -146,7 +139,7 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
             rule('execution', ['collect', 'page', 'revalidate']),
             rule('narrator', ['begin-ensure-context']),
             rule('scenes', ['allocate', 'begin-create-scene', 'begin-update-scene', 'begin-add-member',
-                            'begin-remove-member', 'begin-set-selection'], 'ui')])),
+                            'begin-remove-member', 'begin-replace-members', 'begin-set-selection'], 'ui')])),
     ]
     if 'events' in slots:
         readers = [rule('execution', ['collect', 'revalidate'])]
@@ -184,20 +177,6 @@ def execution_properties(slots, adapter=None, *, character_expressions=False, cu
         values.append(('memory', ROOT, 'rintawa.memory.enrollment-policy@2', {'revision':'1','enabled':True}))
         values.append(('memory', ROOT, 'rintawa.memory.admission@1', acl([
             rule('execution', ['collect', 'revalidate']), rule('narrator', ['begin-ensure-enrichment']), rule('memory', memory_ui, 'ui')])))
-    if 'world-discovery' in slots:
-        values.extend([
-            ('world-discovery', ROOT, 'rintawa.discovery.policy@1', {'revision':'1','enabled':True}),
-            ('world-discovery', ROOT, 'rintawa.discovery.admission@1', acl([rule('execution', ['introduce', 'perspective']), rule('world-discovery',['begin-set-enabled','begin-keep','begin-retire'],'ui')]))
-        ])
-        grants = {
-            'character': rule('world-discovery',['begin-ensure-discovered']),
-            'scenes': rule('world-discovery',['begin-add-member','begin-remove-member']),
-            'world-atlas': rule('world-discovery',['begin-ensure-discovered']),
-            'ai-provider': {'target':subject('ai-provider'),**rule('world-discovery',['generate-background'])},
-        }
-        for slot, item, key, value in values:
-            if slot in grants and '.admission@' in key:
-                value['entries'].append(grants[slot])
     return values
 
 

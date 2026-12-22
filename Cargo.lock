@@ -1086,21 +1086,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rintawa-world-discovery"
-version = "0.1.0"
-dependencies = [
- "base64",
- "rintawa-discovery-contracts",
- "rintawa-domain-operations",
- "rintawa-execution-contracts",
- "rintawa-guest-sdk",
- "rintawa-inference-contracts",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "rtwkit-componentize"
 version = "0.1.0"
 dependencies = [

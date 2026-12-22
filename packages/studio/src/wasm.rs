@@ -63,6 +63,9 @@ struct State {
     queued_tool: Option<Value>,
     tool: Option<Value>,
     loaded: bool,
+    // A batch stages artifacts only. The shell reviews installed instances together.
+    batch: Option<u64>,
+    revision: u64,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 struct Studio;
@@ -177,14 +180,49 @@ impl State {
         if self.pending.is_some() {
             return Err("busy".into());
         }
+        if !runtime_policy::native_action_available(ACTION) {
+            return Err("native-action-unbound".into());
+        }
         let ticket = runtime_policy::begin_native_action(ACTION, &v.to_string()).map_err(error)?;
         self.pending = Some((ticket, job));
         Ok(())
+    }
+    fn building(&self) -> bool {
+        self.projects
+            .iter()
+            .any(|p| p.work.building || p.work.queued || p.work.due.is_some())
+    }
+    fn batch_items(&self, scope: &str) -> Reply {
+        let list = scoped_composition::list_activations(scope).map_err(error)?;
+        let grants = scoped_runtime_policy::list_components(scope).map_err(error)?;
+        let mut items = Vec::new();
+        for a in list {
+            let mut candidates = self
+                .projects
+                .iter()
+                .filter(|p| p.subject.as_ref() == Some(&a.subject) && p.work.error.is_none());
+            let Some(p) = candidates.next() else { continue };
+            let digest = p.work.digest.as_deref().ok_or("build-first")?;
+            if candidates.any(|other| other.work.digest != p.work.digest) {
+                return Err("ambiguous-project".into());
+            }
+            if a.digest == digest {
+                continue;
+            }
+            let info = runtime_policy::inspect_artifact(digest).map_err(error)?;
+            let review = review_item(scope, a.slot.as_deref(), digest, &info, Some(&a), &grants);
+            items.push(review.0);
+        }
+        Ok(json!(items))
     }
     fn request(&mut self, v: Value, owner: &str) -> Reply {
         let method = field(&v, "method")?;
         match method {
             "status" => {
+                let selected = v["path"]
+                    .as_str()
+                    .filter(|path| self.projects.iter().any(|p| p.path == *path))
+                    .or_else(|| self.projects.first().map(|p| p.path.as_str()));
                 let rows = self
                     .projects
                     .iter()
@@ -192,7 +230,7 @@ impl State {
                         let mut row = json!({"config":p,"work":p.work});
                         row["config"].as_object_mut().unwrap().remove("builds");
                         // Keep long compiler logs out of the sidebar response.
-                        if v["path"] != p.path && p.work.error.is_some() {
+                        if selected != Some(p.path.as_str()) && p.work.error.is_some() {
                             row["work"]["error"] = json!("build-error");
                         }
                         row
@@ -200,9 +238,36 @@ impl State {
                     .collect::<Vec<_>>();
                 return Ok(
                     json!({"projects":rows,"available":runtime_policy::native_action_available(ACTION),"instance":owner,
-                    "busy":self.queued_tool.is_some() || matches!(self.pending,Some((_,Job::Tool|Job::Build(_)))),"tool":self.tool,
+                    "batch":self.batch,"busy":self.batch.is_some() && self.building() || self.queued_tool.is_some() || matches!(self.pending,Some((_,Job::Tool|Job::Build(_)))),"tool":self.tool,
                     "restart":composition::baseline_status().ok().flatten().map(|c|c.message)}),
                 );
+            }
+            "build-all" => {
+                if self.projects.is_empty()
+                    || self.building()
+                    || self.queued_tool.is_some()
+                    || matches!(self.pending, Some((_, Job::Tool)))
+                {
+                    return Err("busy".into());
+                }
+                if !runtime_policy::native_action_available(ACTION) {
+                    return Err("native-action-unbound".into());
+                }
+                self.revision += 1;
+                self.batch = Some(self.revision);
+                for p in &mut self.projects {
+                    p.work = Work {
+                        queued: true,
+                        ..Default::default()
+                    };
+                }
+                return Ok(json!(self.revision));
+            }
+            "batch-items" => {
+                if self.batch.is_none() || self.batch != v["batch"].as_u64() || self.building() {
+                    return Err("stale-build".into());
+                }
+                return self.batch_items(field(&v, "scope")?);
             }
             "worlds" => {
                 return Ok(json!(
@@ -234,6 +299,9 @@ impl State {
             }
             _ => {}
         }
+        if self.batch.is_some() && self.building() {
+            return Err("busy".into());
+        }
         let path = field(&v, "path")?;
         if method == "connect" {
             if path.len() > 768
@@ -247,6 +315,7 @@ impl State {
                 return Err("invalid-project".into());
             }
             let mut projects = self.projects.clone();
+            self.batch = None;
             projects.push(Project {
                 path: path.into(),
                 scopes: scopes(&v)?,
@@ -270,7 +339,10 @@ impl State {
             return Err("busy".into());
         }
         match method {
-            "remove" => projects.retain(|p| p.path != path),
+            "remove" => {
+                self.batch = None;
+                projects.retain(|p| p.path != path)
+            }
             "configure" => {
                 p.startup = v["startup"] == true;
                 p.watch = v["watch"] == true;
@@ -286,6 +358,10 @@ impl State {
                     .retain(|id, _| p.targets.iter().any(|t| &t.instance == id));
             }
             "build" => {
+                if !runtime_policy::native_action_available(ACTION) {
+                    return Err("native-action-unbound".into());
+                }
+                self.batch = None;
                 self.get(path)?.work.queued = true;
                 return Ok(Value::Null);
             }
@@ -341,7 +417,17 @@ impl State {
                 Ok(None) => return,
                 Ok(Some(raw)) => serde_json::from_str(&raw)
                     .unwrap_or_else(|_| json!({"error":"invalid response"})),
-                Err(e) => json!({"error":error(e)}),
+                Err(e) => {
+                    let reason = if runtime_policy::native_action_available(ACTION) {
+                        match e {
+                            runtime_policy::Error::Rejected => "native-action-failed".to_owned(),
+                            other => error(other),
+                        }
+                    } else {
+                        "native-action-unbound".to_owned()
+                    };
+                    json!({"error":reason})
+                }
             };
             match self.pending.take().unwrap().1 {
                 Job::Tool => self.tool = Some(result),
@@ -359,12 +445,14 @@ impl State {
                             if let Some(old) = p.work.stamp.replace(next.into())
                                 && old != next
                             {
-                                p.work.due = Some(now + 750)
+                                p.work.due = Some(now + 750);
+                                self.batch = None;
                             }
                         }
                     }
                 }
                 Job::Build(path) => {
+                    let follow = self.batch.is_none();
                     let Ok(p) = self.get(&path) else { return };
                     p.work.building = false;
                     if result["stale"] == true {
@@ -372,7 +460,7 @@ impl State {
                         return;
                     }
                     let previous = p.builds.last().cloned();
-                    if let Err(e) = p.finish(&result) {
+                    if let Err(e) = p.finish(&result, follow) {
                         p.work.error = Some(e)
                     } else if previous.as_ref() != p.builds.last()
                         && let Err(e) = save(&self.projects)
@@ -407,6 +495,9 @@ impl State {
             if changed && let Err(e) = save(&self.projects) {
                 self.projects[index].work.error = Some(e)
             }
+            return;
+        }
+        if !runtime_policy::native_action_available(ACTION) {
             return;
         }
         if let Some(input) = self.queued_tool.take() {
@@ -498,38 +589,17 @@ impl Project {
             .map(|a| a.slot.clone())
             .collect::<Vec<_>>();
         let previous = candidates.into_iter().find(|a| a.slot.as_deref() == slot);
-        let mut needs_consent = false;
         let grants = scoped_runtime_policy::list_components(scope).map_err(error)?;
-        let components = info
-            .components
-            .iter()
-            .map(|c| {
-                let granted = grants
-                    .iter()
-                    .find(|g| {
-                        Some(&g.instance_id) == previous.as_ref().map(|a| &a.instance_id)
-                            && g.component_id == c.component_id
-                    })
-                    .map(|g| g.granted.as_slice())
-                    .unwrap_or_default();
-                needs_consent |= c
-                    .requested
-                    .iter()
-                    .any(|r| r == "native-action" || !granted.contains(r));
-                json!({"componentId":c.component_id,"requested":c.requested,"granted":granted})
-            })
-            .collect::<Vec<_>>();
-        let dialog = json!({"slots":slots,"item":{
-                "artifact":digest,"version":info.version,"subject":info.subject,"slot":slot,"components":components,"important":scope=="host" && previous.is_some(),
-                "previous":previous.as_ref().map(|a|json!({"instanceId":a.instance_id,"artifact":a.digest,"enabled":a.enabled}))
-        }});
+        let (item, needs_consent) =
+            review_item(scope, slot, digest, &info, previous.as_ref(), &grants);
+        let dialog = json!({"slots":slots,"item":item});
         Ok(Review {
             dialog,
             previous,
             needs_consent,
         })
     }
-    fn finish(&mut self, r: &Value) -> Result<(), String> {
+    fn finish(&mut self, r: &Value, follow: bool) -> Result<(), String> {
         if let Some(err) = r["error"].as_str() {
             return Err(err.into());
         }
@@ -550,7 +620,7 @@ impl Project {
         self.work.name = Some(info.name);
         self.work.version = Some(info.version);
         self.work.stamp = Some(field(r, "stamp")?.into());
-        self.work.building = !self.targets.is_empty();
+        self.work.building = follow && !self.targets.is_empty();
         self.work.next_target = self.work.building.then_some(0);
         Ok(())
     }
@@ -580,4 +650,40 @@ impl Project {
         }
         Ok(Some(selected.digest))
     }
+}
+
+fn review_item(
+    scope: &str,
+    slot: Option<&str>,
+    digest: &str,
+    info: &runtime_policy::ArtifactPolicy,
+    previous: Option<&scoped_composition::Activation>,
+    grants: &[runtime_policy::ComponentPolicy],
+) -> (Value, bool) {
+    let mut needs_consent = false;
+
+    let components = info
+        .components
+        .iter()
+        .map(|c| {
+            let granted = grants
+                .iter()
+                .find(|g| {
+                    Some(&g.instance_id) == previous.as_ref().map(|a| &a.instance_id)
+                        && g.component_id == c.component_id
+                })
+                .map(|g| g.granted.as_slice())
+                .unwrap_or_default();
+            needs_consent |= c
+                .requested
+                .iter()
+                .any(|r| r == "native-action" || !granted.contains(r));
+            json!({"componentId":c.component_id,"requested":c.requested,"granted":granted})
+        })
+        .collect::<Vec<_>>();
+    let item = json!({
+            "artifact":digest,"version":info.version,"subject":info.subject,"slot":slot,"components":components,"important":scope=="host" && previous.is_some(),
+            "previous":previous.as_ref().map(|a|json!({"instanceId":a.instance_id,"artifact":a.digest,"enabled":a.enabled}))
+    });
+    (item, needs_consent)
 }

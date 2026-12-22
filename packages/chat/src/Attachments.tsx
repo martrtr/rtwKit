@@ -34,19 +34,23 @@ export function useNearViewport() {
   return { slot, visible };
 }
 
-function AttachmentDownload({ client, attachment }: { client: Client; attachment: Attachment }) {
-  const [error,setError]=useState('');
-  const [downloading,setDownloading]=useState(false);
-  const download=async()=>{
-    setError('');setDownloading(true);
-    try {
-      await client.request('ui.asset-download',{reference:attachment.reference,name:attachment.name});
+export async function downloadAsset(client:Client,reference:AssetRef,name:string){
+      await client.request('ui.asset-download',{reference,name});
       for (;;) {
         const result=await client.request('ui.asset-download-status') as {status:string};
         if(result.status==='failed')throw Error('Download failed.');
         if(result.status!=='pending')break;
         await new Promise(resolve=>setTimeout(resolve,250));
       }
+}
+
+function AttachmentDownload({ client, attachment }: { client: Client; attachment: Attachment }) {
+  const [error,setError]=useState('');
+  const [downloading,setDownloading]=useState(false);
+  const download=async()=>{
+    setError('');setDownloading(true);
+    try {
+      await downloadAsset(client,attachment.reference,attachment.name);
     } catch(error) { setError(error instanceof Error?error.message:'Download failed.'); }
     finally { setDownloading(false); }
   };
@@ -56,7 +60,7 @@ function AttachmentDownload({ client, attachment }: { client: Client; attachment
 export function AttachmentImage({ client, attachment, alt, showLabel = true, downloadable = true }: { client: Client; attachment: Attachment; alt: string; showLabel?: boolean; downloadable?: boolean }) {
   const { slot, visible } = useNearViewport();
   const label = showLabel ? alt || attachment.name : null;
-  const unavailable=(text:string)=><span className="attachment-info"><MediaStatus text={text} label={alt||attachment.name}/>{downloadable&&<AttachmentDownload client={client} attachment={attachment}/>}</span>;
+  const unavailable=(text:string)=><span className="attachment-info"><MediaStatus error text={text} label={alt||attachment.name}/>{downloadable&&<AttachmentDownload client={client} attachment={attachment}/>}</span>;
   const fallback = unavailable('Image unavailable');
   const loading = <MediaStatus text="Loading image…" label={label??undefined}/>;
   if (!isImage(attachment)) return fallback;

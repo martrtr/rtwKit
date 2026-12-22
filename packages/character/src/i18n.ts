@@ -2,9 +2,15 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Player","Игрок","Spieler","Joueur","Jugador","Jogador","玩家","プレイヤー"],
+  ["Narrator","Рассказчик","Erzähler","Narrateur","Narrador","Narrador","旁白","語り手"],
+  ["Use local profile", "Взять имя и фото профиля", "Use local profile", "Use local profile", "Use local profile", "Use local profile", "Use local profile", "Use local profile"],
+  ["Set up your local profile first.", "Сначала настройте локальный профиль.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first."],
+  ["Local profile access is disabled.", "Доступ к профилю отключён.", "Local profile access is disabled.", "Local profile access is disabled.", "Local profile access is disabled.", "Local profile access is disabled.", "Local profile access is disabled.", "Local profile access is disabled."],
+  ["Could not copy the local profile.", "Не удалось скопировать профиль.", "Could not copy the local profile.", "Could not copy the local profile.", "Could not copy the local profile.", "Could not copy the local profile.", "Could not copy the local profile.", "Could not copy the local profile."],
   ["Add Character", "Добавить персонажа", "Charakter hinzufügen", "Ajouter un personnage", "Añadir personaje", "Adicionar personagem", "添加角色", "キャラクターを追加"],
   ["Asset outcome unknown; reread the exact asset before retrying.", "Результат неизвестен. Перечитайте этот файл перед повтором.", "Ergebnis unklar. Datei vor einem neuen Versuch erneut lesen.", "Résultat incertain. Relisez le fichier avant de réessayer.", "Resultado desconocido. Vuelve a leer el archivo antes de reintentar.", "Resultado incerto. Releia o arquivo antes de tentar novamente.", "结果未知。重试前请重新读取该文件。", "結果が不明です。再試行前に対象ファイルを読み直してください。"],
-  ["CHARACTER", "ПЕРСОНАЖ", "CHARAKTER", "PERSONNAGE", "PERSONAJE", "PERSONAGEM", "角色", "キャラクター"],
+  ["Character", "Персонаж", "Charakter", "Personnage", "Personaje", "Personagem", "角色", "キャラクター"],
   ["Character details", "О персонаже", "Charakterdetails", "Détails du personnage", "Detalles del personaje", "Detalhes do personagem", "角色详情", "キャラクターの詳細"],
   ["Character editor", "Редактор персонажа", "Charaktereditor", "Éditeur de personnage", "Editor de personaje", "Editor de personagem", "角色编辑器", "キャラクターエディター"],
   ["Character is no longer available.", "Персонаж больше недоступен.", "Die Figur ist nicht mehr verfügbar.", "Le personnage n’est plus disponible.", "El personaje ya no está disponible.", "O personagem não está mais disponível.", "角色已不可用。", "キャラクターを利用できなくなりました。"],

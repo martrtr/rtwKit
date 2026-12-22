@@ -12,7 +12,7 @@ released independently as an immutable `.rtw` artifact.
 | Directory | Package |
 | --- | --- |
 | <img src="packages/web-runtime/logo.png" width="32" height="32" align="middle" alt=""> [web-runtime](packages/web-runtime) | Sandboxed runtime for packaged web components |
-| <img src="packages/web-ui/logo.png" width="32" height="32" align="middle" alt=""> [web-ui](packages/web-ui) | React/Dockview application shell |
+| <img src="packages/web-ui/logo.png" width="32" height="32" align="middle" alt=""> [web-ui](packages/web-ui) | Orbit Web UI application shell |
 | [settings-ui](packages/settings-ui) | Scoped settings and appearance panels |
 | [package-manager](packages/package-manager) | Local RTW library and scoped configuration |
 | [character](packages/character) | Native Character profiles, editor and scene cast |
@@ -37,7 +37,7 @@ contributed catalogs and replacement contracts.
 ## Current status
 
 The browser foundation uses a sandboxed WASM web runtime, a
-React/Dockview shell and World-scoped Chat, Character, execution runner/policy and AI packages.
+Orbit Web UI shell and World-scoped Chat, Character, execution runner/policy and AI packages.
 Chat data persists across Host restart; AI remains optional and requires explicit
 local capability and credential approval.
 
@@ -168,20 +168,35 @@ run `rintawa native revoke rintawa.rtwkit.studio backend rtw.project`.
 2. Use **Apply and follow** for each destination. Packages groups local
    and downloaded builds by manifest ID. One rebuild updates all approved
    instances. Changing the selection elsewhere pauses that instance only. New permissions and native action bindings require
-   review. Use Packages to update Studio itself.
+   review.
 3. Press **Rebuild** after edits or enable **Rebuild after saving files**.
    Startup builds are enabled by default. Closing the panel leaves automation
    running. Disconnecting the folder leaves both your files and the installed
    version in place. Stop a running World before switching its build. Some
    Host changes also need a restart, as indicated by the shell.
-4. In **Hub**, open a file-based item or create one in a local fork. Edit
+4. **Rebuild all and restart** builds the connected projects once. Review
+   the changed instances in General and each World together. Uninstalled
+   packages stay in the library, disabled instances stay disabled, and no
+   Follow links are created. Failed builds are listed as skipped. Allow
+   native permission transfers to keep existing bindings such as Studio’s
+   build command. Save open work before confirming. The shell stops Worlds,
+   updates each World before General and requests a launcher restart. If
+   started without a launcher, restart manually. The Host must support
+   `updateRequirements` on reviewed General selections. Existing Worlds
+   pinned to the replaced build follow its exact replacement. The component
+   identity, kind and target must match. Changes are saved in groups.
+   If a later group fails, earlier groups can already be installed.
+5. In **Hub**, open a file-based item or create one in a local fork. Edit
    listing metadata and save the checked RTW. Version comes from the extension
    manifest. Commit changes on a topic branch. **Publish** asks before pushing
    the branch and opening a public pull request with GitHub CLI.
 
 The selected provider of `rintawa.development@1` may request the shell's
 `ui.review-update` dialog from its visible Host view, just like the selected
-package manager. The shell owns consent. This role grants no native binding.
+package manager. Both can send a single `{scopeId, items}` or a grouped
+`{groups: [{scopeId, items}], restart?: boolean, skipped?: string[]}` request.
+Grouped entries must replace existing exact instances. The shell owns consent,
+world shutdown and restart. This role grants no native binding.
 
 ### Package and GUI development
 

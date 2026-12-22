@@ -2,6 +2,13 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["AI models", "Модели ИИ", "AI models", "AI models", "AI models", "AI models", "AI models", "AI models"],
+  ["General settings", "Общие настройки", "General settings", "General settings", "General settings", "General settings", "General settings", "General settings"],
+  ["Managing world", "Управление миром", "Managing world", "Managing world", "Managing world", "Managing world", "Managing world", "Managing world"],
+  ["Current world", "Текущий мир", "Current world", "Current world", "Current world", "Current world", "Current world", "Current world"],
+  ["Follow general settings", "Следовать общим настройкам", "Follow general settings", "Follow general settings", "Follow general settings", "Follow general settings", "Follow general settings", "Follow general settings"],
+  ["Shared model", "Общая модель", "Shared model", "Shared model", "Shared model", "Shared model", "Shared model", "Shared model"],
+
   [" Showing the last successfully loaded list.", " Показан последний успешно загруженный список.", " Zuletzt erfolgreich geladene Liste wird angezeigt.", " Affichage de la dernière liste chargée avec succès.", " Se muestra la última lista cargada correctamente.", " Exibindo a última lista carregada com sucesso.", " 正在显示上次成功加载的列表。", " 前回正常に読み込んだ一覧を表示しています。"],
   [" · export only", " · только экспорт", " · nur Export", " · export uniquement", " · solo exportación", " · apenas exportação", " · 仅导出", " · 書き出し専用"],
   [". Checking saved keys before another change.", " Перед новым изменением проверяются сохранённые ключи.", " Gespeicherte Schlüssel werden vor weiteren Änderungen geprüft.", " Vérification des clés enregistrées avant une autre modification.", " Comprobando las claves guardadas antes de otro cambio.", " Verificando as chaves salvas antes de outra alteração.", " 正在检查已保存的密钥，之后才能再次更改。", " 別の変更の前に保存済みのキーを確認しています。"],

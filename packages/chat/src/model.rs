@@ -27,6 +27,8 @@ pub struct Append {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Conversation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<Trash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<crate::history::Version>,
     pub title: String,
     pub last_entry_id: Option<Uuid>,
@@ -124,6 +126,45 @@ pub fn deserialize_revision<'de, D: serde::Deserializer<'de>>(
 fn key(id: &str, version: u32) -> Value {
     json!({"id":id,"version":version})
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Trash {
+    pub trashed: bool,
+    #[serde(deserialize_with = "deserialize_revision")]
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetTrash {
+    pub conversation_id: Uuid,
+    pub trashed: bool,
+    #[serde(deserialize_with = "deserialize_revision")]
+    pub expected_trash_revision: String,
+}
+
+pub fn trash_changes(input: SetTrash, mut root: Conversation) -> Result<Value, &'static str> {
+    if root.version.is_some() {
+        return Err("not-conversation-root");
+    }
+    let current = root.trash.as_ref();
+    let rev = current.map_or("0", |v| &v.revision);
+    if rev != input.expected_trash_revision || current.is_some_and(|v| v.trashed) == input.trashed {
+        return Err("stale-context");
+    }
+    root.trash = Some(Trash {
+        trashed: input.trashed,
+        revision: revision(rev)?
+            .checked_add(1)
+            .ok_or("revision-exhausted")?
+            .to_string(),
+    });
+    Ok(
+        json!({"changes":[{"operation":"set-property","item":input.conversation_id,
+        "key":key("rintawa.chat.conversation",2),"data":root}]}),
+    )
+}
+
 pub fn message_context(
     conversation_id: Uuid,
     message_id: Uuid,
@@ -163,6 +204,7 @@ pub fn create_changes(
         return Err("conflicting-initialization");
     }
     let data = Conversation {
+        trash: None,
         version: None,
         title: input.title.clone(),
         last_entry_id: None,
@@ -238,7 +280,9 @@ pub fn property_schemas() -> Vec<(&'static str, u32, Value)> {
         (
             "rintawa.chat.conversation",
             2,
-            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"title":{"type":"string","minLength":1,"maxLength":256},"version":{
+            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"title":{"type":"string","minLength":1,"maxLength":256},
+                "trash":{"type":"object","properties":{"trashed":{"type":"boolean"},"revision":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20}},"required":["trashed","revision"],"additionalProperties":false},
+                "version":{
                 "type":"object","properties":{
                 "root":{"type":"string","format":"uuid"},"parent":{"type":"string","format":"uuid"},
                 "target":{"type":"string","format":"uuid"},"alternative":{"type":["string","null"],"format":"uuid"},
@@ -259,16 +303,65 @@ pub fn property_schemas() -> Vec<(&'static str, u32, Value)> {
     ]
 }
 pub fn command_schemas() -> Vec<(&'static str, u32, Value)> {
-    vec![(
-        "rintawa.chat.create",
-        2,
-        json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"title":{"type":"string","minLength":1,"maxLength":256}},"required":["conversationId","title"],"additionalProperties":false}),
-    )]
+    vec![
+        (
+            "rintawa.chat.set-trash",
+            1,
+            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"trashed":{"type":"boolean"},"expectedTrashRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20}},"required":["conversationId","trashed","expectedTrashRevision"],"additionalProperties":false}),
+        ),
+        (
+            "rintawa.chat.create",
+            2,
+            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"title":{"type":"string","minLength":1,"maxLength":256}},"required":["conversationId","title"],"additionalProperties":false}),
+        ),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trash_checks_competing_changes_without_advancing_the_transcript() {
+        let id = Uuid::from_u128(1);
+        let root = Conversation {
+            trash: None,
+            version: None,
+            title: "Story".into(),
+            revision: "7".into(),
+            last_entry_id: Some(Uuid::from_u128(3)),
+        };
+        let change = |trashed, rev: &str| SetTrash {
+            conversation_id: id,
+            trashed,
+            expected_trash_revision: rev.into(),
+        };
+        let tx = trash_changes(change(true, "0"), root.clone()).unwrap();
+        assert_eq!(tx["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(tx["changes"][0]["item"], json!(id));
+        let hidden: Conversation =
+            serde_json::from_value(tx["changes"][0]["data"].clone()).unwrap();
+        assert!(hidden.trash.as_ref().unwrap().trashed);
+        assert_eq!(
+            trash_changes(change(false, "0"), hidden.clone()),
+            Err("stale-context")
+        );
+        let tx = trash_changes(change(false, "1"), hidden).unwrap();
+        let mut restored: Conversation =
+            serde_json::from_value(tx["changes"][0]["data"].clone()).unwrap();
+        assert_eq!(
+            trash_changes(change(true, "0"), restored.clone()),
+            Err("stale-context")
+        );
+        assert_eq!(
+            restored.trash.take(),
+            Some(Trash {
+                trashed: false,
+                revision: "2".into()
+            })
+        );
+        assert_eq!(restored, root);
+    }
+
     #[test]
     fn attachment_only_message_is_native_and_validates_size_and_identity() {
         let item = Attachment {
@@ -288,6 +381,7 @@ mod tests {
             attachments: vec![item.clone()],
         };
         let c = Conversation {
+            trash: None,
             version: None,
             title: "chat".into(),
             last_entry_id: None,
@@ -316,6 +410,7 @@ mod tests {
         let tx = create_changes(&input, true, None).unwrap().unwrap();
         assert_eq!(tx["changes"].as_array().unwrap().len(), 1);
         let existing = Conversation {
+            trash: None,
             version: None,
             title: "Story".into(),
             last_entry_id: Some(Uuid::from_u128(2)),

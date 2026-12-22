@@ -1,8 +1,6 @@
 // Browser-only product journey; CLI is used only to provision the clean install.
 // No owner RPCs, paid providers, or imported user content.
 import assert from 'node:assert/strict';
-import { verifyWorldWorkspaces } from './world-workspace-browser.mjs';
-import { verifyPanelShelf } from './workspace-panel-shelf-browser.mjs';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdir,mkdtemp,readFile,writeFile,readdir,stat,appendFile} from 'node:fs/promises';
@@ -24,13 +22,6 @@ const memoryVisual=process.env.RTWKIT_RECOVERY_MEMORY_VISUAL==='1';
 const memoryProbe=process.env.RTWKIT_RECOVERY_MEMORY_PROBE==='1'||memoryVisual;
 const memoryStress=memoryProbe&&!memoryVisual&&process.env.RTWKIT_RECOVERY_MEMORY_STRESS==='1';
 const memoryFactTurn=memoryVisual?0:memoryStress?36:1;
-const discoveryProbe=process.env.RTWKIT_RECOVERY_DISCOVERY_PROBE==='1';
-const discoveryReal=discoveryProbe&&process.env.RTWKIT_RECOVERY_DISCOVERY_REAL==='1';
-const discoveryExtra=discoveryProbe&&process.env.RTWKIT_RECOVERY_DISCOVERY_EXTRA==='1';
-const discoveryRace=discoveryProbe&&process.env.RTWKIT_RECOVERY_DISCOVERY_RACE==='1';
-let releaseDiscoveryRace=null,discoveryRaceHeld=false;
-const discoverySuffix=' in West Hall. Mira enters and greets us.'+(discoveryExtra?' The Star Relic rests here.':'');
-let realDiscoveryStarted=false;
 const startupOnly=process.env.RTWKIT_RECOVERY_STARTUP_ONLY==='1';
 // A user-specified card is an import-only check in a fresh isolated World.
 // Never send its contents to a provider or save screenshots/transcript text.
@@ -53,7 +44,7 @@ assert.ok(!paired||Object.hasOwn(pairFixture.SCENES,pairScene),'unknown paired s
 assert.ok(!pairedMockTurns||pairScene==='group','mock group fixture requires group scene');
 assert.ok(!pairedRealDefaults||!pairedDry&&!pairedMockTurns&&pairScene==='group','real defaults fixture requires the real group scene');
 const pairActors=paired?pairFixture.SCENES[pairScene][0]:null;
-const modelDetails=(discoveryReal||memoryProbe||paired&&!pairedDry&&!pairedMockTurns)?await verifyModel():null;
+const modelDetails=(memoryProbe||paired&&!pairedDry&&!pairedMockTurns)?await verifyModel():null;
 if(paired||memoryProbe)await writeFile(join(root,'fixture.json'),JSON.stringify({fixture:pairFixture,scene:paired?pairScene:null,modelDetails,options:pairedOptions,dry:pairedDry,mockTurns:pairedMockTurns,memoryDefaults:retainedMemoryDefaults,realDefaults:pairedRealDefaults,memoryProbe,memoryVisual,memoryStress,memoryFactTurn,rememberedFact:memoryProbe?rememberedFact:null},null,2));
 const traceEnabled=process.env.RTWKIT_RECOVERY_TRACE==='1';
 const dropExecutionAck=process.env.RTWKIT_RECOVERY_DROP_EXECUTION_ACK==='1';
@@ -74,7 +65,7 @@ const server=createServer(async(req,res)=>{
   const write=s=>{if(res.destroyed||res.writableEnded)return;record.responseBytes+=Buffer.byteLength(s);res.write(s);};
   const finish=s=>{write(s);if(!res.destroyed&&!res.writableEnded)res.end();};
   if(req.method==='GET'&&req.url==='/v1/models'){
-    record.status=200;res.writeHead(200,{'content-type':'application/json'});finish(JSON.stringify({data:[{id:paired||memoryProbe||discoveryReal?pairedModel:'fixture-model'}]}));return;
+    record.status=200;res.writeHead(200,{'content-type':'application/json'});finish(JSON.stringify({data:[{id:paired||memoryProbe?pairedModel:'fixture-model'}]}));return;
   }
   try{
     const body=JSON.parse(raw);
@@ -82,27 +73,21 @@ const server=createServer(async(req,res)=>{
     assert.equal(req.url,'/v1/chat/completions');
     const system=body.messages[0].content;
     const direction=system.startsWith('Choose the next public response');
-    const discovery=system.startsWith('Identify newly introduced fictional entities');
     const review=!!body.response_format?.json_schema?.schema?.properties?.actors;
-    const analysis=body.response_format?.type==='json_schema'&&!direction&&!discovery&&!review;
-    record.kind=review?'review':discovery?'discovery':direction?'direction':analysis?'analysis':'output';
+    const analysis=body.response_format?.type==='json_schema'&&!direction&&!review;
+    record.kind=review?'review':direction?'direction':analysis?'analysis':'output';
     const realMemoryAnalysis=memoryProbe&&!memoryVisual&&analysis&&!realMemoryStarted&&JSON.stringify(body.messages).includes(rememberedFact);
     if(realMemoryAnalysis)realMemoryStarted=true;
     if(pairedRealDefaults&&analysis){
       const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nJSON only:',1)[0]);
       record.observer=data.observerProfile?.name??null;
     }
-    if(pairedRealDefaults||!discovery&&(paired&&!pairedDry&&!pairedMockTurns||realMemoryAnalysis||memoryProbe&&!analysis&&!direction&&!review&&turn===recallTurn)){
+    if(pairedRealDefaults||(paired&&!pairedDry&&!pairedMockTurns||realMemoryAnalysis||memoryProbe&&!analysis&&!direction&&!review&&turn===recallTurn)){
       record.realInference=true;
       await pairedStream(body,res,record);
       await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));return;
     }
-    if(discovery&&discoveryReal&&!realDiscoveryStarted){
-      realDiscoveryStarted=true;record.realInference=true;
-      await pairedStream(body,res,record);
-      await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));return;
-    }
-    if(!direction&&!analysis&&!discovery&&!review&&['rate-limit','rate-limit-cooldown','unavailable'].includes(mode)){
+    if(!direction&&!analysis&&!review&&['rate-limit','rate-limit-cooldown','unavailable'].includes(mode)){
       record.status=mode==='unavailable'?503:429;record.retryAfterMillis=mode==='rate-limit-cooldown'?8000:1000;res.writeHead(record.status,{'content-type':'application/json','retry-after':String(record.retryAfterMillis/1000)});
       finish('{"error":{"message":"Synthetic fixture refusal"}}');return;
     }
@@ -131,19 +116,6 @@ const server=createServer(async(req,res)=>{
       }
       record.firstChunk=Date.now();emit(record.outputText,'stop');usage();return;
     }
-    if(discovery){
-      if(discoveryRace&&!discoveryRaceHeld){
-        discoveryRaceHeld=true;
-        await new Promise(resolve=>{const timer=setTimeout(resolve,20000);releaseDiscoveryRace=()=>{clearTimeout(timer);resolve();};res.once('close',()=>{clearTimeout(timer);resolve();});});
-      }
-      const data=JSON.parse(body.messages.at(-1).content);
-      const entities=[];
-      if(discoveryProbe){
-        const row=data.events.findLast(row=>row.role==='assistant'&&row.text.includes('Mira')&&row.text.includes('West Hall'));
-        if(row){const kinds=body.response_format.json_schema.schema.properties.entities.items.properties.kind.enum;const actor=kinds.find(k=>k==='rintawa.character.actor'||k==='actor'),location=kinds.find(k=>k==='rintawa.world-atlas.location'||k==='location');if(actor)entities.push({kind:actor,name:'Mira',description:'A quiet guide who arrived in the hall.',sourceIndices:[row.index]});if(location)entities.push({kind:location,name:'West Hall',description:'The hall the party currently occupies.',sourceIndices:[row.index]});if(discoveryExtra&&kinds.includes('example.relic'))entities.push({kind:'example.relic',name:'Star Relic',description:'A named magical relic.',sourceIndices:[row.index]});}
-      }
-      record.outputText=JSON.stringify({entities});record.firstChunk=Date.now();emit(record.outputText,'stop');usage();return;
-    }
     if(analysis){
       if(pairedMockMemory){
         const data=JSON.parse(body.messages.findLast(m=>m.role==='user').content.split('\n\nJSON only:',1)[0]);
@@ -170,19 +142,18 @@ const server=createServer(async(req,res)=>{
       record.actor=selected.name;
       record.outputText='Fixture '+record.actor+' reply '+turn+': A separate response';
     }else {
-      if(discoveryProbe){const selected=body.messages.map(m=>{try{return JSON.parse(m.content).currentResponse;}catch{return null;}}).find(Boolean); record.actor=selected?.name??null;}
       record.outputText=memoryProbe?'Ada points to shelf '+turn:'Fixture reply '+turn+': The lantern glows';
     }
     record.firstChunk=Date.now();emit(record.outputText);
     if(mode==='cancel')return;
-    await pause(record.mode==='discovery-race'?6500:1500);
+    await pause(1500);
     if(mode==='interrupt'){res.destroy();return;}
     if(mode==='usage-malformed'){
       record.syntheticUsage={prompt_tokens:137,completion_tokens:11,total_tokens:148,prompt_tokens_details:{cached_tokens:43}};
       write('data: '+JSON.stringify({choices:[],usage:record.syntheticUsage})+'\n\n');
       await pause(150);finish('data: not-json\n\n');return;
     }
-    const suffix=pairedMockTurns?' to the other actor.':memoryProbe?' and continues sorting books.':discoveryProbe?discoverySuffix:' beside the library door.';
+    const suffix=pairedMockTurns?' to the other actor.':memoryProbe?' and continues sorting books.':' beside the library door.';
     record.outputText+=suffix;emit(suffix,'stop');usage();
   }catch(error){record.error=String(error);res.destroy();if(paired)await writeFile(join(root,'requests-live.json'),JSON.stringify(requests,null,2));}
 });
@@ -328,7 +299,7 @@ async function observe(c,row,{cancel=false,screens=false,inspectScroll=false}={}
     log('reading earlier history remains possible during live generation');
     await shot('scroll-reading');
   }
-  const text=cancel?lastMarker():lastMarker()+(memoryProbe?' and continues sorting books.':discoveryProbe?discoverySuffix:' beside the library door.');
+  const text=cancel?lastMarker():lastMarker()+(memoryProbe?' and continues sorting books.':' beside the library door.');
   const rows=await contents(c);
   if(row.message&&row.message!=='Regenerate')assert.equal(rows.filter(s=>s===row.message).length,1,'one committed user message');
   assert.equal(rows.filter(s=>s===text).length,1,'one committed reply');
@@ -337,7 +308,7 @@ async function observe(c,row,{cancel=false,screens=false,inspectScroll=false}={}
 async function stopChild(child,signal){if(child&&child.exitCode===null&&child.signalCode===null){child.kill(signal);await Promise.race([new Promise(r=>child.once('exit',r)),pause(5000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}}
 try{
   const runtimeInstance=install('web-runtime',{runtime:['background-task','loopback-listen']});
-  install('web-ui',{shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
+  install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
   install('settings-ui',{settings:['background-task'],appearance:['background-task']});
   install('ai-provider',{backend:['background-task'],settings:['background-task','secret-prompt','credential-manage']});
   if(process.env.RTWKIT_RECOVERY_VIEW_PRESENTATION==='1'){
@@ -511,12 +482,12 @@ try{
   const ai=await panel('.ai-settings');
   await cdp.click('Add provider',ai);await cdp.click('Ollama',ai);
   await cdp.setInput('#ai-label','Deterministic local fixture',ai);
-  await cdp.setInput('#ai-url',origin+'/v1',ai);await cdp.setInput('#ai-model',paired||memoryProbe||discoveryReal?pairedModel:'fixture-model',ai);
-  if(paired||memoryProbe||discoveryReal){await cdp.evaluate('document.querySelector(".ai-settings details").open=true',ai,true);await cdp.setInput('#ai-timeout','300',ai);await cdp.setInput('#ai-output','2048',ai);await cdp.setInput('#ai-temperature','0',ai);}
+  await cdp.setInput('#ai-url',origin+'/v1',ai);await cdp.setInput('#ai-model',paired||memoryProbe?pairedModel:'fixture-model',ai);
+  if(paired||memoryProbe){await cdp.evaluate('document.querySelector(".ai-settings details").open=true',ai,true);await cdp.setInput('#ai-timeout','300',ai);await cdp.setInput('#ai-output','2048',ai);await cdp.setInput('#ai-temperature','0',ai);}
   await cdp.click('Save provider',ai);await cdp.click('Allow selected');await waitText('Models loaded',ai);await shot('01-provider');
   await cdp.click('Close dialog');log('configure provider and grant loopback access in UI');
   mark('new world');
-  await cdp.click('New World');await cdp.setInput('#world-name',paired?'Paired rain scene':'Recovery library');
+  await cdp.click('New World');await cdp.chooseTemplate();await cdp.setInput('#world-name',paired?'Paired rain scene':'Recovery library');
   await eventually(()=>cdp.evaluate('!!document.querySelector(".template-approval input")'),'world permission review');
   await cdp.evaluate('document.querySelector(".template-approval input").click()');
   if(startupOnly)await cdp.evaluate(`(()=>{window.__startupErrors=[];new MutationObserver(()=>{const text=document.querySelector('.shell-error')?.innerText;if(text&&!window.__startupErrors.includes(text))window.__startupErrors.push(text);}).observe(document.body,{subtree:true,childList:true,characterData:true});})()`);
@@ -608,7 +579,7 @@ try{
     // Fresh setup creates only Narrator and player. Pause any already-enrolled
     // narrator pair and disable enrollment before the two other Characters join.
     mark('paired memory controls');
-    await cdp.splitPanel('Psychology');
+    await cdp.openPanel('Psychology');
     const memory=await panel('.memory'),toggle='input[aria-label="Automatic psychology defaults"]';
     await eventually(()=>cdp.evaluate('!!document.querySelector(".memory-setup summary")',memory),'scene psychology settings');
     await cdp.evaluate('document.querySelector(".memory-setup").open=true',memory,true);
@@ -632,23 +603,8 @@ try{
     }
     await shot('paired-memory');
     log(retainedMemoryDefaults?'stock Memory defaults retained; no new actor pair opened manually':'automatic defaults disabled, narrator existing pair paused or absent');
-    if(!pairedMockTurns&&!pairedDry&&!pairedRealDefaults){
-      // Matched public-narration comparison must not include an unrelated
-      // background observation. Discovery has its own actual lifecycle and
-      // usage fixtures; disable it through the real World UI for this run.
-      await cdp.splitPanel('World discovery');
-      const discovery=await panel('.discovery');
-      const selector='input[aria-label="Automatic discovery"]';
-      await eventually(()=>cdp.evaluate('!!document.querySelector('+JSON.stringify(selector+':not(:disabled)')+')',discovery),'discovery policy loaded',90000);
-      if(await cdp.evaluate('document.querySelector('+JSON.stringify(selector)+').checked',discovery))
-        await cdp.evaluate('document.querySelector('+JSON.stringify(selector)+').click()',discovery,true);
-      await eventually(()=>cdp.evaluate('!document.querySelector('+JSON.stringify(selector)+').checked&&!document.querySelector('+JSON.stringify(selector)+').disabled',discovery),'automatic discovery off for matched public comparison',90000);
-      await cdp.click('Workspace controls');await cdp.click('Close active view');
-      await eventually(async()=>!(await cdp.panelContexts('.discovery')).length,'discovery panel closed after policy confirmation',30000);
-      log('automatic discovery disabled in the isolated matched public comparison');
-    }
     mark('paired characters');
-    await cdp.splitPanel('Characters');
+    await cdp.openPanel('Characters');
     const characters=await panel('.characters');
     for(const name of pairActors){
       await cdp.click('Add Character',characters);
@@ -681,7 +637,7 @@ try{
     }
     await shot('paired-characters');
     mark('paired scene membership');
-    await cdp.splitPanel('Scenes');
+    await cdp.openPanel('Scenes');
     const scenes=await panel('.scenes');
     await cdp.click(title,scenes);
     await eventually(()=>cdp.evaluate(`!!document.querySelector('input[aria-label="Search context items"]:not(:disabled)')`,scenes),'scene membership editor',90000);
@@ -773,16 +729,15 @@ try{
       }
       await pause(1500);
       if(pairedRealDefaults){
-        await eventually(()=>['Кая','Кор'].every(actor=>requests.some(r=>r.kind==='analysis'&&r.observer===actor&&r.done))&&requests.some(r=>r.kind==='discovery'&&r.done),'actual private analyses and joint discovery completed',600000);
+        await eventually(()=>['Кая','Кор'].every(actor=>requests.some(r=>r.kind==='analysis'&&r.observer===actor&&r.done)),'actual private analyses completed',600000);
         await eventually(()=>requests.filter(r=>r.method==='POST').every(r=>r.done&&!r.error)&&Date.now()-Math.max(...requests.filter(r=>r.method==='POST').map(r=>r.closed??r.started))>=5000,'actual background work drained',600000);
         assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.realInference&&r.usage),'actual usage receipts for all public and background calls');
-        log('all stock public, private psychology and discovery requests completed with actual local provider usage');
+        log('all stock public and private psychology requests completed with actual local provider usage');
       }else if(pairedMockMemory){
         await eventually(()=>['Кая','Кор'].every(actor=>requests.some(r=>r.kind==='analysis'&&r.observer===actor&&r.completed)), 'automatic psychology for both newly joined actors',60000);
         log('both new NPCs automatically issued private psychology analysis without opening their Memory pair');
       }else assert.ok(!requests.some(r=>r.kind==='analysis'),'unexpected automatic analysis in disabled memory probe');
       if(!pairedMockTurns&&!pairedRealDefaults){
-        assert.ok(!requests.some(r=>r.kind==='discovery'),'unexpected background discovery in matched public comparison');
         assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.done&&!r.error),'incomplete native request');
       }
       else if(!pairedRealDefaults)assert.ok(requests.filter(r=>r.method==='POST').every(r=>r.status===200&&!r.error&&r.completed),'incomplete mock request');
@@ -849,24 +804,13 @@ try{
     scoped=await panel('.ai-settings');await eventually(()=>cdp.evaluate('!!document.querySelector(".ai-connections[data-scope=world]")',scoped),'World AI restored');
     assert.equal(await cdp.evaluate('document.querySelector(".composer textarea").value',chat),'Unsent settings scope draft');
     assert.equal(cdp.worldCommands.filter(row=>row.method==='world-sessions.set-active').length,before);
-    await cdp.click('Open as panel');
-    await eventually(()=>cdp.evaluate('!document.querySelector(".view-dialog-overlay")&&!!document.querySelector(".workspace-tab[title=Settings]")'),'same Settings view opens in Dockview');
-    renderer=await panel('.settings-layout');await waitText('Execution',renderer);
-    assert.equal((await cdp.body(renderer)).includes('Appearance'),false);
-    const beforeDialog=await cdp.evaluate(`[...document.querySelectorAll('.workspace-tab')].map(e=>e.dataset.panelId)`);
-    await cdp.panelMenu('Settings','Open as dialog');
-    await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===2,'same exact Settings view has independent dialog binding');
-    assert.ok(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay dialog:modal")'));
     // Chromium's native dialog close watcher uses the actual Escape virtual key.
     await cdp.evaluate(`document.querySelector('.view-dialog-overlay button[aria-label="Close dialog"]').focus()`);
     await cdp.call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
     await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
-    await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===1&&!await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),'Escape releases only dialog mount');
-    assert.deepEqual(await cdp.evaluate(`[...document.querySelectorAll('.workspace-tab')].map(e=>e.dataset.panelId)`),beforeDialog,'dialog did not alter dock layout');
-    await cdp.middleClosePanel('Settings');await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===0,'closing Settings panel releases its own frame');
-    await cdp.openPanel('Chat');
+    await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===0&&!await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),'Escape releases Settings and its nested section');
     assert.equal(await cdp.evaluate('document.querySelector(".composer textarea").value',chat),'Unsent settings scope draft');
-    log('Settings uses the same view in a modal and Dockview; nested bindings and close/Escape preserve the existing workspace');
+    log('Settings overlays the active stage and Escape retains the draft');
     await cdp.setInput('.composer textarea','',chat);
     await cdp.click('Stop World');await cdp.waitText('Start World');
     await cdp.openSettings();renderer=await panel('.settings-layout');await waitText('Appearance',renderer);await waitText('Ai Provider',renderer);
@@ -923,87 +867,10 @@ try{
     await cdp.click('Cancel',characters);await cdp.openPanel('Chat');chat=await panel('.chat');await ready(chat);
     log('inline character editor, portrait fit, NPC deletion and narrator protection');
   }
-  if(process.env.RTWKIT_RECOVERY_OFFLINE_ICONS==='1'){
-    assert.ok(!externalCard,'offline icons use a synthetic World');
-    const logo=()=>cdp.evaluate(`(()=>{const i=document.querySelector('.workspace-tab[title="Chat"] img');return !!i&&i.complete&&i.naturalWidth>0;})()`);
-    await eventually(logo,'active package logo');
-    const point=await cdp.panelTabPoint('Chat');
-    await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'right',clickCount:1});
-    await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'right',clickCount:1});
-    await eventually(()=>cdp.evaluate('!!document.querySelector(".dv-context-menu")'),'tab context menu');
-    const themed=await cdp.evaluate(`(()=>{const menu=document.querySelector('.dv-context-menu'),root=document.documentElement;
-      const old=root.style.getPropertyValue('--rtw-raised');
-      const initial=getComputedStyle(menu).backgroundColor;
-      root.style.setProperty('--rtw-raised','rgb(18, 52, 86)');
-      const changed=getComputedStyle(menu).backgroundColor;
-      if(old)root.style.setProperty('--rtw-raised',old);else root.style.removeProperty('--rtw-raised');
-      return {initial,changed};
-    })()`);
-    assert.notEqual(themed.initial,'rgba(0, 0, 0, 0)');assert.equal(themed.changed,'rgb(18, 52, 86)');
-    await shot('themed-tab-menu');
-    await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
-    await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
-    await eventually(()=>cdp.evaluate('document.querySelector(".dock-area")?.dataset.layoutStatus==="saved"'),'layout saved');
-    await cdp.click('Stop World');await cdp.waitText('Start World');
-    await eventually(async()=> (await cdp.panelContexts('.chat')).length===0,'stopped World has no active Chat frame');
-    await eventually(logo,'logo on stopped World');
-    await shot('stopped-world-logo');
-    await cdp.call('Page.navigate',{url:'about:blank'});await stopChild(host,'SIGINT');
-    assert.ok(host.exitCode!==null||host.signalCode!==null);
-    const offset=hostLog.length;
-    host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
-    for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
-    const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog.slice(offset))?.[1];},'second Host ready',60000);
-    cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();await cdp.waitText('Start World');
-    await eventually(logo,'logo after cold Host restart without activating World',30000);
-    assert.equal((await cdp.panelContexts('.chat')).length,0);
-    await shot('restarted-stopped-world-logo');
-    await cdp.click('Start World');await cdp.waitText('Stop World');
-    chat=await panel('.chat');await ready(chat);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.getAttribute("aria-label")==="Send"&&!b.disabled)',chat),'restored execution ready',30000);
-    log('Tab popup follows shared palette and stopped World package logo survives a cold Host restart without activation');
-  }
-  if(process.env.RTWKIT_RECOVERY_PANEL_SHELF==='1'){
-    assert.ok(!externalCard,'shelf regression uses synthetic cards only');
-    await verifyPanelShelf({cdp,shot,log});
-    chat=await panel('.chat');await ready(chat);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.getAttribute("aria-label")==="Send"&&!b.disabled)',chat),'reopened Chat execution ready',30000);
-  }
-  if(process.env.RTWKIT_RECOVERY_WORKSPACES==='1'){
-    assert.ok(!externalCard,'workspace regression uses synthetic cards only');
-    await verifyWorldWorkspaces({cdp,shot,log,
-      createSecond:async()=>{
-        await cdp.click('New World');await cdp.setInput('#world-name','Workspace B');
-        await eventually(()=>cdp.evaluate('!!document.querySelector(".template-approval input")'),'B permission review');
-        await cdp.evaluate('document.querySelector(".template-approval input").click()');
-        await cdp.click('Create world');
-        const setup=await panel('.narrator-app');
-        await waitText('Tavern Character Card',setup);
-        await eventually(()=>cdp.evaluate('!!document.querySelector("input[type=file]:not(:disabled)")',setup),'B import field ready');
-        const input=await cdp.call('Runtime.evaluate',{expression:'document.querySelector("input[type=file]")',contextId:setup.id},setup.sessionId);
-        const {node}=await cdp.call('DOM.describeNode',{objectId:input.result.objectId},setup.sessionId);
-        await cdp.call('DOM.setFileInputFiles',{backendNodeId:node.backendNodeId,files:[file]},setup.sessionId);
-        await cdp.call('Runtime.releaseObject',{objectId:input.result.objectId},setup.sessionId);
-        await finishImportedSetup(cdp,setup);
-        await ready(await panel('.chat'));
-      },
-      restart:async()=>{
-        await cdp.call('Page.navigate',{url:'about:blank'});await stopChild(host,'SIGINT');
-        assert.ok(host.exitCode!==null||host.signalCode!==null,'first Host exited');
-        const offset=hostLog.length;
-        host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});
-        for(const stream of [host.stdout,host.stderr])stream.on('data',bytes=>hostLog+=bytes);
-        const url=await eventually(()=>{if(host.exitCode!==null)throw Error('second Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog.slice(offset))?.[1];},'second Host ready',60000);
-        cdp.rootFrame=(await cdp.call('Page.navigate',{url})).frameId;await cdp.waitShell();
-      }});
-    chat=await panel('.chat');await ready(chat);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".composer button")].some(b=>b.getAttribute("aria-label")==="Send"&&!b.disabled)',chat),'restored Chat execution ready',30000);
-  }
   if(process.env.RTWKIT_RECOVERY_ATLAS_NAV==='1'){
     assert.ok(!externalCard,'Atlas navigation uses an isolated synthetic fixture');
     assert.equal((await cdp.panelContexts('.world-atlas')).length,0,'Atlas is not yet open');
-    await cdp.openLauncher();
-    await eventually(()=>cdp.evaluate(`!!document.querySelector('.workspace-launcher-menu:popover-open button[title="Open World Atlas"]')`),'closed Atlas is visible in World app navigation');
+    await eventually(()=>cdp.evaluate(`!!document.querySelector('.world-sections button[title="World Atlas"]')`),'Atlas is available in World navigation');
     await cdp.openPanel('World Atlas');
     const atlas=await panel('.world-atlas');
     await cdp.click('New location',atlas);
@@ -1050,7 +917,7 @@ try{
   let memoryPanel;
   if(memoryProbe){
     mark('enable recollection extraction');
-    await cdp.splitPanel('Psychology');
+    await cdp.openPanel('Psychology');
     memoryPanel=await panel('.memory');
     for(const selector of ['select[aria-label="Conversation"]','select[aria-label="Character"]']){
       await eventually(()=>cdp.evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});const option=[...s?.options??[]].find(o=>o.textContent==="Ada");if(!option||s.disabled)return false;if(s.value!==option.value){s.value=option.value;s.dispatchEvent(new Event('change',{bubbles:true}));}return true;})()`,memoryPanel,true),'select imported Ada memory pair',90000);
@@ -1091,16 +958,16 @@ try{
   }
   await shot('05-normal');log(normalCount+' visible streamed turns committed without duplicate previews');
   if(process.env.RTWKIT_RECOVERY_BRANCH_TITLES==='1'){
-    const original=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',chat);
+    const original=await cdp.evaluate('document.querySelector(".chat-heading h2").textContent',chat);
     const versions=[];
     for(let i=0;i<2;i++){
       turn++;const regen={turn,mode,started:Date.now(),message:'Regenerate'};turns.push(regen);
       await cdp.evaluate('[...document.querySelectorAll("article.message .history-trigger")].at(-1).click()',chat,true);
       await cdp.click('Regenerate',chat);
       await observe(chat,regen);
-      const title=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',chat);
+      const title=await cdp.evaluate('document.querySelector(".chat-heading h2").textContent',chat);
       assert.equal(title,original);
-      versions.push(await cdp.evaluate('document.querySelector(".version-history").value',chat));
+      versions.push(await cdp.evaluate('document.querySelector(".chat.thread").dataset.conversationId',chat));
     }
     assert.notEqual(versions[0],versions[1]);await shot('chat-versions');
     log('Consecutive regenerations keep the title and create distinct versions');
@@ -1136,8 +1003,7 @@ try{
     const secondDraft='A separate draft for the second conversation.';
     const beforeCalls=requests.filter(r=>['direction','output'].includes(r.kind)).length;
     await cdp.setInput('.composer textarea',firstDraft,chat);
-    if(!await cdp.evaluate(`document.querySelector('[aria-label="Toggle conversations"]').getAttribute("aria-expanded")==="true"`,chat))await cdp.click('Toggle conversations',chat);
-    await cdp.evaluate(`document.querySelector('button[aria-label="New conversation"]').click()`,chat,true);
+    await cdp.openConversationDialog(chat);
     await cdp.setInput('#new-title',secondTitle,chat);
     await cdp.click('Create',chat);
     await eventually(()=>cdp.evaluate('document.querySelector(".chat-heading h2")?.textContent==='+JSON.stringify(secondTitle),chat),'second conversation selected',90000);
@@ -1156,72 +1022,6 @@ try{
     assert.equal(requests.filter(r=>['direction','output'].includes(r.kind)).length,beforeCalls,'draft switching neither sends nor generates public replies');
     await shot('draft-isolation');
     log('unsent drafts remain independent across two conversations in the same panel');
-  }
-  if(discoveryProbe){
-    if(discoveryRace){
-      mark('foreground reply overlaps background discovery');
-      await eventually(()=>releaseDiscoveryRace,'discovery model response intentionally held',90000);
-      mode='discovery-race';
-      const overlap=await begin(chat,'I keep exploring while the story is being observed.');
-      await eventually(()=>requests.some(r=>r.turn===turn&&r.kind==='output'),'foreground public model request admitted',30000);
-      releaseDiscoveryRace();
-      await eventually(()=>requests.some(r=>r.kind==='discovery'&&r.completed),'background analysis completed during foreground',30000);
-      await observe(chat,overlap);
-      mode='normal';
-      log('foreground reply commits while background discovery analysis overlaps it');
-    }
-    mark('automatic discovery and native membership');
-    await cdp.splitPanel('World discovery');
-    const discovery=await panel('.discovery');
-    await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.discovery-card h2')].map(n=>n.textContent).sort().join('|')===${JSON.stringify(discoveryExtra?'Mira|Star Relic|West Hall':'Mira|West Hall')}`,discovery),'provisional records appear',90000);
-    if(discoveryReal)assert.ok(requests.some(r=>r.kind==='discovery'&&r.realInference&&r.done&&!r.error),'actual local structured discovery completed');
-    if(discoveryExtra){
-      assert.ok(requests.some(r=>r.kind==='discovery'&&r.body.response_format.json_schema.schema.properties.entities.items.properties.kind.enum.includes('example.relic')),'independent contributor kind appears in generated schema');
-      await eventually(()=>spawnSync('python',['-c',`import sqlite3,pathlib,json,sys
-p=next(pathlib.Path(sys.argv[1]).glob('*/world.sqlite'))
-c=sqlite3.connect(f'file:{p}?mode=ro',uri=True)
-r=c.execute("select item,data from properties where name='example.relic.record'").fetchall()
-assert len(r)==1 and json.loads(r[0][1])['name']=='Star Relic'
-assert c.execute("select count(*) from items i join properties p on i.id=p.item where i.object=? and p.name='rintawa.scenes.member'",(r[0][0],)).fetchone()[0]==1
-`,join(home,'worlds')],{encoding:'utf8'}).status===0,'independent native relic membership',30000);
-      assert.equal(requests.filter(r=>r.kind==='discovery').length,1,'three independent owners share one observation call');
-      log('third independent relic contributor created its own native record and generic Scene membership with no observer code branch');
-    }
-    await shot('discovery-provisional');
-    if(discoveryExtra){
-      await cdp.evaluate(`[...document.querySelectorAll('.discovery-card')].find(c=>c.querySelector('h2').textContent==='Mira').querySelector('details').open=true`,discovery,true);
-      await eventually(()=>cdp.evaluate('document.querySelector(".discovery-card blockquote")?.innerText.includes("Mira enters")',discovery),'exact original evidence rendered in UI',30000);
-      log('discovery evidence opens original attributed Chat message, not raw IDs');
-    }
-    await cdp.splitPanel('Characters');
-    const characters=await panel('.characters');await waitText('Mira',characters);
-    assert.equal(await cdp.evaluate('[...document.querySelectorAll(".character-card strong")].filter(n=>n.textContent==="Mira").length',characters),1);
-    await cdp.splitPanel('Scenes');
-    const scenes=await panel('.scenes');
-    const sceneName=await cdp.evaluate('document.querySelector(".chat-heading h2").textContent',chat);
-    await cdp.click(sceneName,scenes);
-    await eventually(()=>cdp.evaluate(`["Mira","West Hall"].every(name=>[...document.querySelectorAll(".scene-member")].some(r=>r.querySelector("span")?.firstChild?.textContent===name&&r.querySelector("button")?.textContent==="Remove"))`,scenes),'both native scene members',90000);
-    log('discovery created native Character and location, attached both to the persistent Scene');
-    const reply=await begin(chat,'Mira, what do you think?');await observe(chat,reply);
-    assert.ok(requests.some(r=>r.turn===turn&&r.kind==='output'&&r.actor==='Mira'),'discovered NPC gets independent attributed response');
-    log('discovered NPC responds independently through native cast');
-    // Re-mention under a later observation; even a provider repeating its old
-    // suggestions must not create a second identity.
-    for(let i=0;i<4;i++){const later=await begin(chat,'I continue exploring with Mira, step '+(i+1)+'.');await observe(chat,later);}
-    await eventually(()=>requests.filter(r=>r.kind==='discovery').length>=2,'second discovery observation',90000);
-    await pause(3000);
-    assert.equal(await cdp.evaluate('document.querySelectorAll(".discovery-card").length',discovery),discoveryExtra?3:2);
-    await cdp.evaluate(`[...document.querySelectorAll(".discovery-card")].find(c=>c.querySelector("h2").textContent==="Mira").querySelector("button").click()`,discovery,true);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".discovery-card")].some(c=>c.querySelector("h2").textContent==="Mira"&&c.querySelector(".discovery-state").textContent==="Kept")',discovery),'promotion without identity replacement',90000);
-    await cdp.evaluate(`[...document.querySelectorAll(".discovery-card")].find(c=>c.querySelector("h2").textContent==="Mira").querySelector("footer button").click()`,discovery,true);
-    await cdp.click('Remove',discovery);
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".discovery-card")].some(c=>c.querySelector("h2").textContent==="Mira"&&c.querySelector(".discovery-state").textContent==="Retired")',discovery),'retirement',90000);
-    assert.ok((await contents(chat)).some(t=>t.includes('Mira')),'historical messages survive retirement');
-    await eventually(()=>cdp.evaluate('![...document.querySelectorAll(".scene-member")].some(r=>r.querySelector("span")?.firstChild?.textContent==="Mira"&&r.querySelector("button")?.textContent==="Remove")',scenes),'native scene membership removed',90000);
-    await shot('discovery-retired');log('repeated discovery deduplicates, Keep preserves identity, retirement removes membership without deleting history');
-    await cdp.evaluate(`document.querySelector('input[aria-label="Automatic discovery"]').click()`,discovery,true);
-    await eventually(()=>cdp.evaluate(`!document.querySelector('input[aria-label="Automatic discovery"]').checked&&!document.querySelector('input[aria-label="Automatic discovery"]').disabled`,discovery),'automatic policy disabled after committed write',30000);
-    log('automatic discovery is user-configurable without deleting native records');
   }
 
   if(memoryVisual){
@@ -1418,7 +1218,7 @@ assert any(index>=64 and 'The copper key is inside the blue cup' in json.loads(d
   await stopChild(chrome,'SIGTERM');await stopChild(host,'SIGINT');
   for(const response of live)response.destroy();server.closeAllConnections();await new Promise(r=>server.close(r));
   const metrics=turns.map(t=>{const calls=requests.filter(r=>r.turn===t.turn&&r.method==='POST');const output=calls.find(r=>r.kind==='output');return {turn:t.turn,mode:t.mode,sendToFirstRequestMs:calls.length?calls[0].started-t.started:null,sendToOutputRequestMs:output?output.started-t.started:null,providerFirstChunkMs:output?.firstChunk?output.firstChunk-output.started:null,sendToVisibleMs:t.firstVisible?t.firstVisible-t.started:null,firstChunkToVisibleMs:t.firstVisible&&output?.firstChunk?t.firstVisible-output.firstChunk:null,sendToReadyMs:t.finished?t.finished-t.started:null,postRequests:calls.length,requestBytes:calls.reduce((sum,r)=>sum+r.requestBytes,0),responseBytes:calls.reduce((sum,r)=>sum+r.responseBytes,0),syntheticUsage:calls.reduce((sum,r)=>({prompt_tokens:sum.prompt_tokens+(r.syntheticUsage?.prompt_tokens??0),completion_tokens:sum.completion_tokens+(r.syntheticUsage?.completion_tokens??0),cached_tokens:sum.cached_tokens+(r.syntheticUsage?.prompt_tokens_details?.cached_tokens??0)}),{prompt_tokens:0,completion_tokens:0,cached_tokens:0})};});
-  await writeFile(join(root,'results.json'),JSON.stringify({checks,stages,turns,requests,metrics,samples,bridgeTrace,uiTrace,errors:cdp?.errors,resourceFailures:cdp?.resourceFailures,modelDetails,notes:pairedRealDefaults?'Actual native Ollama public and stock background inference, not a public-only comparator.':memoryProbe?'Hybrid memory fixture: native Ollama counts in real requests[].usage, other usage synthetic.':paired&&!pairedDry&&!pairedMockTurns?'Native Ollama usage in requests[].usage; default memory and automatic discovery explicitly disabled for matched public narration. UI public beats may differ from reference.': 'Provider usage is synthetic, actual HTTP body bytes only. ps samples capture parents plus live descendant aggregate RSS and summed lifetime CPU%; RSS may double-count shared pages.'},null,2));
+  await writeFile(join(root,'results.json'),JSON.stringify({checks,stages,turns,requests,metrics,samples,bridgeTrace,uiTrace,errors:cdp?.errors,resourceFailures:cdp?.resourceFailures,modelDetails,notes:pairedRealDefaults?'Actual native Ollama public and stock background inference, not a public-only comparator.':memoryProbe?'Hybrid memory fixture: native Ollama counts in real requests[].usage, other usage synthetic.':paired&&!pairedDry&&!pairedMockTurns?'Native Ollama usage in requests[].usage; default memory explicitly disabled for matched public narration. UI public beats may differ from reference.': 'Provider usage is synthetic, actual HTTP body bytes only. ps samples capture parents plus live descendant aggregate RSS and summed lifetime CPU%; RSS may double-count shared pages.'},null,2));
   await writeFile(join(root,'host.log'),redact(hostLog));await writeFile(join(root,'chromium.log'),redact(chromeLog));
   console.log('Evidence:',root);
 }

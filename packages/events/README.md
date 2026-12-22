@@ -224,7 +224,7 @@ The controller can stop future starts. A submitted turn finishes normally.
 ### Host smoke test
 
 Build the current package RTWs including Events, Initiative, Narrative Policy,
-Memory, World Atlas and World Discovery into the same artifacts directory.
+Memory and World Atlas into the same artifacts directory.
 The smoke test uses a temporary home, a local fixture model and Chat UI as
 its trusted adapter. Reserve this grant for the test template.
 

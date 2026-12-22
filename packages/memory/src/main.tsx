@@ -10,10 +10,10 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
 import { DomainClient, DomainError, readRoleplayRoles, type Operation } from '@rintawa/domain';
-import { NotificationProvider, Notice, AssetImage, Button, Status, formatError } from '@rintawa/ui';
+import { NotificationProvider, Notice, Icon, AssetImage, Button, Status, formatError } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
-import { EmotionMap, RelationshipGraph } from './PsychologyVisuals';
+import { RelationshipGraph } from './PsychologyVisuals';
 import { graphRelationships, type GraphRelation, type Relation } from './relationship-view';
 
 type Page<T> = { items: T[]; next: string | null };
@@ -55,8 +55,7 @@ function CognitionEditor({state,disabled,onClose,onSave}:{state:CognitionState|n
     <div className="actions"><Button disabled={disabled||!valid||stale} onClick={()=>onSave(fields,original?.revision??null)}>{t('Save cognition')}</Button><Button disabled={disabled} onClick={onClose}>{t('Close')}</Button></div>
   </div>;
 }
-const psychologySections = ['overview', 'personality', 'cognition', 'memory'] as const;
-const playerSections = ['overview'] as const;
+const psychologySections = ['emotions','psychology','relationships','memory'] as const;
 type Section = typeof psychologySections[number];
 type PsychologyMode = 'npc' | 'player' | 'hidden';
 
@@ -100,7 +99,7 @@ function App() {
   const [relationshipLabels, setRelationshipLabels] = useState<Record<string, string>>({});
   const [portraits,setPortraits]=useState<Record<string,AssetRef|null|undefined>>({});
   const [worldGraph,setWorldGraph]=useState(false);
-  const [section,setSection]=useState<Section>('overview');
+  const [section,setSection]=useState<Section>();
   const [affect, setAffect] = useState<(Affect & CycleState) | null>(null);
   const [appraisal, setAppraisal] = useState<Appraisal | null>(null);
   const [psychEditing,setPsychEditing]=useState(false);
@@ -296,11 +295,10 @@ function App() {
     clearPair(); setConversationId(chat); setObserverId(observer);
     if (!observer) return;
     await loadCharacterPsychology(observer);
-    if (!chat) { await loadRecords(null); await loadIncoming(observer,false); return; }
+    if (!chat) { await loadRecords(null); return; }
     const found = await findPair(chat, observer);
     if (found) { await loadSubscription(found.id); await loadRecords(found.id); }
     else await loadRecords(null);
-    await loadIncoming(observer,false);
   };
   const refresh = async () => {
     await loadCharacter(boundCharacter.current);
@@ -309,6 +307,11 @@ function App() {
       return;
     }
     if (excluded(boundCharacter.current)) return;
+    if(section!=='memory'){
+      await loadCharacterPsychology(boundCharacter.current);
+      if(section==='relationships')await loadIncoming(boundCharacter.current,worldGraph);
+      return;
+    }
     await loadEnrollmentPolicy().catch(() => {}); await loadChats();
     if (selected) { await loadSubscription(selected.id); await loadRecords(selected.id); }
     else await openPair(conversationId, observerId);
@@ -318,10 +321,13 @@ function App() {
     const initial = bridge.initialState;
     const bound = initial.characterId;
     if (typeof bound !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(bound)) throw new Error('Open Psychology from a Character profile.');
+    const requested = psychologySections.find(tab=>tab===initial.tabId);
+    if (!requested) throw new DomainError('invalid-request');
+    setSection(requested);
     boundCharacter.current = bound;
     roles.current = await readRoleplayRoles(bridge, abort.current?.signal) ?? {};
     check();
-    if (bound === roles.current.narratorId) {
+    if (bound === roles.current.narratorId || (bound===roles.current.playerId && requested!=='relationships')) {
       setMode('hidden');
       return;
     }
@@ -334,7 +340,14 @@ function App() {
       return;
     }
     setMode('npc');
-    setReady(true); await loadEnrollmentPolicy().catch(() => {});
+    if(requested!=='memory'){
+      setObserverId(bound);
+      await loadCharacterPsychology(bound);
+      if(requested==='relationships')await loadIncoming(bound,false);
+      setReady(true);
+      return;
+    }
+    await loadEnrollmentPolicy().catch(() => {});
     const chatPage = await loadChats();
     let after: string | undefined, firstChat: string | undefined;
     do {
@@ -344,6 +357,7 @@ function App() {
     } while (!firstChat && after);
     const chat = typeof initial.conversationId === 'string' ? initial.conversationId : firstChat ?? chatPage.items[0]?.id ?? '';
     await openPair(chat, bound);
+    setReady(true);
   };
   useEffect(() => {
     mounted.current = true;
@@ -488,7 +502,7 @@ function App() {
   const name = (id: string) => (character?.id === id ? character.profile.name : undefined) ?? relationshipLabels[id] ?? id.slice(0, 8);
   const characterName = name(observerId);
   const visibleRecords = records.items.filter(item => item.status === 'active' && item.kind !== 'transcript-observation');
-  const state = affect?.enabled ? affect : null;
+
   const report = automaticRuntime?.report;
   const recordLimit = record?.kind === 'extracted' ? 4096 : maxBody;
   const editor = <div className="memory-editor"><label className="sr-only" htmlFor="memory-body">{t('Memory text')}</label><textarea id="memory-body" autoFocus value={draft} disabled={locked} onChange={e => setDraft(e.target.value)}/><small>{byteLength(draft)} / {recordLimit} {t('UTF-8 bytes')}</small>
@@ -501,35 +515,27 @@ function App() {
   </div>;
   if (mode === 'hidden') return null;
   const player = mode === 'player';
-  const sections: readonly Section[] = mode === 'npc' ? psychologySections : player ? playerSections : [];
-  const activeSection = sections.includes(section) ? section : sections[0];
-  return <main className="memory">
-    {sections.length > 0 && <nav className="psy-navigation" aria-label={t('Psychology sections')} role="tablist">{sections.map(tab=><button key={tab} role="tab" aria-selected={activeSection===tab} disabled={authoring||editMode||psychEditing||!!unknown} onClick={()=>setSection(tab)}>{t(tab==='overview'?'Overview':tab==='cognition'?'Mind':tab[0].toUpperCase()+tab.slice(1))}</button>)}</nav>}
+  return <main className="memory" data-section={section}>
     {!ready && <Status>{t('Connecting…')}</Status>}{notice && <Status>{t(notice)}</Status>}
     {Object.entries(errors).filter(([, error]) => error).map(([key, error]) => <Notice key={key} level="error" message={t('{label}: {error}', {label:t(key.startsWith('Memory ') ? 'Could not load a memory' : key),error:formatError(error, undefined, t)})} />)}
     {Object.values(errors).some(Boolean) && <Button disabled={busy || !!unknown || editing.current} onClick={() => void run(ready ? refresh : loadPanel)}>{t('Retry loading')}</Button>}
     {unknown && <section className="memory-unknown"><h2>{t('Check an unconfirmed change')}</h2><p>{t('Do not repeat the change until you have checked the saved state.')}</p><div className="actions"><Button disabled={busy} onClick={() => void run(() => reconcile(unknown))}>{t('Check saved state')}</Button><Button disabled={busy || !unknown.reconciled} onClick={() => { setUnknown(null); setNotice('Saved state reviewed. Your next change will be a new action.'); }}>{t('I have reviewed it')}</Button></div><details><summary>{t('Operation details')}</summary><small>{JSON.stringify(unknown)}</small></details></section>}
-    {ready&&activeSection==='overview'&&<>
-      <div className={player?"psychology-dashboard player-relationships":"psychology-dashboard"}>
-        {!player&&<section><h2>{t('Emotional state')}</h2><EmotionMap state={state} baseline={affect?.settings.baseline} history={affect?.history}/>{(cognition?.value.activeGoal||cognition?.value.tension)&&<div className="psych-overview-summary">
-        {cognition.value.activeGoal&&<p><small>{t('Current goal')}</small>{cognition.value.activeGoal}</p>}
-        {cognition.value.tension&&<p><small>{t('Inner conflict')}</small>{cognition.value.tension}</p>}
-      </div>}</section>}
-        <section><h2>{t('Relationships')}{!player && <span className="graph-scope"><Button aria-pressed={!worldGraph} disabled={locked} onClick={()=>void run(()=>loadIncoming(observerId,false))}>{t('Local')}</Button><Button aria-pressed={worldGraph} disabled={locked} onClick={()=>void run(()=>loadIncoming(observerId,true))}>{t('World')}</Button></span>}</h2><small className={incomingNotice.includes("partial")?"":"sr-only"} role="status">{t(incomingNotice)}</small><RelationshipGraph canSelect={id=>id!==observerId&&Object.hasOwn(portraits,id)} onSelect={id=>void client.current?.bridge.request('ui.slot.notify',{state:{action:'select-character',characterId:id}}).catch(e=>fail('action',e))} client={client.current?.bridge} excluded={[roles.current.narratorId??'']} key={observerId+String(worldGraph)} observer={{id:observerId,label:characterName}} relationships={cognition?.value.relationships ?? []} incoming={incoming} label={name} world={worldGraph} avatar={id=>client.current&&portraits[id]?<AssetImage client={client.current.bridge} reference={portraits[id]} alt="" className="graph-portrait" viewable={false} fallback={name(id).slice(0,1).toUpperCase()}/>:null} disabled={pairLocked} onSave={player?undefined:(relation,confirmed)=>{if(relation.targetId===roles.current.narratorId){fail('action',new Error('Narrator cannot be a relationship target.'));return;}const value=cognition?.value??emptyCognition();affectAction('begin-configure-cognition',{expectedStateRevision:cognition?.revision??null,enabled:cognition?.enabled??false,value:{...value,relationships:[...value.relationships.filter(r=>r.targetId!==relation.targetId&&r.targetId!==roles.current.narratorId),relation]}},confirmed)}}/></section>
-      </div>
-</>}
-    {ready&&activeSection==='cognition'&&<>
+    {ready&&section==='relationships'&&<section className={player?'player-relationships':'relationship-panel'}><h2>{t('Relationships')}{!player && <span className="graph-scope"><Button aria-pressed={!worldGraph} disabled={locked} onClick={()=>void run(()=>loadIncoming(observerId,false))}>{t('Local')}</Button><Button aria-pressed={worldGraph} disabled={locked} onClick={()=>void run(()=>loadIncoming(observerId,true))}>{t('World')}</Button></span>}</h2><small className={incomingNotice.includes("partial")?"":"sr-only"} role="status">{t(incomingNotice)}</small><RelationshipGraph canSelect={id=>id!==observerId&&Object.hasOwn(portraits,id)} onSelect={id=>void client.current?.bridge.request('ui.slot.notify',{state:{action:'select-character',characterId:id}}).catch(e=>fail('action',e))} client={client.current?.bridge} excluded={[roles.current.narratorId??'']} key={observerId+String(worldGraph)} observer={{id:observerId,label:characterName}} relationships={cognition?.value.relationships ?? []} incoming={incoming} label={name} world={worldGraph} avatar={id=>client.current&&portraits[id]?<AssetImage client={client.current.bridge} reference={portraits[id]} alt="" className="graph-portrait" viewable={false} fallback={name(id).slice(0,1).toUpperCase()}/>:Object.hasOwn(portraits,id)?name(id).slice(0,1).toUpperCase():null} disabled={pairLocked} onSave={player?undefined:(relation,confirmed)=>{if(relation.targetId===roles.current.narratorId){fail('action',new Error('Narrator cannot be a relationship target.'));return;}const value=cognition?.value??emptyCognition();affectAction('begin-configure-cognition',{expectedStateRevision:cognition?.revision??null,enabled:cognition?.enabled??false,value:{...value,relationships:[...value.relationships.filter(r=>r.targetId!==relation.targetId&&r.targetId!==roles.current.narratorId),relation]}},confirmed)}}/></section>}
+    {ready&&section==='emotions'&&<>
+      <CycleControls emotions key={observerId} state={affect} disabled={pairLocked} onConfigure={(enabled, settings) => affectAction('begin-configure-cycles', { expectedStateRevision: affect?.revision ?? null, enabled, settings })}/>
+      <details><summary>{t('Authored mood and simulation time')}</summary><AffectControls state={affect} disabled={pairLocked} onToggle={() => affectAction('begin-set-affect', { expectedStateRevision: affect?.revision ?? null, enabled: !affect?.enabled })} onAdvance={seconds => affectAction('begin-advance-affect', { expectedStateRevision: affect!.revision, elapsedSeconds: seconds })}/></details>
+    </>}
+    {ready&&section==='psychology'&&<>
+      <CycleControls key={observerId} state={affect} disabled={pairLocked} onConfigure={(enabled, settings) => affectAction('begin-configure-cycles', { expectedStateRevision: affect?.revision ?? null, enabled, settings })}/>
       <section className="memory-cognition"><h2>{t('Cognition & drives')} <Button disabled={locked||psychEditing} onClick={()=>setPsychEditing(true)}>{t('Edit')}</Button></h2>
         {psychEditing&&<CognitionEditor state={cognition} disabled={locked} onClose={()=>setPsychEditing(false)} onSave={(value,revision)=>affectAction('begin-configure-cognition',{expectedStateRevision:revision,enabled:cognition?.enabled??false,value})}/>}
-        <label className="memory-toggle"><span><strong>{t('Update private cognition')}</strong><small>{t('Update beliefs, motives and goals from story events.')}</small></span><input type="checkbox" role="switch" aria-label={t('Update private cognition')} checked={!!cognition?.enabled} disabled={pairLocked} onChange={() => affectAction('begin-configure-cognition', { expectedStateRevision: cognition?.revision ?? null, enabled: !cognition?.enabled, value:null })}/></label>
+        <label className="memory-toggle"><span><strong>{t('Update private cognition')}</strong><small>{t('Update beliefs, motives and goals from story events.')}</small></span><input className="manage-switch" type="checkbox" role="switch" aria-label={t('Update private cognition')} checked={!!cognition?.enabled} disabled={pairLocked} onChange={() => affectAction('begin-configure-cognition', { expectedStateRevision: cognition?.revision ?? null, enabled: !cognition?.enabled, value:null })}/></label>
         {cognition&&!psychEditing&&<div className="mind-summary">{([['Active goal',cognition.value.activeGoal],['Focus',cognition.value.focus],['Internal conflict',cognition.value.tension]] as const).filter(([,v])=>v).map(([k,v])=><div key={k}><small>{t(k[0].toUpperCase()+k.slice(1))}</small><p>{v}</p></div>)}{(['goals','needs','motives','beliefs'] as const).filter(k=>cognition.value[k].length).map(k=><div key={k}><small>{t(k[0].toUpperCase()+k.slice(1))}</small><ul>{cognition.value[k].map((v,i)=><li key={i}>{v}</li>)}</ul></div>)}</div>}
         {!psychEditing&&(!cognition||!['activeGoal','focus','tension'].some(k=>cognition.value[k as 'activeGoal'])&&!(['goals','needs','motives','beliefs'] as const).some(k=>cognition.value[k].length))&&<p className="memory-empty">{t('No thoughts or goals yet.')}</p>}
       </section></>}
-    {ready&&activeSection==='personality'&&<>        <CycleControls key={observerId} state={affect} disabled={pairLocked} onConfigure={(enabled, settings) => affectAction('begin-configure-cycles', { expectedStateRevision: affect?.revision ?? null, enabled, settings })}/>
-        <details><summary>{t('Authored mood and simulation time')}</summary><AffectControls state={affect} disabled={pairLocked} onToggle={() => affectAction('begin-set-affect', { expectedStateRevision: affect?.revision ?? null, enabled: !affect?.enabled })} onAdvance={seconds => affectAction('begin-advance-affect', { expectedStateRevision: affect!.revision, elapsedSeconds: seconds })}/></details>
-</>}
-    {ready&&activeSection==='memory'&&<>      <div className="memory-overview">
-        <section className="memory-recollections"><h2><span className="sr-only">{t('Memories')}</span><Button aria-label={t('Add memory')} title={t('Add memory')} disabled={locked || editMode || authoring} onClick={() => { setRecord(null); setDraft(''); setAuthoring(true); }}>+</Button></h2>
+    {ready&&section==='memory'&&<>
+      <div className="memory-overview">
+        <section className="memory-recollections"><Button className="primary" disabled={locked || editMode || authoring} onClick={() => { setRecord(null); setDraft(''); setAuthoring(true); }}><Icon name="plus"/>{t('Add memory')}</Button>
           {authoring && editor}
           <div className="memory-list">{visibleRecords.length === 0 && <p className="memory-empty">{records.next ? t('No memories on this page') : t('No memories yet')}</p>}{visibleRecords.map(item => {
             const value = bodies[item.id], expanded = record?.id === item.id;
@@ -546,7 +552,7 @@ function App() {
           {record && <div className="memory-source"><h3>{t('Selected record')}</h3><p className="memory-body">{record.body}</p><small>{record.id} {t('· revision')} {record.revision} · {record.status}</small>{record.evidence && <pre>{JSON.stringify(record.evidence, null, 2)}</pre>}{record.provenance && <pre>{JSON.stringify(record.provenance, null, 2)}</pre>}{record.status === 'suppressed' && <Button disabled={locked} onClick={() => updateRecord('active', record.body)}>{t('Restore memory')}</Button>}{record.kind !== 'extracted' && <AppraisalControls relationships={cognition?.value.relationships??[]} label={name} key={record.id} state={affect} appraisal={appraisal} recordRevision={record.revision} disabled={locked || record.status !== 'active'} onAppraise={(seconds, deltas: Deltas) => affectAction('begin-appraise', { recordId: record.id, expectedRecordRevision: record.revision, expectedStateRevision: affect!.revision, elapsedSeconds: seconds, deltas })}/>}</div>}
         </section></details>
 </>}
-    {ready&&activeSection==='memory'&&<details className="memory-source-settings"><summary>{t('Event sources')}</summary>
+    {ready&&section==='memory'&&<details className="memory-source-settings"><summary>{t('Event sources')}</summary>
     <nav className="memory-path" aria-label={t('Memory context')}>
       <label><small>{t('Event source')}</small><select aria-label={t('Conversation')} disabled={pairLocked} value={conversationId} onChange={e => {
         const chat = e.target.value;
@@ -559,13 +565,13 @@ function App() {
     {(enrollmentPolicy || conversationId) && <details className="memory-setup">
       <summary><span>{t('Scene psychology settings')}</span>{enrollmentPolicy && <span className="memory-auto-state" data-enabled={enrollmentPolicy.enabled}>{enrollmentPolicy.enabled? t('Automatic on') : t('Automatic off')}</span>}</summary>
       <div className="memory-advanced-content">
-        {enrollmentPolicy && <section aria-label={t('Automatic psychology defaults')}><label className="memory-toggle"><span><strong>{t('Set up psychology automatically')}</strong><small>{t('New non-player characters get their own private psychology when they join a scene. Existing settings are kept. Automatic updates may use additional AI calls.')}</small></span><input type="checkbox" role="switch" aria-label={t('Automatic psychology defaults')} checked={enrollmentPolicy.enabled} disabled={pairLocked} onChange={toggleEnrollment}/></label></section>}
+        {enrollmentPolicy && <section aria-label={t('Automatic psychology defaults')}><label className="memory-toggle"><span><strong>{t('Set up psychology automatically')}</strong><small>{t('New non-player characters get their own private psychology when they join a scene. Existing settings are kept. Automatic updates may use additional AI calls.')}</small></span><input className="manage-switch" type="checkbox" role="switch" aria-label={t('Automatic psychology defaults')} checked={enrollmentPolicy.enabled} disabled={pairLocked} onChange={toggleEnrollment}/></label></section>}
         {conversationId && <ScenePsychologyControls key={conversationId} disabled={pairLocked} onEnable={setupScenePsychology}/>}
       </div>
     </details>}
     {selected ? <>
       <div className="memory-heading"><div><h2>{t('Event processing')}</h2><small role="status">{busy ? t('Updating…') : !selected.enabled ? t('Memory paused') : report?.status === 'pending' ? t('Updating after a reply…') : report?.result?.status === 'waiting' ? t('{count} new messages · waiting for {target}', {count:report.result.available ?? 0, target:report.result.target ?? ''}) : report?.result?.status === 'failed' ? t('An update needs attention') : t('Ready')}</small></div><Button className="primary" disabled={locked || !selected.enabled || editing.current} onClick={() => startSubMutation('begin-process')}>{t('Update now')}</Button></div>
-      <section><label className="memory-toggle"><span><strong>{t('Use in {name}’s replies', {name: characterName})}</strong><small>{t('Send eligible memories, private cognition and mood through Narrator to the configured AI when generating a reply. Stored memories stay here when off.')}</small></span><input type="checkbox" role="switch" aria-label={t('Use memories and mood in replies')} checked={!!selected.narrationEnabled} disabled={locked || editMode || authoring} onChange={() => startSubMutation('begin-set-narration', { enabled: !selected.narrationEnabled })}/></label></section>
+      <section><label className="memory-toggle"><span><strong>{t('Use in {name}’s replies', {name: characterName})}</strong><small>{t('Send eligible memories, private cognition and mood through Narrator to the configured AI when generating a reply. Stored memories stay here when off.')}</small></span><input className="manage-switch" type="checkbox" role="switch" aria-label={t('Use memories and mood in replies')} checked={!!selected.narrationEnabled} disabled={locked || editMode || authoring} onChange={() => startSubMutation('begin-set-narration', { enabled: !selected.narrationEnabled })}/></label></section>
       <AutomaticControls key={selected.id} enabled={!!selected.automaticEnabled} runtime={automaticRuntime} disabled={locked || editMode || authoring} onSave={savePolicy} usesAI={!!extraction?.settings.enabled || !!affect?.automaticEnabled || !!cognition?.enabled}/>
       <details className="memory-advanced"><summary>{t('Advanced settings and sources')}</summary><div className="memory-advanced-content">
         <section><h2>{t('Memory in this conversation')}</h2><Button disabled={pairLocked} onClick={() => startSubMutation('begin-set-enabled', { enabled: !selected.enabled })}>{selected.enabled ? t('Pause memory') : t('Resume memory')}</Button><small>{t('Pausing keeps saved memories and stops processing and narration context for this pair.')}</small></section>

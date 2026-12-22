@@ -1,8 +1,7 @@
 # Psychology
 
 Psychology is the character psychology and recollection extension. Its package
-identity remains `rintawa.rtwkit.memory`. Open the contributed **Psychology** tab
-in Characters. A character has one psyche within a World: changing conversation
+identity remains `rintawa.rtwkit.memory`. Open a character in **Characters** to see the available tabs. A character has one psyche within a World: changing conversation
 or the player-controlled character does not create a second psyche. Independent
 realities belong in separate Worlds. Chat branching currently creates another
 event source, not a psychological snapshot.
@@ -21,20 +20,21 @@ at the default baseline. The player and Narrator are excluded.
 
 ## Character inspector
 
-The player sees **Overview** with incoming relationships. The Narrator has no
-Psychology tab. NPCs have the full inspector.
+The player sees **Links** with incoming relationships. The Narrator has only
+a profile. NPCs have four additional tabs.
 
-- **Personality:** author temperament, traits, values, individual emotional
-  baseline, reaction strength and recovery speeds.
-- **Affect:** valence and dominance −100…100; arousal (the stored field is
-  `activation`) and stress 0…100. The map shows valence/arousal, perceived
-  control through color and expression, tension, baseline and recent trajectory.
-- **Relations:** directed attitudes toward World objects, including other
-  characters. Affinity/trust −100…100; attachment/fear/significance 0…100.
+- **Emotions** shows the current mood and recent trajectory. Adjust the
+  baseline, reaction strength, recovery speeds and automatic analysis here.
+  Valence and dominance range from −100 to 100. Arousal (stored as
+  `activation`) and stress range from 0 to 100.
+- **Psychology** includes temperament, traits, values and cognition.
+- **Links** shows directed attitudes toward World objects, including other
+  characters. Affinity and trust range from −100 to 100. Attachment, fear
+  and significance range from 0 to 100.
   Unknown or inapplicable axes are null, not zero. An author can create or edit
   a connection by searching installed World object catalogs, or by entering a World object ID. Reverse attitudes are independent.
   Hover a marker to inspect its affinity/trust coordinates; click to pin,
-  then edit outgoing relationships in the popup. Drag the affinity/trust point or use the axis sliders. Use the mouse wheel to zoom at the pointer, drag empty space with the left or middle button to pan, and drag nodes with the left button. Click a character node (or focus it and press Enter) to select that character in Characters and continue in Psychology. Up to 64 sparse outgoing attitudes (32 KiB
+  then edit outgoing relationships in the popup. Drag the affinity/trust point or use the axis sliders. Use the mouse wheel to zoom at the pointer, drag empty space with the left or middle button to pan, and drag nodes with the left button. Click a character node (or focus it and press Enter) to select that character in Characters and see their links. Up to 64 sparse outgoing attitudes (32 KiB
   total) are retained. The local and World graphs use the same damped, distance-based simulation during layout and dragging, with node repulsion, centering and release settling. They support
   search, drag, zoom, portraits where available, and generic object markers.
   Local shows only incoming and outgoing links incident to the selected character;
@@ -42,9 +42,6 @@ Psychology tab. NPCs have the full inspector.
   The World network reads up to 128 character perspectives, displays up to 256
   nodes, and explicitly marks incomplete results. Filtering exposes additional
   connections from the loaded graph.
-- **Cognition and drives:** beliefs, immediate focus, internal tension, current
-  and other goals, needs and motives. These are subjective fictional
-  interpretations, not facts or diagnoses.
 - **Memory:** authored recollections and subjective recollections extracted
   from events. Memories can be added without a conversation, corrected,
   suppressed and restored. Evidence remains attached to source-derived records.
@@ -138,7 +135,7 @@ affects future requests without deleting stored memories.
 World enrollment can be enabled once through Psychology settings. It resolves
 non-player Characters in effective Scenes through their owners, initializes
 only absent source subscriptions, and never replaces existing character
-cognition. With World discovery selected, automatic enrollment starts the
+cognition. With a discovery provider selected, automatic enrollment starts the
 new subscription at the observer's first encounter in that conversation,
 including visible activity before the first direct exchange. Extraction
 uses the character's perspective to interpret inaudible remarks and private

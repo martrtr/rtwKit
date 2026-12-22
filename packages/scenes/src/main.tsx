@@ -1,9 +1,10 @@
+import {SceneFields} from '@rintawa/ui/scene-fields';
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError, observeResource, type Observation, type Operation } from '@rintawa/domain';
-import { NotificationProvider, Notice, Button, Input, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, Button, Input, Status, Icon } from '@rintawa/ui';
 import { discover, search, labels, type Catalog, type Item } from '@rintawa/ui/catalogs';
 import '@rintawa/ui/style.css';
 import './style.css';
@@ -19,7 +20,9 @@ function App() {
   const draftRevision = useRef<string | null>(null);
   const work = useRef<Operation | null>(null), controller = useRef<AbortController | null>(null), target = useRef<string | null>(null);
   const listWatch = useRef<Observation | null>(null), sceneWatch = useRef<Observation | null>(null);
-  const [tab, setTab] = useState<'editor' | 'selection'>('editor');
+  const [draft,setDraft]=useState<{revision:string;ids:string[]}|null>(null);
+  const [library,showLibrary]=useState(false);
+  const [bindings,showBindings]=useState(false);
   const [ready, setReady] = useState(false), [rows, setRows] = useState<Summary[]>([]), [listNext, setListNext] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null), [scene, setScene] = useState<Scene | null>(null);
   const [title, setTitle] = useState(''), [description, setDescription] = useState(''), [changed, setChanged] = useState(false);
@@ -33,6 +36,12 @@ function App() {
     void connectPanel().then(c => {
       if (!alive.current) { c.dispose(); return; }
       client.current = c; domain.current = new DomainClient(c, 'rintawa/scenes/v2'); setReady(true);
+      if(c.initialState.conversationId){
+        void domain.current.request<{selection:{sceneIds:string[]}|null}>('get-selection',{itemId:c.initialState.conversationId})
+          .then(({selection})=>{
+            if(alive.current&&!selectedRef.current&&!dirty.current&&selection?.sceneIds.length)select(selection.sceneIds[0]);
+          }).catch(e=>{if(alive.current)setError(failure(e))});
+      }
       listWatch.current = observeResource({ client: c, points: ['rintawa/scenes/changed/v2'], read: async signal => {
         let after: string | null = null; const items: Summary[] = [];
         for (let n = 0; n < listPages.current; n++) {
@@ -89,7 +98,7 @@ function App() {
     return () => { clearTimeout(timer); abort.abort(); };
   }, [ready, catalog?.key, query, searchAfter]);
   const select = (id: string | null) => {
-    selectedRef.current = id; dirty.current = false; pages.current = 1;
+    setDraft(null);showLibrary(false);selectedRef.current = id; dirty.current = false; pages.current = 1;
     setSelected(id); setScene(null); setMembers([]); setNext(null); setTitle(''); setDescription(''); setChanged(false); setError(''); setNotice('');
   };
   const run = async (method: string, args: Record<string, unknown>, id: string) => {
@@ -103,7 +112,7 @@ function App() {
       settled = result.status !== 'unknown';
       if (result.status === 'unknown') { setUnknown(true); return; }
       if (result.status === 'failed') { setError(result.reason); if (result.reason.includes('stale-context')) await sceneWatch.current?.refresh(); return; }
-      dirty.current = false; setChanged(false); if (!selected) select(id); else await sceneWatch.current?.refresh();
+      setDraft(null);dirty.current = false; setChanged(false); if (!selected) select(id); else await sceneWatch.current?.refresh();
       await listWatch.current?.refresh(); setNotice('Context saved.');
     } catch (e) {
       if (alive.current) { setError(failure(e)); if (!settled && !((e instanceof DomainError || e instanceof BridgeError) && e.outcome === 'not-started')) setUnknown(true); }
@@ -128,15 +137,46 @@ function App() {
     } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   };
   const locked = busy || unknown || !ready, memberIds = new Set(members.map(m => m.itemId));
-  return <><nav aria-label={t('Scenes tools')}><Button aria-pressed={tab === 'editor'} onClick={() => setTab('editor')}>{t('Scene editor')}</Button><Button aria-pressed={tab === 'selection'} onClick={() => setTab('selection')}>{t('Current scenes')}</Button></nav>
-    {tab === 'selection' && client.current && <SceneSelection connection={client.current}/>}
-    <main className="scenes" hidden={tab !== 'editor'}><aside><h1>{t('Scenes')}</h1><p>{t('Create and edit scene contexts.')}</p>
-    <Button disabled={locked} onClick={() => select(null)}>{t('New scene')}</Button><nav>{rows.map(r => <Button key={r.id} disabled={locked} aria-label={r.title} aria-current={selected === r.id ? 'page' : undefined} onClick={() => select(r.id)}>{r.title}</Button>)}</nav>
-    {listNext && <Button disabled={locked} onClick={() => { listPages.current++; void listWatch.current?.refresh(); }}>{t('More scenes')}</Button>}</aside>
-    <section><h2>{selected ? scene?.title ?? t('Loading scene…') : t('New scene')}</h2>
-      <label>{t('Scene name')}<Input aria-label={t('Scene name')} disabled={locked || !!selected && !scene} value={title} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setTitle(e.target.value); }} /></label>
-      <label>{t('Context description')}<textarea aria-label={t('Scene description')} disabled={locked || !!selected && !scene} value={description} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setDescription(e.target.value); }} /></label>
-      <Button disabled={locked || !!selected && !scene || !title.trim() || new TextEncoder().encode(title).length > 256 || new TextEncoder().encode(description).length > 4096 || !!selected && !changed} onClick={() => void save()}>{t('Save scene')}</Button>
+  const stale=draft&&draft.revision!==scene?.revision;
+  const ids=draft?.ids??[...memberIds];
+  const saveCast=()=>{
+    if(!draft||!selected||stale||locked)return;
+    const requested=new Set(draft.ids);
+    const remove=[...memberIds].filter(id=>!requested.has(id));
+    const add=draft.ids.filter(id=>!memberIds.has(id));
+    if(!add.length&&!remove.length){setDraft(null);return;}
+    if(add.length+remove.length===1){
+      void membership(add[0]??remove[0],add.length===1);
+      return;
+    }
+    void run('begin-replace-members',{itemId:selected,expectedRevision:draft.revision,remove,add},selected);
+  };
+  return <main className="scenes manage-stack">
+    {bindings&&client.current?<><Button onClick={()=>showBindings(false)}><Icon name="arrowLeft"/>{t('Scenes')}</Button>
+      <SceneSelection connection={client.current}/></>:library?<aside className="manage-stack">
+      <Button className="primary" disabled={locked} onClick={()=>select(null)}><Icon name="plus"/>{t('New scene')}</Button>
+      <nav className="orbit-group">{rows.map(r=><button className="orbit-row" key={r.id} disabled={locked} aria-label={r.title}
+        aria-current={selected===r.id?'page':undefined} onClick={()=>select(r.id)}>
+        <span className="orbit-tile"><Icon name="drama"/></span><span><b>{r.title}</b></span><Icon name={selected===r.id?'check':'chevronRight'}/>
+      </button>)}</nav>
+      {listNext&&<Button disabled={locked} onClick={()=>{listPages.current++;void listWatch.current?.refresh()}}>{t('More scenes')}</Button>}
+      <Button onClick={()=>showLibrary(false)}>{t('Cancel')}</Button>
+    </aside>:<>
+      {selected&&scene&&client.current&&!next&&<section className="manage-stack">
+        <b>{scene.title}</b>
+        <SceneFields client={client.current} members={ids} disabled={locked||changed||!!stale} t={t}
+          change={ids=>setDraft({revision:scene.revision,ids})}/>
+        {stale&&<Status error>{t('Context changed. Reopen the scene to edit the latest version.')}</Status>}
+        {draft&&<div className="manage-actions"><Button disabled={locked} onClick={()=>setDraft(null)}>{t('Discard draft')}</Button>
+          <Button className="primary" disabled={locked||!!stale} onClick={saveCast}>{t('Save participants')}</Button></div>}
+      </section>}
+      {selected&&!scene&&<Status>{t('Loading scene…')}</Status>}
+      <details key={selected??'new'} open={!selected||!!next}>
+        <summary>{t(selected?'More options':'New scene')}</summary>
+        <fieldset className="manage-stack" disabled={!!draft}>
+      <label className="scene-field">{t('Scene name')}<Input aria-label={t('Scene name')} disabled={locked || !!selected && !scene} value={title} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setTitle(e.target.value); }} /></label>
+      <label className="scene-field">{t('Context description')}<textarea aria-label={t('Scene description')} disabled={locked || !!selected && !scene} value={description} onChange={e => { if (!dirty.current) draftRevision.current = scene?.revision ?? null; dirty.current = true; setChanged(true); setDescription(e.target.value); }} /></label>
+      <Button className="primary" disabled={locked || !!selected && !scene || !title.trim() || new TextEncoder().encode(title).length > 256 || new TextEncoder().encode(description).length > 4096 || !!selected && !changed} onClick={() => void save()}>{t('Save scene')}</Button>
       {changed && selected && <Button disabled={locked} onClick={() => { dirty.current = false; setChanged(false); setTitle(scene!.title); setDescription(scene!.description); }}>{t('Discard draft')}</Button>}
       {selected && scene && <><h3>{t('In this scene')}</h3><p>{t('Items included in this scene.')}</p>
         <div className="member-list">{members.map(m => <div className="scene-member" key={m.id}><span>{names.get(m.itemId) ?? `Item ${m.itemId}`}<small>{names.has(m.itemId) ? t('World item') : t('Description unavailable')}</small></span><Button disabled={locked || changed} onClick={() => void membership(m.itemId, false)}>{t('Remove')}</Button></div>)}{!members.length && <p>{t('No items in this scene yet.')}</p>}</div>
@@ -148,7 +188,16 @@ function App() {
         {searchNext && <Button disabled={locked || searching} onClick={() => setSearchAfter(searchNext)}>{t('Next results')}</Button>}
         <Status error>{t(catalogError)}</Status><details><summary>{t('Add an item by ID')}</summary><p>{t('Advanced fallback for items without a catalog.')}</p><Input aria-label={t('World item ID')} value={manual} onChange={e => setManual(e.target.value)} /><Button disabled={locked || changed || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(manual)} onClick={() => void membership(manual, true)}>{t('Add item')}</Button></details>
       </>}
+        </fieldset>
+      </details>
+      <div className="orbit-group">
+        <button className="orbit-row" disabled={locked||!!draft||changed} onClick={()=>showLibrary(true)}>
+          <Icon name="drama"/><span>{t('Scene library')}</span><Icon name="chevronRight"/></button>
+        <button className="orbit-row" disabled={locked||!!draft||changed} onClick={()=>showBindings(true)}>
+          <Icon name="list"/><span>{t('Current scenes')}</span><Icon name="chevronRight"/></button>
+      </div>
+    </>}
       <Notice level="error" message={t(error)} />{unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />}{unknown && <div role="alert"><p>{t('The outcome is unknown. Nothing will be repeated automatically.')}</p><Button disabled={busy} onClick={() => void reconcile()}>{t('Reload current state')}</Button></div>}
-    </section></main></>;
+    </main>;
 }
 createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

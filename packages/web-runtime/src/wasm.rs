@@ -10,9 +10,8 @@ use std::{
 use crate::{
     descriptor::{Contribution, Descriptor},
     http,
-    layout::{Layout, RestoreKey, layout_key},
     presentation::{WEB_TARGET, stored_views, view_icon},
-    session::{AccessMode, Owner, Ready, ResourceKind as Kind, Resources, Sessions},
+    session::{AccessMode, Owner, Ready, ResourceKind as Kind, Resources, RestoreKey, Sessions},
     wire::{self, Call, Handle, Request, WebSettings},
 };
 wit_bindgen::generate!({path:"../../wit",world:"runtime-provider-task-plugin", with: {"rintawa:engine/host@0.0.2": rintawa_guest_sdk::host, "rintawa:engine/runtime-context@0.0.2": rintawa_guest_sdk::runtime_context, "rintawa:engine/transport@0.0.2": rintawa_guest_sdk::transport, "rintawa:engine/world-registration@0.0.2": rintawa_guest_sdk::world_registration}, generate_all});
@@ -1160,6 +1159,16 @@ impl State {
             },
             Call::SelectLauncher(entry,restart)=>{host_result(runtime_policy::select_launcher(entry,*restart))?;Value::Null}
             Call::StopLauncher=>{host_result(runtime_policy::stop_launcher())?;Value::Null}
+            Call::WebAccess(digest, scope)=>{
+                let views=stored_views(|path,limit|artifact_store::read_rtw_file(digest,path,limit).ok(),64).map_err(Failure::reject)?;
+                let requests=views.into_iter().filter_map(|v|v.permissions.map(|payload|json!({"componentId":v.component_id,"payload":payload}))).collect::<Vec<_>>();
+                let instances=if let Some(scope)=scope {
+                    host_result(scoped_composition::list_activations(scope))?.into_iter()
+                        .filter(|a|a.digest==*digest)
+                        .map(|a|json!({"instanceId":a.instance_id,"slot":a.slot})).collect::<Vec<_>>()
+                } else { Vec::new() };
+                json!({"requests":requests,"instances":instances})
+            }
             Call::ListUi=>{
                 let mut active: Vec<_> = self.bundles.values().filter_map(|bundle| bundle.bound.as_ref().map(|bound|(bundle,bound))).collect();
                 active.sort_by(|(a,ab),(b,bb)| (&ab.owner.key.world_id,&a.descriptor.title,&ab.owner.key.instance_id,&ab.owner.key.component_id).cmp(&(&bb.owner.key.world_id,&b.descriptor.title,&bb.owner.key.instance_id,&bb.owner.key.component_id)));
@@ -1175,13 +1184,18 @@ impl State {
                     let size=icon["bytes"].as_str().map_or(usize::MAX, str::len);
                     if size<=icon_budget {icon_budget-=size;true}else{false}
                 });
+                // The global shell cannot query world-scoped transports. Keep metadata
+                // bound to this live view, without forwarding other contributions.
+                let navigation = bound.owner.key.world_id.as_ref().and_then(|_| bundle.descriptor.contributions.iter()
+                    .find(|c| c.point == "rintawa/ui/navigation/v1" && c.payload.len() <= 1024)
+                    .map(|c| &c.payload));
                 json!({
+                    "navigation": navigation,
                     "id": bound.id,
                     "icon": icon,
                     "title": bundle.descriptor.title,
                     "activation": Handle(bound.owner.activation),
                     "launchable": bundle.descriptor.launchable && !bundle.descriptor.host_shell,
-                    "pinned": bound.owner.key.world_id.is_some() && bundle.descriptor.pinned,
                     "provides": provides,
                     "worldId": bound.owner.key.world_id,
                     "restoreKey": bound.owner.key,
@@ -1200,30 +1214,6 @@ impl State {
                 if let Some((owner,resources))=self.sessions.close_channel(channel) {self.retire(owner,resources);}
                 Value::Null
             }
-            Call::WorkspaceViews(world_id)=>{
-                let scope=format!("world:{world_id}");
-                let activations=host_result(scoped_composition::list_activations(&scope))?;
-                let mut rows=Vec::new();let mut budget=64*1024;
-                for row in activations {
-                    for view in stored_views(|path,limit|artifact_store::read_rtw_file(&row.digest,path,limit).ok(),256-rows.len(),&mut budget).map_err(Failure::reject)? {
-                        rows.push(json!({"worldId":world_id,"restoreKey":{"worldId":world_id,"instanceId":row.instance_id,"componentId":view.component_id},"title":view.title,"launchable":row.enabled&&view.launchable,"pinned":view.pinned,"icon":view.icon}));
-                    }
-                }
-                Value::Array(rows)
-            }
-            Call::GetLayout(world)=> {
-                let key=layout_key(world).map_err(Failure::reject)?;
-                match host_result(preferences::get(&key))? {
-                    Some(value)=>{
-                        let layout=Layout::decode(value.as_bytes()).map_err(|_|Failure::reject("invalid-stored-data"))?;
-                        layout.validate_world(world).map_err(|_|Failure::reject("invalid-stored-data"))?;
-                        serde_json::to_value(layout).map_err(|_|Failure::reject("invalid-stored-data"))?
-                    },
-                    None=>Value::Null,
-                }
-            }
-            Call::SetLayout(world,layout)=> {layout.validate_world(world).map_err(Failure::reject)?;let key=layout_key(world).map_err(Failure::reject)?;let value=layout.encode().map_err(Failure::reject)?;host_result(preferences::set(&key,&value))?;Value::Null}
-            Call::ResetLayout(world)=> {let key=layout_key(world).map_err(Failure::reject)?;host_result(preferences::delete(&key))?;Value::Null}
             Call::CloseSession=> {
                 let connections=self.sessions.session_connections(&request.channel,connection,time).map_err(Failure::reject)?;
                 let released=self.sessions.logout(&request.channel,connection,time).map_err(Failure::reject)?;
@@ -1627,7 +1617,7 @@ impl State {
                 let field = |k: &str| {
                     parsed[k]
                         .as_str()
-                        .filter(|s| crate::layout::ascii_id(s))
+                        .filter(|s| wire::ascii_id(s))
                         .unwrap_or("?")
                 };
                 socket.reply(wire::failure(

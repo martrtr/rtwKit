@@ -14,7 +14,7 @@ const logos=import.meta.glob<string>('./logos/*.svg',{eager:true,query:'?inline'
 function Mark({provider}:{provider:Provider|'ai'}){
   const icon=provider==='deepl-free'?'deepl':provider;
   const src=logos['./logos/'+icon+'.svg'];
-  return <span aria-hidden className="mark" data-provider={provider}>
+  return <span aria-hidden className="mark orbit-tile" data-provider={provider}>
     {src?<img alt="" src={src}/>:<Icon name="bolt"/>}
   </span>;
 }
@@ -124,16 +124,16 @@ function Settings(){
     'http-permission-required','Connection saved. Key not confirmed.'].includes(error);
   const status=error&&<Status error>{t(errors[error]??error)}</Status>;
   const locked=!!busy;
-  return <main>
-    <header><div><h2>{t('Translator')}</h2><small>{t('Shared across Worlds')}</small></div>
+  return <main className="manage-page translator">
+    <header><div><h1>{t('Translator')}</h1><small>{t('Shared across Worlds')}</small></div>
       <button className="icon-button" title={t('Reload')} aria-label={t('Reload')} disabled={!client||locked}
         onClick={()=>void run(()=>read(client!))}><Icon name="refresh" size={17}/></button>
       <Button className="primary" disabled={locked||!catalog} onClick={()=>{close();setAdding(true);}}><Icon name="plus" size={16}/>{t('Add connection')}</Button>
     </header>
     {!draft&&!editingAi&&status}
     {!draft&&!editingAi&&client&&needsAccess&&!probeId&&!locked&&<Button onClick={()=>void run(()=>permit())}>{t('Allow access')}</Button>}
-    <section className="connections">{catalog?.connections.map(row=>
-      <article key={row.id} data-primary={row.id===catalog.primary}>
+    <section className="connections orbit-group">{catalog?.connections.map(row=>
+      <article className="orbit-row" key={row.id} data-primary={row.id===catalog.primary}>
         <button className="connection" disabled={locked} onClick={()=>edit(row)}>
           <Mark provider={row.config.provider}/>
           <span><strong>{row.config.label}</strong>
@@ -149,7 +149,7 @@ function Settings(){
         {test?.id===row.id&&<output><Icon name="check" size={16}/> Hello → {test.text}</output>}
         {needsAccess&&row.id===probeId&&!draft&&<Button disabled={locked} onClick={()=>void run(()=>permit(row.config.endpoint,row.config.keyed))}>{t('Allow access')}</Button>}
       </article>)}
-      {catalog&&<article data-primary={catalog.primary==='ai'}>
+      {catalog&&<article className="orbit-row" data-primary={catalog.primary==='ai'}>
         <button className="connection" disabled={locked} onClick={editAi}>
           <Mark provider="ai"/>
           <span><strong>AI Provider</strong>
@@ -160,9 +160,9 @@ function Settings(){
       </article>}
     </section>
     {editingAi&&client&&catalog&&<Dialog open title="AI Provider" onClose={()=>{if(!locked)close();}}>
-      <div className="editor">
+      <div className="editor manage-stack">
         <InferencePicker client={client} value={choice} disabled={locked} onChange={setChoice}/>
-        {catalog.primary!=='ai'&&<label className="option"><input type="checkbox" checked={primary} disabled={locked}
+        {catalog.primary!=='ai'&&<label className="option"><input type="checkbox" className="manage-switch" checked={primary} disabled={locked}
           onChange={event=>setPrimary(event.target.checked)}/>{t('Set as default')}</label>}
         {status}
         {needsAccess&&<Button disabled={locked} onClick={()=>void run(()=>permit())}>{t('Allow access')}</Button>}
@@ -187,7 +187,7 @@ function Settings(){
     </Dialog>}
     {draft&&config&&<Dialog open title={removing?t('Remove from all Worlds?'):templates[config.provider][0]}
       onClose={()=>{if(!locked)close();}}>
-      <div className="editor" onKeyDown={e=>{
+      <div className="editor manage-stack" onKeyDown={e=>{
         if(e.key==='Enter'&&e.target instanceof HTMLInputElement&&!e.nativeEvent.isComposing){
           e.currentTarget.querySelector<HTMLButtonElement>('footer .primary')?.click();
         }
@@ -200,11 +200,11 @@ function Settings(){
           {param&&<label>{t(param)}<input className="rtw-input" value={config.parameter} maxLength={128} disabled={locked}
             placeholder={t('Optional')}
             onChange={e=>update({parameter:e.target.value})}/></label>}
-          {custom(config.provider)&&<label className="option"><input type="checkbox" checked={config.keyed} disabled={locked}
+          {custom(config.provider)&&<label className="option"><input type="checkbox" className="manage-switch" checked={config.keyed} disabled={locked}
             onChange={e=>{update({keyed:e.target.checked});setKey('');}}/>{t('Use API key')}</label>}
           {config.keyed&&<label>{t('API key')}<input className="rtw-input" type="password" autoComplete="new-password" spellCheck={false}
             value={key} placeholder={same?suffix:''} disabled={locked} onChange={e=>setKey(e.target.value)}/></label>}
-          {draft.id!==catalog?.primary&&<label className="option"><input type="checkbox" checked={primary} disabled={locked}
+          {draft.id!==catalog?.primary&&<label className="option"><input type="checkbox" className="manage-switch" checked={primary} disabled={locked}
             onChange={e=>setPrimary(e.target.checked)}/>{t('Set as default')}</label>}
           {needsAccess&&<Button disabled={locked} onClick={()=>void run(()=>permit(error==='catalog-permission-required'?undefined:config.endpoint))}>
             <Icon name="unlock" size={15}/>{t('Allow access')}</Button>}

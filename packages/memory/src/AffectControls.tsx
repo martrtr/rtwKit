@@ -9,7 +9,7 @@ export type Appraisal = {model:string;recordRevision:string;elapsedSeconds:numbe
 const secondsValid=(v:string)=>v.trim()!==''&&Number.isInteger(Number(v))&&Number(v)>=0&&Number(v)<=86400;
 export function AffectControls({state,disabled,onToggle,onAdvance}:{state:Affect|null;disabled:boolean;onToggle:()=>void;onAdvance:(seconds:number)=>void}){
  const [seconds,setSeconds]=useState('600');
- return <section aria-label={t('Fictional affect')}><label className="memory-toggle"><span>{t('Simulate mood')}</span><input type="checkbox" role="switch" checked={!!state?.enabled} disabled={disabled} onChange={onToggle}/></label>
+ return <section aria-label={t('Fictional affect')}><label className="memory-toggle"><span>{t('Simulate mood')}</span><input className="manage-switch" type="checkbox" role="switch" checked={!!state?.enabled} disabled={disabled} onChange={onToggle}/></label>
  <div className="actions"><label>{t('Elapsed story time (seconds)')}<input aria-label={t('Affect elapsed seconds')} type="number" min={0} max={86400} step={1} value={seconds} disabled={disabled||!state?.enabled} onChange={e=>setSeconds(e.target.value)}/></label>
  <Button disabled={disabled||!state?.enabled||!secondsValid(seconds)} onClick={()=>onAdvance(Number(seconds))}>{t('Advance time')}</Button></div></section>;
 }

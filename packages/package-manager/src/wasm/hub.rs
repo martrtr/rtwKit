@@ -1,6 +1,6 @@
 //! One active snapshot, a staged refresh and at most one user-initiated RTW.
 use super::{
-    artifact_store, asset_store,
+    artifact_store,
     download::{Document, Download, Request},
     preferences, runtime_context, runtime_policy, social,
 };
@@ -68,7 +68,8 @@ pub struct Hub {
     error: Option<&'static str>,
     transfer: Option<(String, Download)>,
     outcome: Option<Value>,
-    previews: BTreeMap<String, Value>,
+    previews: BTreeMap<String, Option<Body>>,
+    ready: VecDeque<String>,
     queue: VecDeque<Blob>,
     media: Vec<(Blob, Media)>,
     counts: Option<(u32, Document)>,
@@ -174,7 +175,7 @@ impl Hub {
         preferences::set(RECEIPTS, &json!(known).to_string()).map_err(|_| "unavailable")
     }
 
-    pub fn preview(&mut self, id: &str, digest: &str) -> Result<Value> {
+    pub fn preview(&mut self, id: &str, digest: &str, offset: usize) -> Result<Value> {
         let p = self
             .items
             .get(id)
@@ -185,8 +186,19 @@ impl Hub {
                     .find(|p| p.digest == digest)
             })
             .ok_or("invalid")?;
-        if let Some(reference) = self.previews.get(digest) {
-            return Ok(reference.clone());
+        if let Some(preview) = self.previews.get(digest) {
+            let Some((media, data)) = preview else {
+                return Ok(Value::Null);
+            };
+            if offset >= data.len() {
+                return Err("invalid");
+            }
+            let end = data.len().min(offset + 42 * 1024);
+            let bytes = base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                &data[offset..end],
+            );
+            return Ok(json!({"bytes":bytes,"size":data.len(),"mediaType":media}));
         }
         if self.queue.len() < 32
             && !self.queue.iter().any(|q| q.digest == digest)
@@ -208,6 +220,7 @@ impl Hub {
                     self.queue.clear();
                     self.media.clear();
                     self.previews.clear();
+                    self.ready.clear();
                     self.downloads.clear();
                     self.counts = Document::get(github::counts(1)).ok().map(|d| (1, d));
                 }
@@ -237,17 +250,24 @@ impl Hub {
             match Media::new(&p) {
                 Ok(job) => self.media.push((p, job)),
                 Err(_) => {
-                    self.previews.insert(p.digest, Value::Null);
+                    self.previews.insert(p.digest, None);
                 }
             }
         }
         self.media.retain_mut(|(p, job)| match job.poll(p) {
             Ok(None) => true,
             result => {
-                self.previews.insert(
-                    p.digest.clone(),
-                    result.ok().flatten().unwrap_or(Value::Null),
-                );
+                // Keep only a bounded hand-off window. The Web UI owns persistence.
+                if result.is_ok() {
+                    self.ready.push_back(p.digest.clone());
+                    if self.ready.len() > 6
+                        && let Some(old) = self.ready.pop_front()
+                    {
+                        self.previews.remove(&old);
+                    }
+                }
+                self.previews
+                    .insert(p.digest.clone(), result.ok().flatten());
                 false
             }
         });
@@ -307,16 +327,13 @@ impl Hub {
     }
 }
 
+type Body = (&'static str, Vec<u8>);
 struct Media {
     request: Request,
-    handle: u64,
+    media: &'static str,
+    bytes: Vec<u8>,
     hash: Sha256,
     range: String,
-}
-impl Drop for Media {
-    fn drop(&mut self) {
-        let _ = asset_store::cancel_upload(self.handle);
-    }
 }
 impl Media {
     fn new(p: &Blob) -> Result<Self> {
@@ -328,17 +345,20 @@ impl Media {
             Some("webm") => "video/webm",
             _ => return Err("invalid"),
         };
-        let handle = asset_store::begin_upload(media, p.bytes).map_err(|_| "permission")?;
         Ok(Self {
             request,
-            handle,
+            media,
+            bytes: Vec::with_capacity(p.bytes as usize),
             hash: Sha256::new(),
             range: format!("bytes 0-{}/{}", p.bytes - 1, p.bytes),
         })
     }
-    fn poll(&mut self, p: &Blob) -> Result<Option<Value>> {
+    fn poll(&mut self, p: &Blob) -> Result<Option<Body>> {
         if !self.request.pump(Some(&self.range), |bytes| {
-            asset_store::append_upload(self.handle, bytes).map_err(|_| "download")?;
+            if self.bytes.len() + bytes.len() > p.bytes as usize {
+                return Err("download");
+            }
+            self.bytes.extend_from_slice(bytes);
             self.hash.update(bytes);
             Ok(())
         })? {
@@ -347,9 +367,6 @@ impl Media {
         if format!("sha256:{:x}", self.hash.finalize_reset()) != p.digest {
             return Err("signature");
         }
-        let asset = asset_store::finish_upload(self.handle).map_err(|_| "download")?;
-        Ok(Some(
-            json!({"digest":asset.digest,"size":asset.size.to_string(),"mediaType":asset.media_type}),
-        ))
+        Ok(Some((self.media, std::mem::take(&mut self.bytes))))
     }
 }

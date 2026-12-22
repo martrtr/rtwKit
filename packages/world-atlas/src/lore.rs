@@ -21,6 +21,9 @@ pub struct Asset {
 }
 impl Asset {
     pub fn valid(&self) -> bool {
+        self.valid_ref(65536) && self.media_type == "text/plain"
+    }
+    pub(crate) fn valid_ref(&self, max: u64) -> bool {
         let Some(hex) = self.digest.strip_prefix("sha256:") else {
             return false;
         };
@@ -32,9 +35,8 @@ impl Asset {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             && size > 0
-            && size <= 65536
+            && size <= max
             && self.size == size.to_string()
-            && self.media_type == "text/plain"
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

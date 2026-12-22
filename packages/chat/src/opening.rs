@@ -154,6 +154,7 @@ mod tests {
     #[test]
     fn opening_selection_requires_an_empty_or_sole_marked_head() {
         let empty = Conversation {
+            trash: None,
             version: None,
             title: "Chat".into(),
             revision: "0".into(),
@@ -174,6 +175,7 @@ mod tests {
             message_id: first.message_id,
         };
         let conversation = Conversation {
+            trash: None,
             version: None,
             title: "Chat".into(),
             revision: "1".into(),

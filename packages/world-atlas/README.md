@@ -2,6 +2,15 @@
 
 World Atlas owns native lore and locations. Its location catalog is available to the generic Scenes extension, which owns contextual membership and can reference locations alongside other World items.
 
+## Location artwork
+
+A location may include a `background` asset reference with `digest`, decimal
+string `size` and `mediaType`. Choose a PNG, JPEG or WebP image up to 64 MiB
+and 64 megapixels in the location editor. Saving without the reference clears
+the artwork. The reference travels with the location in a World export.
+Chat uses the first non-archived location with artwork, in current scene
+selection order and then membership order.
+
 ## Native lore
 
 Each note is an ordinary World object with `rintawa.world-atlas.lore@2`: revision, name, text/plain content AssetRef, primary/secondary keys, enabled, constant, selective, caseSensitive, priority, order, position, scanDepth and tokenBudget. The old inline-body lore schema and its single conversation scope are retired. Native lore is portable; Core does not understand its rules.

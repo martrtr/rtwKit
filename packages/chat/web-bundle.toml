@@ -1,2 +1,5 @@
 entry = "web/index.html"
 title = "Chat"
+[[contributions]]
+point = "rintawa/ui/navigation/v1"
+payload = '{"scope":"world","id":"chat","title":"Chat","order":10,"icon":"chat","presentation":"stage"}'

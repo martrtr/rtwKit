@@ -3,7 +3,7 @@ import { type RootBridge, type View, type ViewState } from '@rintawa/bridge';
 import { Button, Dialog, Icon, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 
-/** An exact UI binding, independent of Home, Dockview or modal chrome. */
+/** An exact UI binding, independent of Home, world navigation or modal chrome. */
 export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFrame}:{bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void;inert?:boolean;onFrame?:(frame:HTMLIFrameElement)=>()=>void}) {
   useLocale();
   const element=useRef<HTMLDivElement>(null);
@@ -36,12 +36,12 @@ export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFra
 }
 
 /** Root-owned modal presentation of exactly the same Surface used by panels. */
-export function ViewDialog({bridge,view,title,state,headerActions,onOpenPanel,onClose}:{
-  bridge:RootBridge;view:View|null;title:string;state?:ViewState;headerActions?:ReactNode;onOpenPanel?:()=>void;onClose:()=>void;
+export function ViewDialog({bridge,view,title,state,headerActions,onPresent,onClose}:{
+  bridge:RootBridge;view:View|null;title:string;state?:ViewState;headerActions?:ReactNode;onPresent?:()=>void;onClose:()=>void;
 }) {
   useLocale();
   return <div className="view-dialog-overlay"><Dialog open title={title} onClose={onClose}
-    headerActions={<>{headerActions}{onOpenPanel&&<button type="button" className="icon-button view-panel-action" aria-label={t('Open as panel')} title={t('Open as panel')} onClick={onOpenPanel}><Icon name="split" size={18}/></button>}</>}>
+    headerActions={<>{headerActions}{onPresent&&<button type="button" className="icon-button view-panel-action" aria-label={t('Open full screen')} title={t('Open full screen')} onClick={onPresent}><Icon name="arrowUpRight" size={18}/></button>}</>}>
     <Surface bridge={bridge} view={view} label={title} state={state} onClose={onClose}/>
   </Dialog></div>;
 }

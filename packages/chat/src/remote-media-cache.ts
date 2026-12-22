@@ -1,58 +1,36 @@
-import { BridgeError, type AssetRef, type Client } from '@rintawa/bridge';
+import { BridgeError, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError } from '@rintawa/domain';
 
-type LoadedMedia = { reference: AssetRef; url: string; blob: Blob; revoke: () => void };
+import {blobKey,cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
+type LoadedMedia = { url: string; blob: Blob; revoke: () => void };
 type Entry = { users: number; allowNetwork:boolean; promise: Promise<LoadedMedia>; loaded?: LoadedMedia };
 const notCached = "media-not-cached";
 const panels = new WeakMap<Client, Map<string, Entry>>();
-type CachedReference = {urlHash:string;reference:AssetRef};
-const referenceIndexes = new WeakMap<Client, Promise<Map<string,AssetRef>>>();
-
-/** Start one authorized cache-index lookup alongside the initial transcript reads. */
-export function primeRemoteMediaCache(client:Client):void {
-  if(referenceIndexes.has(client))return;
-  const domain=new DomainClient(client,'rintawa/chat/v1');
-  const read=async()=>{
-    for(let attempt=0;;attempt++){
-      try{return await domain.request<CachedReference[]>('cached-media');}
-      catch(error){if(attempt>=3||!transient(error))throw error;await pause(100*(attempt+1));}
-    }
-  };
-  const index=read().then(rows=>{
-    return new Map(rows.slice(0,128).filter(row=>/^[0-9a-f]{64}$/.test(row.urlHash)).map(row=>[row.urlHash,row.reference]));
-  }).catch(()=>new Map<string,AssetRef>());
-  referenceIndexes.set(client,index);
-}
-async function urlHash(url:string):Promise<string|undefined>{
-  if(!globalThis.crypto?.subtle)return undefined;
-  try {
-    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(url));
-    return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
-  } catch { return undefined; }
-}
-
 const MAX_IDLE_BYTES = 64 * 1024 * 1024;
 const MAX_IDLE_ENTRIES = 64;
 const pause = (milliseconds: number) => new Promise(resolve => setTimeout(resolve,milliseconds));
 const transient = (e: unknown) => (e instanceof DomainError || e instanceof BridgeError) && ['unavailable','limit-exceeded','queue-full'].includes(e.code);
-type Reply = { status:'ready';reference:AssetRef } | { status:'pending';operation:string } | { status:'failed';reason?:string };
-async function fetchReference(client:Client,url:string,refresh=false):Promise<{reference:AssetRef;cached:boolean}> {
+type Reply = { status:'ready' } | { status:'pending';operation:string } | { status:'failed';reason?:string };
+async function fetchBlob(client:Client,url:string):Promise<Blob> {
   const domain=new DomainClient(client,'rintawa/chat/v1');
   const deadline=Date.now()+90_000;
   let begin:Reply;
-  // A cached lookup should not queue behind a cold, potentially large media request.
   for (;;) {
-    try {begin=await domain.request<Reply>('begin-media',{url,refresh});break;}
+    try {begin=await domain.request<Reply>('begin-media',{url});break;}
     catch(error){if(!transient(error)||Date.now()>=deadline)throw error;await pause(200);}
   }
-  if(begin.status==='ready')return {reference:begin.reference,cached:true};
-  if(begin.status!=='pending')throw Error(begin.reason??'media-unavailable');
+  if(begin.status!=='pending')throw Error(begin.status==='failed'&&begin.reason||'media-unavailable');
   const operation=begin.operation;
   try {
     while(Date.now()<deadline){
       try{
         const result=await domain.request<Reply>('media-status',{operation});
-        if(result.status==='ready')return {reference:result.reference,cached:false};
+        if(result.status==='ready')return await readChunks(async offset=>{
+          for(let attempt=0;;attempt++){
+            try{return await domain.request<{bytes:string;size:number;mediaType:string}>('media-chunk',{operation,offset})}
+            catch(error){if(!transient(error)||attempt>=3)throw error;await pause(100*(attempt+1))}
+          }
+        },32*1024*1024);
         if(result.status==='failed')throw Error(result.reason??'media-unavailable');
       }catch(error){if(!transient(error))throw error;}
       await pause(150);
@@ -60,47 +38,24 @@ async function fetchReference(client:Client,url:string,refresh=false):Promise<{r
     throw Error('media-timeout');
   }finally{void domain.request('release-media',{operation}).catch(()=>{});}
 }
-async function readLocal(client:Client,reference:AssetRef):Promise<LoadedMedia>{
-  for(let attempt=0;;attempt++){
-    try{return {...await client.media(reference),reference};}
-    catch(error){if(attempt>=3||!transient(error))throw error;await pause(100*(attempt+1));}
-  }
-}
-function remember(index:Map<string,AssetRef>|undefined,key:string|undefined,reference:AssetRef){
-  if(!index||!key)return;
-  index.delete(key);index.set(key,reference);
-  if(index.size>128)index.delete(index.keys().next().value!);
-}
 async function loadMedia(client:Client,url:string,allowNetwork:()=>boolean):Promise<LoadedMedia>{
-  const lookup=referenceIndexes.get(client);
-  const key=lookup?await urlHash(url):undefined;
-  const index=key?await lookup:undefined;
-  const known=key?index?.get(key):undefined;
-  if(!known&&!allowNetwork())throw Error(notCached);
-  const result=known?{reference:known,cached:true}:await fetchReference(client,url);
-  try{
-    const loaded=await readLocal(client,result.reference);
-    remember(index,key,result.reference);
-    return loaded;
-  }
-  catch(error){
-    // A local CAS miss must not turn a persisted cache entry into a permanent failure.
-    if(!result.cached || !(error instanceof BridgeError) || error.code!=='invalid-asset')throw error;
-    if(key)index?.delete(key);
+  const key=globalThis.crypto?.subtle?'url/'+await blobKey(url):undefined;
+  let blob=key?await cacheRead(client,key):undefined;
+  if(!blob){
     if(!allowNetwork())throw Error(notCached);
-    const fresh=await fetchReference(client,url,true);
-    const loaded=await readLocal(client,fresh.reference);
-    remember(index,key,fresh.reference);
-    return loaded;
+    blob=await fetchBlob(client,url);
+    if(key)await cacheWrite(client,key,blob);
   }
+  const objectURL=URL.createObjectURL(blob);
+  return {url:objectURL,blob,revoke:()=>URL.revokeObjectURL(objectURL)};
 }
 function trim(cache:Map<string,Entry>){
   let count=0,bytes=0;
-  for(const item of cache.values())if(!item.users&&item.loaded){count++;bytes+=Number(item.loaded.reference.size);}
+  for(const item of cache.values())if(!item.users&&item.loaded){count++;bytes+=item.loaded.blob.size;}
   for(const [key,item] of cache){
     if(count<=MAX_IDLE_ENTRIES&&bytes<=MAX_IDLE_BYTES)break;
     if(item.users||!item.loaded)continue;
-    cache.delete(key);item.loaded.revoke();count--;bytes-=Number(item.loaded.reference.size);
+    cache.delete(key);item.loaded.revoke();count--;bytes-=item.loaded.blob.size;
   }
 }
 export function acquireRemoteMedia(client:Client,url:string,allowNetwork=true):{media:Promise<LoadedMedia>;loaded?:LoadedMedia;release:()=>void}{

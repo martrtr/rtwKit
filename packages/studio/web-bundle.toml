@@ -1,3 +1,7 @@
 entry = "web/index.html"
 title = "Studio"
-launchable = true
+launchable = false
+
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"keywords":["create project","build","compile","проект","сборка","компиляция"],"scope":"global","id":"studio","icon":"terminal","title":"Studio","order":75,"summary":{"label":"Projects and local builds","translations":{"ru":"Проекты и локальные сборки"}}}'

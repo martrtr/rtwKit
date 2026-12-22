@@ -1,2 +1,6 @@
 entry = "web/index.html"
 title = "Scenes"
+launchable = false
+[[contributions]]
+point = "rintawa/chat/scenes/v1"
+payload = '{"scope":"world","id":"scenes","title":"Scene","translations":{"ru":"Сцена"},"order":10}'

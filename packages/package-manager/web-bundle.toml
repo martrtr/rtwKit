@@ -1,3 +1,6 @@
 entry = "web/index.html"
 title = "Packages"
 launchable = true
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"keywords":["extensions","library","install","import","permissions","расширения","плагины","библиотека","импорт","права","установка"],"icon":"package","scope":"global","id":"library","title":"Packages","translations":{"ru":"Пакеты"},"order":7,"summary":{"label":"Library, extensions, permissions and installation","translations":{"ru":"Библиотека, расширения, разрешения, установка"}}}'

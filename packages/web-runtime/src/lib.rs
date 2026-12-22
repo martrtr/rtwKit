@@ -3,7 +3,6 @@
 #[cfg(any(test, target_arch = "wasm32"))]
 mod descriptor;
 pub mod http;
-pub mod layout;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod presentation;
 pub mod session;

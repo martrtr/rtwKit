@@ -1,8 +1,9 @@
 import { useId, useRef, type ReactNode } from 'react';
+import {Icon} from '@rintawa/ui';
 import { t } from './i18n';
 
-export function MessageRow({ index, actions, children }: {
-  index: number;
+export function MessageRow({ role, index, actions, children }: {
+  role:string; index: number;
   actions: ReactNode;
   children: ReactNode;
 }) {
@@ -21,7 +22,7 @@ export function MessageRow({ index, actions, children }: {
     menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
   }
 
-  return <article className="message" onContextMenu={event => {
+  return <article className="message" data-role={role} onContextMenu={event => {
     if (event.shiftKey || window.getSelection()?.toString() ||
         (event.target as Element).closest('a, img, button, input, textarea, select, [contenteditable], [popover]')) return;
     event.preventDefault();
@@ -51,7 +52,7 @@ export function MessageRow({ index, actions, children }: {
         if (popup.current?.matches(':popover-open')) return popup.current.hidePopover();
         const rect = event.currentTarget.getBoundingClientRect();
         show(rect.right, rect.bottom + 4, rect.top - 4, true);
-      }}>•••</button>
+      }}><Icon name="ellipsis" size={18}/></button>
     <div className="history-menu" id={id} ref={popup} popover="auto" role="group"
       aria-label={t('History actions')}
       onClick={event => {

@@ -92,7 +92,7 @@ async function openWorld(title){
 function pass(message){checks.push(message);console.log('PASS',message);}
 try{
   const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
-  install('web-ui',{shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import','secret-manage'],home:['background-task','world-session-read','asset-read']});
+  install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import','secret-manage'],home:['background-task','world-session-read','asset-read']});
   install('settings-ui',{settings:['background-task'],appearance:['background-task']});
   install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task','credential-manage','secret-prompt']});
   const digest=/^digest = (sha256:[0-9a-f]+)$/m.exec(cli('package-install',join(artifacts,'TextRoleplay.rtw')))[1];

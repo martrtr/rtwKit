@@ -22,8 +22,8 @@ try{
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
  install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read'],settings:['background-task']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
- const managerPermissions={backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'],ui:['background-task','asset-read'],hub:['background-task'],settings:['background-task']};
- const manager=install('package-manager',{backend:['background-task'],ui:['background-task'],hub:['background-task'],settings:['background-task']});
+ const managerPermissions={backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'],ui:['background-task','asset-read'],hub:['background-task'],settings:['background-task'],storage:['background-task']};
+ const manager=install('package-manager',{backend:['background-task'],ui:['background-task'],hub:['background-task'],settings:['background-task'],storage:['background-task']});
  // Keep all fixture builds during catalog and version-selection checks.
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(manager)+'\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n');
  const world=/^world = (.+)$/m.exec(cli('world-create'))[1];
@@ -63,7 +63,7 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  chrome=spawn('/usr/bin/chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${join(root,'chromium')}`,'about:blank'],{stdio:['ignore','ignore','pipe']});chrome.stderr.on('data',b=>chromeOutput+=b);
  const port=await eventually(async()=>{try{return(await readFile(join(root,'chromium/DevToolsActivePort'),'utf8')).split('\n')[0];}catch{return null;}},'Chrome debugger');const targets=await(await fetch(`http://127.0.0.1:${port}/json/list`)).json();cdp=await CDP.connect(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
  await cdp.call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});for(const method of['Runtime.enable','Page.enable','Network.enable','Log.enable'])await cdp.call(method);await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});cdp.rootFrame=(await cdp.call('Page.navigate',{url:launch})).frameId;await cdp.waitShell();
- await cdp.click('Packages');let packages=await panel('.packages');
+ await cdp.manageSection('Packages');let packages=await panel('.packages');
  await cdp.click('Allow access',packages);
  await cdp.waitText('Allow selected');
  assert.ok((await cdp.body()).includes('asset-read'));
@@ -71,34 +71,40 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  // Exercise current-scope consent for two different components in one dialog.
  await cdp.evaluate("document.querySelector('dialog:modal .permission-choice input').click()");
  await cdp.click('Allow selected');
- await cdp.waitText('Local library',packages);
+ await cdp.waitText('Packages',packages);
  checks.push('one current-scope decision admits backend and UI access from the package manager');
  await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',packages),'manager ready');
  assert.equal(await cdp.evaluate('!!document.querySelector(".packages")'),false);
- checks.push('Packages opens as an isolated full-size Home app, outside the Settings dialog');assert.equal(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),false);
+ checks.push('Packages opens as an isolated Manage section');assert.equal(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),false);
  await cdp.setInput('input[aria-label="Search packages"]','Web UI',packages);
- await eventually(()=>cdp.evaluate('!!document.querySelector(".package-table .important-tag")',packages),'important host shell role');
+ const openFirst=context=>cdp.evaluate('document.querySelector(".library-rows [data-package-key]").click()',context,true);
+ const closeDetails=context=>cdp.evaluate('document.querySelector("dialog:modal:has(.package-details) header button")?.click()',context,true);
+ await openFirst(packages);
+ await eventually(()=>cdp.evaluate('document.querySelector(".package-details .orbit-row small")?.textContent.includes("Important")',packages),'important host shell role');
  for(const [action,dialog] of [['Disable','Disable important extension'],['Delete','Delete important extension']]){
-  await cdp.click(action,packages);await cdp.waitText(dialog,packages);
-  await cdp.click('Cancel',packages);await eventually(()=>cdp.evaluate('!document.querySelector("dialog:modal")',packages),'warning dismissed');
+  if(action==='Disable')await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);
+  else await cdp.click('Remove from scope',packages);
+ await cdp.waitText(dialog,packages);
+  await cdp.click('Cancel',packages);await eventually(()=>cdp.evaluate('document.querySelectorAll("dialog:modal").length===1',packages),'warning dismissed');
  }
  checks.push('important Host shell warns on both destructive actions and cancellation is inert');
 
- const widths=()=>cdp.evaluate('[...document.querySelectorAll(".scope-panel,.package-browser,.package-details")].map(e=>e.getBoundingClientRect().width)',packages);
- const before=await widths();assert.ok(Math.abs(before[1]-before[2])<2);
- await cdp.evaluate("document.querySelectorAll('[role=separator]')[0].dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))",packages,true);
- const middle=await widths();assert.ok(middle[0]>before[0]&&middle[1]<before[1]);
- await cdp.evaluate("document.querySelectorAll('[role=separator]')[1].dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))",packages,true);
- const after=await widths();assert.ok(after[1]>middle[1]&&after[2]<middle[2]);
- assert.equal(await cdp.evaluate(`(()=>{const handle=document.querySelector('[data-pane="details"]');handle.focus();return getComputedStyle(handle).outlineStyle==='none'&&parseFloat(getComputedStyle(handle,'::after').width)<=2&&getComputedStyle(handle).backgroundColor===getComputedStyle(document.querySelector('.package-details')).backgroundColor;})()`,packages,true),true);
- checks.push('equal initial center/details widths and two independently adjustable dividers with a thin focus line');
+ await closeDetails(packages);
+ assert.equal(await cdp.evaluate('!!document.querySelector(".package-details,[role=separator]")',packages),false);
+ await cdp.evaluate('document.querySelector(".packages>.manage-scope").click()',packages,true);
+ await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .scope-panel")',packages),'scope chooser');
+ await cdp.evaluate('document.querySelector(".scope-panel [data-scope=host]").click()',packages,true);
+ checks.push('package list opens details and target chooser on demand');
  await cdp.setInput('input[aria-label="Search packages"]','Packages',packages);
+ await openFirst(packages);
+ await cdp.evaluate('document.querySelector(".package-details details").open=true',packages,true);
  await eventually(()=>cdp.evaluate('!!document.querySelector(".package-readme h1")',packages),'README from packaged metadata');
- await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",packages,true);
+ await closeDetails(packages);
  await cdp.setInput('input[aria-label="Search packages"]','Catalog Probe',packages);
+ await openFirst(packages);
  await eventually(()=>cdp.evaluate(`document.querySelectorAll('select[aria-label="Package version"] option').length===40`,packages),'all forty builds without manual pagination');
  assert.equal(await cdp.evaluate('[...document.querySelectorAll("button")].some(b=>["Refresh","Load more packages"].includes(b.textContent.trim()))',packages),false);
- await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Installed')).click()",packages,true);
+ await closeDetails(packages);
  checks.push('metadata README is rendered, all forty cached builds are offered without manual pagination or refresh');
 
  // Retain a second channel to test service caller/transfer ownership directly.
@@ -124,10 +130,11 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  const v1=versions.find(v=>v.digest===originalDigest),same=versions.find(v=>v.version==='0.1.0'&&v.digest!==originalDigest),v2=versions.find(v=>v.version==='0.2.0');
  checks.push('bounded UI uploads keep two versions and distinct same-version bytes without selecting or executing any');
  await cdp.setInput('input[aria-label="Search packages"]','Panel Probe',packages);
- assert.equal(await cdp.evaluate('document.querySelectorAll(".package-table tbody tr").length',packages),1);
- await cdp.evaluate("document.querySelector('.package-table tbody tr').click()",packages,true);
+ assert.equal(await cdp.evaluate('document.querySelectorAll(".library-rows [data-package-key]").length',packages),1);
+ await cdp.evaluate("document.querySelector('.library-rows [data-package-key]').click()",packages,true);
  await eventually(()=>cdp.evaluate(`document.querySelectorAll('select[aria-label="Package version"] option').length===3`,packages),'all cached builds offered');
  await cdp.evaluate(`(()=>{const select=document.querySelector('select[aria-label="Package version"]');select.value=${JSON.stringify(v2.digest)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`,packages,true);
+ await cdp.evaluate('document.querySelector(".package-details details").open=true',packages,true);
  await eventually(()=>cdp.evaluate('!!document.querySelector(".package-readme table")&&document.querySelector(".package-readme img")?.naturalWidth>0&&document.querySelector(".details-icon img")?.naturalWidth>0',packages),'shared Markdown and archive images');
  for(const selector of ['.package-readme img','.details-icon img']){
   await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`,packages,true);
@@ -138,23 +145,25 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  const presentation=(await call({method:'presentation',digest:v2.digest})).value;
  const catalog=await rpc('world-sessions.list-worlds');const currentWorld=catalog.find(w=>w.worldId===world);
  await rpc('world-sessions.set-metadata',{worldId:world,title:currentWorld.title,description:currentWorld.description??null,cover:presentation.reference});
+ await closeDetails(packages);await cdp.evaluate('document.querySelector(".packages>.manage-scope").click()',packages,true);
  await eventually(()=>cdp.evaluate(`document.querySelector('[data-scope="world:${world}"] img')?.naturalWidth>0`,packages),'World cover in scope list',30000);
+ await cdp.evaluate('document.querySelector(".scope-panel [data-scope=host]").click()',packages,true);
  originalWorld=worldData(world);
  checks.push('README tables, archive images and package icon preview, live world cover');
  await writeFile(join(root,'launcher-library.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
  await cdp.setInput('input[aria-label="Search packages"]','',packages);
- await cdp.evaluate("(()=>{const row=document.querySelector('.package-table tbody tr');row.focus();row.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));})()",packages,true);
- await eventually(()=>cdp.evaluate('document.querySelectorAll(".package-table tbody tr")[1].getAttribute("aria-selected")==="true"',packages),'keyboard selection');
+ await cdp.evaluate("(()=>{const row=document.querySelector('.library-rows [data-package-key]');row.focus();row.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));})()",packages,true);
+ await eventually(()=>cdp.evaluate('document.querySelectorAll(".library-rows [data-package-key]")[1]===document.activeElement',packages),'keyboard selection');
  checks.push('search groups cached builds into one package; version picker keeps every digest; keyboard moves the selected row');
  const idle=(context=packages)=>eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',context),'manager idle');
- const scope=async id=>{await idle();await cdp.evaluate(`(()=>{const button=[...document.querySelectorAll('.scope-panel [data-scope]')].find(e=>e.dataset.scope===${JSON.stringify(id)});button.click();})()`,packages,true);await idle();};
+ const scope=async id=>{await idle();await closeDetails(packages);await cdp.evaluate('document.querySelector(".packages>.manage-scope").click()',packages,true);await cdp.evaluate(`(()=>{const button=[...document.querySelectorAll('.scope-panel [data-scope]')].find(e=>e.dataset.scope===${JSON.stringify(id)});button.click();})()`,packages,true);await idle();};
  const choose=async (artifact,context=packages)=>{
-  await idle(context);await cdp.evaluate(`document.querySelector('[role="tab"][aria-selected="false"]').textContent.includes('Local library')&&document.querySelector('[role="tab"][aria-selected="false"]').click()`,context,true);
-  await eventually(()=>cdp.evaluate(`(()=>{const row=[...document.querySelectorAll('.package-table tbody tr')].find(r=>r.dataset.archiveDigests.split(' ').includes(${JSON.stringify(artifact.digest)}));if(!row)return false;row.click();return true;})()`,context,true),'build in library',30000);
-  await eventually(()=>cdp.evaluate(`document.querySelector('.package-table tr[aria-selected="true"]')?.dataset.archiveDigests.split(' ').includes(${JSON.stringify(artifact.digest)})`,context),'package selected');
+  await idle(context);await closeDetails(context);
+  await eventually(()=>cdp.evaluate(`(()=>{const row=[...document.querySelectorAll('.library-rows [data-package-key]')].find(r=>r.dataset.archiveDigests.split(' ').includes(${JSON.stringify(artifact.digest)}));if(!row)return false;row.click();return true;})()`,context,true),'build in library',30000);
+  await eventually(()=>cdp.evaluate(`document.querySelector('.library-rows [aria-current="true"]')?.dataset.archiveDigests.split(' ').includes(${JSON.stringify(artifact.digest)})`,context),'package selected');
   await cdp.evaluate(`(()=>{const version=document.querySelector('select[aria-label="Package version"]');if(version){version.value=${JSON.stringify(artifact.digest)};version.dispatchEvent(new Event('change',{bubbles:true}));}})()`,context,true);
   await eventually(()=>cdp.evaluate(`document.querySelector('select[aria-label="Package version"]')?.value===${JSON.stringify(artifact.digest)}||!document.querySelector('select[aria-label="Package version"]')`,context),'version selected');
-  const label=await cdp.evaluate(`document.querySelector('.details-actions .primary')?.textContent`,context);
+  const label=await cdp.evaluate(`document.querySelector('.package-details .primary')?.textContent`,context);
   await cdp.click(label,context);
   await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .update-consent")'),'trusted review');
   assert.equal(await cdp.evaluate('document.querySelector(".update-consent .permission-artifact code:last-child").title'),artifact.digest);
@@ -167,13 +176,14 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await choose(same);selected=(await call({method:'selections',scopeId:'world:'+world})).value;assert.equal(selected[0].digest,same.digest);assert.equal(selected[0].instanceId,instance);
  await choose(v2);selected=(await call({method:'selections',scopeId:'world:'+world})).value;assert.equal(selected[0].digest,v2.digest);assert.equal(selected[0].instanceId,instance);
  assert.equal((await call({method:'selections',scopeId:'host'})).value.some(r=>r.subject==='rintawa.test.panel-probe'),false);
- await cdp.evaluate("document.querySelector('.package-table tbody tr').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))",packages,true);
- assert.equal(await cdp.evaluate('!!document.querySelector("dialog:modal")',packages),false);
+ await closeDetails(packages);
+ await cdp.evaluate("document.querySelector('.library-rows [data-package-key]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))",packages,true);
+ await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .package-details")',packages),'keyboard opens details');
  checks.push('a stopped World switches exact versions while preserving its instance identity and leaving Home unchanged');
  await writeFile(join(root,'launcher-installed.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));
- await cdp.click('Disable',packages);await idle();await eventually(async()=>!(await call({method:'selections',scopeId:'world:'+world})).value[0].enabled,'disabled persisted');
- await cdp.click('Enable',packages);await idle();await eventually(async()=>(await call({method:'selections',scopeId:'world:'+world})).value[0].enabled,'enabled persisted');
- await cdp.click('Delete',packages);await idle();await eventually(async()=>(await call({method:'selections',scopeId:'world:'+world})).value.length===0,'removed persisted');
+ await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);await idle();await eventually(async()=>!(await call({method:'selections',scopeId:'world:'+world})).value[0].enabled,'disabled persisted');
+ await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);await idle();await eventually(async()=>(await call({method:'selections',scopeId:'world:'+world})).value[0].enabled,'enabled persisted');
+ await cdp.click('Remove from scope',packages);await idle();await eventually(async()=>(await call({method:'selections',scopeId:'world:'+world})).value.length===0,'removed persisted');
  inventory=await inventoryPage();assert.equal(inventory.items.filter(r=>r.subject==='rintawa.test.panel-probe').length,3);assert.equal(worldData(world),originalWorld);
  checks.push('disable/enable/remove persist independently; scope uninstall preserves all archives and the World database');
  await scope('host');await choose(v1);
@@ -187,9 +197,9 @@ with zipfile.ZipFile(sys.argv[1]) as source:
   const live=(await rpc('ui.list')).find(view=>view.title==='Panel Probe'&&view.worldId===null);
   return row?.digest===v2.digest&&row.instanceId===hostInstance&&live?.activation!==beforeUpgrade;
  },'Host package switches exact builds live');
- await cdp.click('Disable',packages);await idle();await eventually(async()=>!(await probeVisible()),'Host package stops without a restart');
- await cdp.click('Enable',packages);await idle();await eventually(probeVisible,'Host package restarts without a restart');
- await cdp.click('Delete',packages);await idle();await eventually(async()=>!(await probeVisible()),'Host package unloads without a restart');
+ await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);await idle();await eventually(async()=>!(await probeVisible()),'Host package stops without a restart');
+ await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);await idle();await eventually(probeVisible,'Host package restarts without a restart');
+ await cdp.click('Remove from scope',packages);await idle();await eventually(async()=>!(await probeVisible()),'Host package unloads without a restart');
  checks.push('independent Host package installs, switches exact build with stable instance, stops, restarts and unloads live');
  if(process.env.RTWKIT_LIFECYCLE_ONLY!=='1'){
  assert.equal(await cdp.evaluate('!!document.querySelector("[data-scope=default-world]")',packages),false);
@@ -204,28 +214,29 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await imported(join(artifacts,'TextRoleplay.rtw'));
  const templateDigest='sha256:'+createHash('sha256').update(await readFile(join(artifacts,'TextRoleplay.rtw'))).digest('hex');
  await cdp.setInput('input[aria-label="Search packages"]','Text Roleplay',packages);
- await eventually(()=>cdp.evaluate('!document.querySelector(".package-table tbody tr")',packages),'templates excluded from package library');
+ await eventually(()=>cdp.evaluate(`!!document.querySelector('.library-line [data-template="${templateDigest}"]')`,packages),'template in unified library');
  await cdp.click('Worlds');
  const homePanel=await panel('.home-content');
  assert.equal(await cdp.evaluate('!!document.querySelector("[data-template]")',homePanel),false);
- await cdp.click('Packages');packages=await panel('.packages');
- await eventually(()=>cdp.evaluate('!!document.querySelector(".scope-panel [data-template]:enabled")',packages),'template in Packages sidebar');
- await cdp.evaluate('document.querySelector(".scope-panel [data-template]:enabled").click()',packages,true);
- await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal #world-template")'),'Create World chooser',30000);await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .template-approval input")'),'template permissions rendered',30000);
- assert.equal(await cdp.evaluate('document.querySelector("#world-template").value'),templateDigest);
+ await cdp.manageSection('Packages');packages=await panel('.packages');
+ await cdp.waitText('Packages',packages);
+ await eventually(()=>cdp.evaluate('!!document.querySelector(".library-line [data-template]:enabled")',packages),'template in package library');
+ await cdp.evaluate('document.querySelector(".library-line [data-template]:enabled").click()',packages,true);
+ await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .world-create")'),'Create World chooser',30000);await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .template-approval input")'),'template permissions rendered',30000);
+ assert.equal(await cdp.evaluate('document.querySelector(".world-create").dataset.template'),templateDigest);
  assert.equal(await cdp.evaluate('document.querySelector(".template-approval input").checked'),false);
  await cdp.click('Cancel');assert.equal((await rpc('world-sessions.list-worlds')).length,1);
- await cdp.click('Packages');packages=await panel('.packages');
- await cdp.waitText('Local library',packages);
+ await cdp.manageSection('Packages');packages=await panel('.packages');
+ await cdp.waitText('Packages',packages);
  checks.push('a template opens the Root chooser with its exact identity; no World or permissions are created without user submit');
  const templateButton=`document.querySelector('[data-template="${templateDigest}"]')`;
- await eventually(()=>cdp.evaluate(`!!${templateButton}?.nextElementSibling?.matches(':enabled')`,packages),'removable template');
- await cdp.evaluate(`${templateButton}.nextElementSibling.click()`,packages,true);
+ await eventually(()=>cdp.evaluate(`!!${templateButton}?.closest('.library-line').querySelector('[data-package-key]')`,packages),'removable template');
+ await cdp.evaluate(`${templateButton}.closest('.library-line').querySelector('[data-package-key]').click()`,packages,true);
  await cdp.click('Remove from library',packages);
- await eventually(()=>cdp.evaluate(`!${templateButton} && !document.querySelector('dialog:modal')`,packages),'template removed');
+ await cdp.evaluate('document.querySelector("dialog:modal footer .danger").click()',packages,true);
+ await eventually(()=>cdp.evaluate(`!${templateButton}`,packages),'template removed');
  assert.equal((await inventoryAll()).some(item=>item.digest===templateDigest),false);
- checks.push('confirmed template removal updates the sidebar and archive store');
- await cdp.evaluate('document.querySelector(".package-tabs button:last-child").click()',packages);
+ checks.push('confirmed template removal updates the picker and archive store');
  // A damaged unselected file is a per-row catalog error and does not take away
  // the independent upload capability. Existing strict execution remains intact.
  await writeFile(join(home,'artifacts','sha256','unexpected-file'),'bad');
@@ -237,9 +248,9 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  for(const width of [1280,400]){await cdp.call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});assert.equal(await cdp.evaluate('document.documentElement.scrollWidth<=innerWidth',packages),true);await writeFile(join(root,`packages-${width}.png`),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).data,'base64'));}
  checks.push('invalid archive is rejected without selecting anything; desktop/mobile layout stays within its view');
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
- await cdp.click('Worlds');await eventually(async()=>(await cdp.panelContexts('.packages')).length===0,'Host app unmounted');await cdp.click('Packages');const reopened=await panel('.packages');await cdp.waitText('Local library',reopened);
+ await cdp.click('Worlds');await eventually(async()=>(await cdp.panelContexts('.packages')).length===0,'Host app unmounted');await cdp.manageSection('Packages');const reopened=await panel('.packages');await cdp.waitText('Packages',reopened);
  checks.push('Home app navigation releases the isolated view and reopens it without changing package configuration');
- await cdp.evaluate('document.querySelector(".rail-worlds button").click()',undefined,true);
+ await cdp.click('Worlds');await cdp.openWorld(currentWorld.title);
  await cdp.click('Workspace controls');await cdp.click('Packages');
  const worldPackages=await panel('.packages');
  await eventually(()=>cdp.evaluate(`document.querySelector('[data-scope="world:${world}"]')?.getAttribute("aria-current")==="page"&&!document.querySelector("input[type=file]").disabled`,worldPackages),'host manager in World workspace');
@@ -252,26 +263,26 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await rpc('world-sessions.set-active',{worldId:world,active:true});
  await eventually(async()=>(await rpc('ui.list')).some(view=>view.worldId===world&&view.title==='Packages'),'World-local manager active',30000);
  await cdp.openPanel('Packages');const localPackages=await panel('.packages');
- await eventually(()=>cdp.evaluate('!!document.querySelector(".world-packages")&&document.querySelectorAll(".scope-panel,.mobile-scope").length===0&&document.querySelectorAll("[role=separator]").length===1&&document.querySelector(".package-table tbody")?.textContent.includes("Packages")',localPackages),'World-local two-pane layout',30000);
- checks.push('World-local Package Manager shows only its two-pane installed packages view');
+ await eventually(()=>cdp.evaluate('!!document.querySelector(".package-browser")&&!document.querySelector(".packages>.manage-scope:enabled,[role=separator]")&&document.querySelector(".library-rows")?.textContent.includes("Packages")',localPackages),'World-local list',30000);
+ checks.push('World-local Package Manager shows only its installed packages list');
  await rpc('world-sessions.set-active',{worldId:world,active:false});
  await eventually(async()=>!(await rpc('ui.list')).some(view=>view.worldId===world),'World-local manager stopped',30000);
- await cdp.click('Home');await cdp.click('Workspace controls');await cdp.click('Settings');
- const settingsPanel=await panel('.settings-layout');await cdp.click('Package Manager',settingsPanel);
- const managerSettings=await panel('input[type=checkbox]');
- await eventually(()=>cdp.evaluate('!document.querySelector("input[type=checkbox]")?.checked&&!document.querySelector("input[type=checkbox]")?.disabled',managerSettings),'saved cleanup preference');
- await cdp.evaluate('document.querySelector("input[type=checkbox]").click()',managerSettings,true);
- await eventually(()=>cdp.evaluate('document.querySelector("input[type=checkbox]").checked&&!document.querySelector("input[type=checkbox]").disabled',managerSettings),'persisted cleanup preference');
+ await cdp.manageSection('System');
+ const managerSettings=await panel('#auto-cleanup');
+ await eventually(()=>cdp.evaluate('!document.querySelector("#auto-cleanup")?.checked&&!document.querySelector("#auto-cleanup")?.disabled',managerSettings),'saved cleanup preference');
+ await cdp.evaluate('document.querySelector("#auto-cleanup").click()',managerSettings,true);
+ await eventually(()=>cdp.evaluate('document.querySelector("#auto-cleanup").checked&&!document.querySelector("#auto-cleanup").disabled',managerSettings),'persisted cleanup preference');
  assert.equal((await call({method:'settings'})).value.autoCleanup,true);
  checks.push('General Settings contributes a persisted Package Manager cleanup preference');
 
  }
  assert.deepEqual(cdp.errors,[]);assert.deepEqual(cdp.resourceFailures,[]);
- if(process.env.RTWKIT_LIFECYCLE_ONLY!=='1')await cdp.click('Packages');
+ if(process.env.RTWKIT_LIFECYCLE_ONLY!=='1')await cdp.manageSection('Packages');
  const selfPackages=process.env.RTWKIT_LIFECYCLE_ONLY==='1'?packages:await panel('.packages');
  await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',selfPackages),'manager ready for self-disable');
  await cdp.setInput('input[aria-label="Search packages"]','Packages',selfPackages);
- await cdp.click('Disable',selfPackages);await cdp.waitText('Disable important extension',selfPackages);
+ await openFirst(selfPackages);
+ await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',selfPackages,true);await cdp.waitText('Disable important extension',selfPackages);
  await cdp.click('Disable anyway',selfPackages);
  const managerVisible=async()=>((await rpc('ui.list')).some(view=>view.title==='Packages'&&view.worldId===null));
  await eventually(async()=>!(await managerVisible()),'Package Manager self-disable unloads its view',30000);
@@ -289,9 +300,10 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  let restored;
  try{restored=await eventually(freshManager,'restored manager panel',20000);}
  catch{await cdp.click('Reopen view');restored=await eventually(freshManager,'reopened manager panel',20000);}
- await eventually(()=>cdp.evaluate('Number(document.querySelector(".package-tabs button:last-child span")?.textContent)>0',restored),'restored manager has loaded its library');
+ await eventually(()=>cdp.evaluate('document.querySelectorAll(".library-rows [data-package-key]").length>0',restored),'restored manager has loaded its library');
  await cdp.setInput('input[aria-label="Search packages"]','Packages',restored);
- await cdp.click('Delete',restored);await cdp.waitText('Delete important extension',restored);
+ await openFirst(restored);
+ await cdp.click('Remove from scope',restored);await cdp.waitText('Delete important extension',restored);
  await cdp.click('Delete anyway',restored);
  await eventually(async()=>!(await managerVisible()),'Package Manager deletion unloads its view',30000);
  assert.equal(cli('list').includes('rintawa.rtwkit.package-manager'),false);

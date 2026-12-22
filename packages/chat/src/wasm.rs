@@ -60,11 +60,12 @@ struct Chat;
 )]
 enum Call {
     Describe,
-    CachedMedia,
+    MediaChunk {
+        operation: String,
+        offset: usize,
+    },
     BeginMedia {
         url: String,
-        #[serde(default)]
-        refresh: bool,
     },
     MediaStatus {
         operation: String,
@@ -76,6 +77,7 @@ enum Call {
     Allocate {
         count: u32,
     },
+    BeginSetTrash(model::SetTrash),
     BeginCreate {
         conversation_id: Uuid,
         title: String,
@@ -512,11 +514,13 @@ impl State {
         let own_ui = principal.instance_id == context.principal.instance_id
             && principal.component_id == "ui";
         match call {
-            Call::CachedMedia if own_ui => Ok(self.media.cached_media()),
-            Call::BeginMedia { url, refresh } if own_ui => self.media.begin(who, url, refresh),
+            Call::MediaChunk { operation, offset } if own_ui => {
+                self.media.chunk(who, &operation, offset)
+            }
+            Call::BeginMedia { url } if own_ui => self.media.begin(who, url),
             Call::MediaStatus { operation } if own_ui => self.media.status(who, &operation),
             Call::ReleaseMedia { operation } if own_ui => self.media.release(who, &operation),
-            Call::CachedMedia
+            Call::MediaChunk { .. }
             | Call::BeginMedia { .. }
             | Call::MediaStatus { .. }
             | Call::ReleaseMedia { .. } => Err("access-denied"),
@@ -581,6 +585,18 @@ impl State {
                     opening::COMMAND,
                     json!(input),
                     vec![message_id.to_string(), entry_id.to_string()],
+                )
+            }
+            Call::BeginSetTrash(input) => {
+                if !own_ui {
+                    return Err("access-denied");
+                }
+                self.begin(
+                    who,
+                    input.conversation_id,
+                    "rintawa.chat.set-trash@1",
+                    json!(input),
+                    vec![input.conversation_id.to_string()],
                 )
             }
             Call::List { after } => list_conversations(after),
@@ -1460,6 +1476,13 @@ impl exports::rintawa::engine::world_system::Guest for Chat {
                 return Ok(tx);
             }
             match envelope["schema"].as_str() {
+                Some("rintawa.chat.set-trash@1") => {
+                    let input: model::SetTrash =
+                        serde_json::from_value(envelope["payload"].clone())
+                            .map_err(|_| "invalid-command")?;
+                    let root = snapshot_conversation(input.conversation_id)?;
+                    model::trash_changes(input, root).map_err(str::to_owned)
+                }
                 Some("rintawa.chat.create@2") => {
                     let input: Create = serde_json::from_value(envelope["payload"].clone())
                         .map_err(|_| "invalid-command")?;

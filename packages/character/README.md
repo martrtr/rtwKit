@@ -18,7 +18,14 @@ with `{roles:["example.guild.member"]}`. Use namespaced IDs and return at most
 32 roles. Characters merges these roles for the selected character. Filters
 control presentation. Each extension still enforces its own permissions.
 
-Tabs receive `{characterId}` on mount and can select another character with
+For a group, supply a nonempty `tabs` array instead of top-level `characterRoles`.
+Each entry has its own `id` (unique within the group, lowercase letter then up
+to 63 lowercase letters, digits or hyphens), `label`, `order` and optional
+`translations` and `characterRoles`. Invalid entries reject the whole group.
+Characters orders these alongside other contributions and mounts the selected
+view with `{characterId,tabId}`, where `tabId` is the entry ID.
+
+Single tabs receive `{characterId}` on mount and can select another character with
 `ui.slot.notify` and `{state:{action:"select-character",characterId}}`.
 Switching character or tab closes the mounted view. Profile deletion uses
 `begin-delete-profile {itemId,expectedRevision}`. Player and Narrator profiles

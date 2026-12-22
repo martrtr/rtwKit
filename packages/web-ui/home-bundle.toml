@@ -4,3 +4,6 @@ launchable = false
 [[provides]]
 id = "rintawa.ui.home.renderer"
 version = 1
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"keywords":["rename","delete","description","переименовать","удалить","описание"],"scope":"global","id":"worlds","icon":"world","title":"Worlds","order":5,"translations":{"ru":"Миры"},"summary":{"label":"Name, cover and deletion","translations":{"ru":"Название, обложка, удаление"}}}'

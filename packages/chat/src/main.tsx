@@ -1,22 +1,24 @@
-import { VersionControls, VersionHistory } from './VersionControls';
-import { groupChats, messageVersions, type Conversation, type ConversationRow, type VersionAction } from './versions';
+import {SceneFields} from '@rintawa/ui/scene-fields';
+import { useScenePreview, ScenePanel, useSceneTools } from './SceneTools';
+import { contributionLabel } from '@rintawa/ui/contributions';
+import { VersionControls } from './VersionControls';
+import { splitTrash, messageVersions, type Conversation, type ConversationRow, type VersionAction } from './versions';
 import { MessageRow } from './MessageRow';
 import { t, useLocale } from './i18n.ts';
 import { branchTitle } from './branch-title';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, BridgeError, type Client, type AssetRef } from '@rintawa/bridge';
-import { DomainClient, DomainError, ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
-import { NotificationProvider, Notice, AssetImage, Button, Dialog, Icon, Input, SplitPane, Status } from '@rintawa/ui';
+import { connectPanel, BridgeError, type StagePanel, type StageAction, type Client, type AssetRef } from '@rintawa/bridge';
+import { readRoleplayRoles, DomainClient, DomainError, ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
+import { StageDrawer, NotificationProvider, Notice, uploadAsset, AssetImage, Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
 import { ContextMeter } from './ContextMeter';
 import { publishedReplyId, readReplyUsage, type ReplyUsage } from './context-usage';
 import { ComposerViewShortcuts } from './ComposerViewShortcuts';
 import { DraftActions } from './DraftActions';
-import { AttachmentList, uploadAttachment, type Attachment } from './Attachments';
+import { AttachmentList, downloadAsset, uploadAttachment, type Attachment } from './Attachments';
 import { attachmentImageMarkdown } from './markdown';
 import { OpeningControls } from './OpeningControls';
 import { MessageMarkdown } from './MessageMarkdown';
-import { primeRemoteMediaCache } from './remote-media-cache';
 import { MessageView, useMessageViews } from './MessageViews';
 import { useMessageActions } from './useMessageActions';
 import { Draft } from '@rintawa/ui/drafts';
@@ -57,10 +59,16 @@ function Chat() {
   const textarea = useRef<HTMLTextAreaElement | null>(null);
   const transcript = useRef<HTMLDivElement | null>(null);
   const followTranscript = useRef(true);
-  const navButton = useRef<HTMLButtonElement | null>(null);
+  const [roles,setRoles]=useState<{narratorId:string;playerId:string}|null>(null);
+  const narrator=roles?.narratorId;
+  const [speaker,setSpeaker]=useState('');
+  const [trashPrompt,confirmTrash]=useState<ConversationRow|null>(null);
+  const [marks,setMarks]=useState<string[]>([]);
+  const [font,setFont]=useState(16);
+  const [background,showBackground]=useState(true);
+  const [quick,showQuick]=useState(true);
+  const [exporting,setExporting]=useState(false);
   const [ready, setReady] = useState(false);
-  const [navOpen, setNavOpen] = useState(false);
-  const [ratio, setRatio] = useState(.25);
   const [rows, setRows] = useState<ConversationRow[]>([]);
   const remembered = useRef(new Map<string, string>());
   const focusMessage = useRef<string | null>(null);
@@ -71,6 +79,8 @@ function Chat() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [threadPages, setThreadPages] = useState(1);
+  const [members,setMembers]=useState<string[]>([]);
+  const creating=useRef(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [search, setSearch] = useState('');
@@ -137,11 +147,12 @@ function Chat() {
     stateWrite.current = stateWrite.current.catch(() => {}).then(async () => { await bridge.current?.setState(next); });
     void stateWrite.current.catch(failure => setError(reason(failure)));
   };
-  const choose = (id: string, message?: string) => {
+  const choose = (id: string|null, message?: string) => {
     if (selectedRef.current === id) return;
     if (selected && selectedConversation) remembered.current.set(selectedConversation.version?.root ?? selected, selected);
+    setSpeaker('');
     focusMessage.current = message ?? null;
-    followTranscript.current = !message; selectedRef.current = id; const restored=drafts.current.get(id) ?? ''; draft.current.select(id, restored); setText(restored); setAttachments(attachmentDrafts.current.get(id) ?? []); replyEpoch.current++; setReplyProgress(null); setSpeakerNames({}); setSelected(id); setConversation(null); setEntries([]); setCursor(null); setThreadError(''); setThreadPages(1); saveState({ conversationId: id }); };
+    followTranscript.current = !message; selectedRef.current = id; const restored=(id&&drafts.current.get(id))??''; draft.current.select(id, restored); setText(restored); setAttachments((id&&attachmentDrafts.current.get(id))||[]); replyEpoch.current++; setReplyProgress(null); setSpeakerNames({}); setSelected(id); setConversation(null); setEntries([]); setCursor(null); setThreadError(''); setThreadPages(1); saveState({ conversationId: id??'' }); };
   // Reconcile a committed reply by retrying only the authoritative read, never
   // spending another provider request. Keep the current observer identity so a
   // delayed read cannot apply to a conversation selected in the meantime.
@@ -170,7 +181,6 @@ function Chat() {
       if (!mounted.current) { client.dispose(); return; }
       bridge.current = client;
       chat.current = new DomainClient(client, 'rintawa/chat/v1');
-      primeRemoteMediaCache(client);
       workflow.current = new DomainClient(client, 'rintawa/roleplay/v2');
       characters.current = new DomainClient(client, 'rintawa/character/v2');
       execution.current = new ExecutionClient(client);
@@ -205,10 +215,14 @@ function Chat() {
       try {
         await startup(() => listWatch.current!.refresh());
         const state = await client.getState();
-        viewState.current = { ...state, ...client.initialState };
+        const {conversationId,font,background,quick,pins0,pins1,pins2}=state;
+        const pins=[pins0,pins1,pins2].flatMap(chunk=>chunk?.split(',')??[]).filter(id=>/^[0-9a-f-]{36}$/.test(id));
+        setMarks(pins);
+        if([14,16,18,22].includes(Number(font)))setFont(Number(font));
+        showBackground(background!=='off');showQuick(quick!=='off');
+        viewState.current = {conversationId:client.initialState.conversationId??conversationId??'',font:font??'16',
+          background:background??'on',quick:quick??'on',pins0:pins0??'',pins1:pins1??'',pins2:pins2??''};
         if (viewState.current.conversationId) choose(viewState.current.conversationId);
-        setNavOpen(viewState.current.navigationOpen === 'true');
-        const saved = Number(viewState.current.navigationRatio); if (Number.isFinite(saved) && saved > 0 && saved < 1) setRatio(saved);
       } catch (failure) { if (mounted.current) setError(reason(failure)); }
       finally { if (mounted.current) setReady(true); }
     }).catch(failure => { if (mounted.current) { setReady(true); setError(reason(failure)); } });
@@ -258,10 +272,23 @@ function Chat() {
     }
     if (followTranscript.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [entries.length, selected, replyProgress, conversation?.revision]);
+  // Resizing a drawer reflows earlier lines without changing the conversation.
+  useLayoutEffect(()=>{
+    const node=transcript.current;
+    const column=node?.querySelector('.message-column');
+    if(!node||!column)return;
+    const resize=new ResizeObserver(()=>{
+      if(followTranscript.current)node.scrollTop=node.scrollHeight;
+    });
+    resize.observe(column);
+    resize.observe(node);
+    return ()=>resize.disconnect();
+  },[selected]);
   // Transcript observation often publishes a fresh array even when its cast
   // has not changed. Fetch artwork/names by the distinct actor set, not every
   // history refresh or streamed token; invalidate on real Character changes.
-  const portraitSubjects = [...new Set([...entries.map(row=>row.attribution?.actorId),replyProgress?.selected?.subject].filter((id):id is string=>!!id))].sort().join(',');
+  const preview=useScenePreview(ready&&conversation?bridge.current:null,selected,background);
+  const portraitSubjects = [...new Set([...(preview?.faces??[]),...entries.map(row=>row.attribution?.actorId),replyProgress?.selected?.subject].filter((id):id is string=>!!id))].sort().join(',');
   useEffect(() => {
     const client=bridge.current, owner=characters.current;
     if(!client||!owner||!portraitSubjects)return;
@@ -314,9 +341,15 @@ function Chat() {
   };
   const create = async () => {
     if (!title.trim() || new TextEncoder().encode(title).length > 256 || !chat.current || !workflow.current) { setError('Enter a title of at most 256 UTF-8 bytes.'); return; }
-    const ids = await chat.current.allocate(1);
-    const result = await mutate(workflow.current, 'begin-create', { conversationId: ids[0], title }, ids);
-    if (result?.status === 'committed') { setCreateOpen(false); setTitle(''); choose(ids[0]); }
+    if(creating.current||busy||unknown)return;
+    creating.current=true;setBusy(true);setError('');
+    try{
+      const ids=await chat.current.allocate(1);
+      const result=await mutate(workflow.current,'begin-create',{conversationId:ids[0],title:title.trim(),members},ids);
+      if(result?.status==='committed'){setCreateOpen(false);setTitle('');setMembers([]);choose(ids[0]);}
+      if(result?.status==='unknown')setCreateOpen(false);
+    }catch(failure){setError(reason(failure))}
+    finally{creating.current=false;setBusy(false)}
   };
   const reconcileReply = async (id: string) => {
     const version = conversation?.version;
@@ -330,7 +363,7 @@ function Chat() {
     }
     await refreshThread();
   };
-  const generate = async (id: string, userMessageId?: string, recovery?: string, resume?: Resume) => {
+  const generate = async (id: string, userMessageId?: string, recovery?: string, resume?: Resume, requestedSubject?:string) => {
     if (!execution.current || !chat.current || generating.current) return;
     generating.current = true;
     stopRequested.current = false;
@@ -357,7 +390,8 @@ function Chat() {
       operation = recovery
         ? await execution.current.recover(recovery)
         : await execution.current.begin(config.profileId, config.inputSchema, {
-          config: resume ? { ...config.config, maxOutputs: 1 } : config.config,
+          config: resume||requestedSubject ? { ...config.config, maxOutputs: 1 } : config.config,
+          ...(requestedSubject && {requestedSubject}),
           ...(resume && { requestedSubject: resume.subject, responsePrefix: resume.prefix }),
           request: { conversationId: id, trigger: userMessageId ? { kind: 'message', messageId: userMessageId } : { kind: 'continue', expectedRevision: basis!.revision, expectedHead: basis!.lastEntryId } } }, () => stopRequested.current);
       if (recovery && mounted.current) { setPendingReply(null); setUnknown(null); }
@@ -419,12 +453,18 @@ function Chat() {
     }
   };
   const stop = async () => { stopRequested.current = true; if (activeReply.current) await execution.current?.cancel(activeReply.current).catch(failure => setError(reason(failure))); };
-  const canSend = !!selectedConversation && !queuedReply && !busy && !aiBusy && !unknown && upload === null &&
-    (!!text.trim() || attachments.length > 0 || aiAvailable);
+  const candidates=preview?.actors.filter(actor=>actor.actorId!==roles?.playerId)??[];
+  const nextSpeaker=candidates.find(actor=>actor.actorId===speaker);
+  const silent=speaker==='silent';
+  const unavailableSpeaker=!!speaker&&!silent&&!nextSpeaker;
+  const sendTurn=(id:string,messageId?:string)=>generate(id,messageId,undefined,undefined,nextSpeaker?.actorId);
+  const canSend = !unavailableSpeaker && !!selectedConversation && !queuedReply && !busy && !aiBusy && !unknown && upload === null &&
+    (!!text.trim() || attachments.length > 0 || (aiAvailable&&!silent));
   const send = async () => {
     if (!canSend || !selected || !selectedConversation || uploading.current || !workflow.current || !chat.current || sending.current || generating.current || unknown) return;
     if (!text.trim() && !attachments.length) {
-      if (aiAvailable) await generate(selected);
+      setSpeaker('');
+      if (aiAvailable) await sendTurn(selected);
       return;
     }
     if (new TextEncoder().encode(text).length > 16 * 1024 && new TextEncoder().encode(JSON.stringify(text)).length > 44 * 1024) { setError('Message exceeds the 44 KiB encoded text limit.'); return; }
@@ -439,7 +479,8 @@ function Chat() {
       if (result?.status === 'committed') {
         changeText('', selected);
         changeAttachments([], selected);
-        if (aiAvailable && text.trim()) await generate(selected, ids[0]);
+        if(selectedRef.current===selected)setSpeaker('');
+        if (aiAvailable && text.trim()&&!silent) await sendTurn(selected,ids[0]);
         else await threadWatch.current?.refresh();
       }
     } catch (failure) { setError(reason(failure)); }
@@ -476,9 +517,15 @@ function Chat() {
     void generate(selected, queuedReply.resume ? undefined : last?.messageId, undefined, queuedReply.resume);
   }, [queuedReply, selected, conversation]);
   const history = (action: ForkAction, entry: Entry) => { if (!selected || !selectedConversation) return; const item = { action, entry, sourceId: selected, source: selectedConversation }; if (action === 'fork' || action === 'regenerate' || action === 'resume') void changeHistory(item); else { setReplacement(entry.message.text); setEditAttachments(entry.message.attachments); setChoice(item); } };
-  const groups = useMemo(() => groupChats(rows, selected), [rows, selected]);
+  const {groups,trash} = useMemo(() => splitTrash(rows, selected), [rows, selected]);
   const root = selectedConversation?.version?.root ?? selected;
+  const rootRow=rows.find(row=>row.id===root);
   const versions = root ? groups.get(root) : undefined;
+  useEffect(()=>{
+    if(ready&&rootRow?.conversation.trash?.trashed){
+      choose(groups.values().next().value?.at(-1)?.id??null);
+    }
+  },[rootRow,ready,groups]);
   const alternatives = useMemo(() => messageVersions(versions ?? []), [versions]);
   const locked = busy || aiBusy || !!queuedReply || !!unknown || upload !== null;
   const visible = [...groups].map(([key, group]) => {
@@ -487,11 +534,159 @@ function Chat() {
   }).filter(row => row.conversation.title.toLowerCase().includes(search.toLowerCase()));
   const previews = replyProgress ? visibleReplyPreviews(replyProgress, new Set(entries.map(entry => entry.messageId))) : [];
   const replyStatus = replyProgress && ({ preparing: t('Preparing the next reply…'), choosing: t('Choosing who speaks next…'), responding: previews.some(preview => preview.callId === replyProgress.inferenceCallId && preview.text.length > 0) ? t('Writing reply…') : t('Waiting for the reply…'), publishing: t('Saving the reply…'), finishing: t('Finishing the conversation…') } as const)[replyProgress.phase];
-  return <><SplitPane className={`chat${navOpen ? '' : ' navigation-closed'}`} open={navOpen} ratio={ratio} onResize={value => { setRatio(value); saveState({ navigationRatio: String(value) }); }} sidebarId="conversation-navigation" label={t('Conversation list width')} onCollapse={() => { setNavOpen(false); saveState({ navigationOpen: 'false' }); requestAnimationFrame(() => navButton.current?.focus()); }} sidebar={<aside id="conversation-navigation" className="conversation-sidebar"><header className="conversation-topbar"><h1>{t('Chats')}</h1></header><div className="conversation-search"><Icon name="search" size={15}/><input aria-label={t('Find a conversation')} value={search} onChange={event => setSearch(event.target.value)} placeholder={t('Find a conversation')}/></div><div className="channel-section"><span>{t('CONVERSATIONS')}</span><button className="icon-button" aria-label={t('New conversation')} disabled={!ready || busy || !!unknown} onClick={() => setCreateOpen(true)}><Icon name="plus" size={17}/></button></div><nav className="channel-list" aria-label={t('Conversations')}>{visible.map(row => <button key={row.id} aria-current={row.id === selected ? 'page' : undefined} className={row.id === selected ? 'conversation selected' : 'conversation'} onClick={() => choose(row.id)}><Icon name="hash" size={19}/><span>{row.conversation.title}</span></button>)}</nav><button className="new-conversation-button" disabled={!ready || busy || !!unknown} onClick={() => setCreateOpen(true)}><Icon name="plus" size={17}/><span>{t('New conversation')}</span></button></aside>}>
-    <section className="thread" aria-label={t('Conversation')}><header className="thread-header"><div className="chat-heading"><span className="header-hash"><Icon name="hash" size={24}/></span><h2>{selectedConversation?.title ?? t('Conversations')}</h2></div>
-      {selected && versions && <VersionHistory rows={versions} selected={selected} disabled={locked} onSelect={id => choose(id)}/>}
-      <button className="icon-button navigation-toggle" title={navOpen ? t('Hide conversations') : t('Show conversations')} aria-label={t('Toggle conversations')} aria-controls="conversation-navigation" aria-expanded={navOpen} ref={navButton} onClick={() => { setNavOpen(!navOpen); saveState({ navigationOpen: String(!navOpen) }); }}><Icon name="split" size={18}/></button></header>
-      <div className="transcript" ref={transcript} onScroll={event => { const node=event.currentTarget; node.querySelector<HTMLElement>('.history-menu:popover-open')?.hidePopover(); followTranscript.current=node.scrollHeight-node.scrollTop-node.clientHeight<80; }} aria-live="polite">{selected ? <div className="message-column">{cursor && <Button className="load-more" onClick={() => { followTranscript.current=false; setThreadPages(value => value + 1); }}>{t('Load older messages')}</Button>}<div className="conversation-start"><span className="conversation-start-icon"><Icon name="hash" size={31}/></span><h2>{selectedConversation?.title ?? 'Conversation'}</h2><p>{t('This is the beginning of your conversation.')}</p></div>{entries.map((entry,index) => <MessageRow key={entry.entryId} index={index} actions={<>
+
+  useEffect(()=>{
+    const client=bridge.current;
+    if(!ready||!client)return;
+    const watch=observeResource({client,interval:30000,read:signal=>readRoleplayRoles(client,signal),
+      apply:setRoles,failed:()=>setRoles(null)});
+    return ()=>watch.close();
+  },[ready]);
+  function bookmark(id:string){
+    const pins=marks.includes(id)?marks.filter(key=>key!==id):[id,...marks];
+    if(pins.length>18){setError(t('Remove a bookmark before adding another.'));return;}
+    setMarks(pins);
+    saveState(Object.fromEntries([0,1,2].map(i=>['pins'+i,pins.slice(6*i,6*i+6).join(',')])));
+  }
+  async function exportChat(){
+    if(!selected||!chat.current||!bridge.current||!conversation||exporting)return;
+    setExporting(true);
+    try {
+      const pages:string[]=[];
+      let before:string|null=null;
+      do {
+        const page:Recent=await chat.current.request('recent',{conversationId:selected,...(before?{before}:{})});
+        if(page.conversation.revision!==conversation.revision)throw Error(t('Conversation changed; reload.'));
+        pages.unshift(page.items.map(entry=>[entry.attribution?.name??entry.message.role,entry.message.text,
+          ...entry.message.attachments.map(item=>'['+item.name+']')].join('\n')).join('\n\n'));
+        if(page.older&&before&&page.older>=before)throw Error('Invalid chat cursor');
+        before=page.older;
+      }while(before&&mounted.current);
+      if(!mounted.current)return;
+      const file=new File([pages.join('\n\n')],conversation.title.slice(0,180)+'.txt',{type:'text/plain'});
+      const ref=await uploadAsset(bridge.current,file);
+      await downloadAsset(bridge.current,ref,file.name);
+    }catch(e){setError(reason(e))}
+    finally{setExporting(false)}
+  }
+  const tools=useSceneTools(ready&&(!selected||conversation)?bridge.current:null);
+  const [panels,setPanels]=useState<StagePanel[]>([]);
+  useEffect(()=>{if(ready)return bridge.current?.onStagePanels(setPanels)},[ready]);
+  const panelAction=(id:string,action:StageAction='toggle')=>{
+    void bridge.current?.stagePanel(id,action).catch(error=>setError(reason(error)));
+  };
+  const [page,setPage]=useState(':chats');
+  const menu=panels.find(p=>p.id==='menu');
+  const closeDrawer=()=>{if(menu)panelAction('menu','close')};
+  function toggleMenu(next:string){
+    if(!menu||next===page||menu.hidden)panelAction('menu');
+    setPage(next);
+  }
+  const drawer=(panel:StagePanel,title:string)=>({
+    panel,title,className:'chat-drawer',
+    close:()=>panelAction(panel.id,'close'),expand:()=>panelAction(panel.id,'expand'),
+  });
+  useEffect(()=>{
+    for(const panel of panels){
+      if(panel.id!=='menu'&&(!selected||!tools.some(tool=>'scene:'+tool.id===panel.id)))panelAction(panel.id,'close');
+    }
+  },[panels,tools,selected]);
+  const newChat=()=>{closeDrawer();setError('');setTitle('');setMembers([]);setCreateOpen(true)};
+  async function changeTrash(row:ConversationRow,trashed:boolean){
+    if(!chat.current||locked)return;
+    const result=await mutate(chat.current,'begin-set-trash',{
+      conversationId:row.id,trashed,expectedTrashRevision:row.conversation.trash?.revision??'0',
+    },[row.id]);
+    if(!mounted.current)return;
+    confirmTrash(null);
+    if(page===':trash')closeDrawer();
+    if(result?.status==='committed'&&!trashed&&selectedRef.current===selected)choose(remembered.current.get(row.id)??row.id);
+    if(result?.status==='failed')void listWatch.current?.refresh().catch(failure=>setError(reason(failure)));
+  }
+  return <><section className="chat thread" data-conversation-id={selected??undefined} style={{fontSize:font}} aria-label={t('Conversation')}>
+    {background&&preview?.art&&bridge.current&&<AssetImage client={bridge.current} reference={preview.art} alt="" viewable={false} className="scene-backdrop"/>}
+    <header className="thread-header">
+      {selected&&tools.map(item=><button className="scene-tool" key={item.id} title={contributionLabel(item)}
+        aria-label={contributionLabel(item)} aria-haspopup="dialog" aria-expanded={panels.some(p=>p.id==='scene:'+item.id&&!p.hidden)} onClick={()=>panelAction('scene:'+item.id)}>
+        {preview?.faces.length&&bridge.current?<div className="scene-faces" aria-hidden="true">{preview.faces.map(id=>
+          <div className="scene-face" key={id}><AssetImage client={bridge.current!} reference={portraits[id]} alt="" viewable={false}
+            fallback={speakerNames[id]?.[0]||<Icon name="user" size={15}/>}/></div>)}</div>:<Icon name="drama" size={20}/>}
+        <span>{contributionLabel(item)}</span></button>)}
+      <button className="chat-heading" title={selectedConversation?.title??t('Chats')} aria-label={t('Toggle conversations')}
+        aria-haspopup="dialog" aria-expanded={!!menu&&!menu.hidden&&page===':chats'} onClick={()=>toggleMenu(':chats')}>
+        <h2>{selectedConversation?.title??t('Chats')}</h2><Icon name="chevron" size={18}/>
+      </button>
+      {selected&&<button className="chat-options" title={t('Chat settings')} aria-label={t('Chat settings')} aria-expanded={!!menu&&!menu.hidden&&page===':options'} onClick={()=>toggleMenu(':options')}><Icon name="ellipsis"/></button>}
+    </header>
+    {menu&&page===':options'&&<StageDrawer {...drawer(menu,t('Chat settings'))}><section>
+      <div className="chat-preferences">
+        {conversation?.version&&!conversation.version.alternative&&<Button disabled={locked} onClick={()=>{
+          choose(conversation.version!.parent);closeDrawer();
+        }}>{t('Restore previous messages')}</Button>}
+        {aiAvailable&&<label>{t('Next turn')}
+          <select disabled={locked} value={speaker} onChange={event=>setSpeaker(event.target.value)}>
+            <option value="">{t('Automatically')}</option>
+            {unavailableSpeaker&&<option value={speaker} disabled>{t('Unavailable')}</option>}
+            {roles&&candidates.map(actor=><option key={actor.actorId} value={actor.actorId}>{actor.name}</option>)}
+            <option value="silent">{t('No reply')}</option>
+          </select>
+        </label>}
+        <strong>{t('Text size')}</strong>
+        <div className="chat-sizes">{[14,16,18,22].map(size=><button key={size} style={{fontSize:size}} aria-pressed={font===size}
+          onClick={()=>{setFont(size);saveState({font:String(size)})}}>{size}</button>)}</div>
+        <label>{t('Location background')}<input className="manage-switch" type="checkbox" checked={background} onChange={()=>{showBackground(!background);saveState({background:background?'off':'on'})}}/></label>
+        <label>{t('Quick replies')}<input className="manage-switch" type="checkbox" checked={quick} onChange={()=>{showQuick(!quick);saveState({quick:quick?'off':'on'})}}/></label>
+        <Button onClick={()=>setPage(':marks')}><Icon name="book"/>{t('Bookmarks')}</Button>
+        <Button disabled={exporting||!entries.length} onClick={()=>void exportChat()}><Icon name="download"/>{t('Download conversation')}</Button>
+        {rootRow&&<Button disabled={locked} className="chat-delete" onClick={()=>{closeDrawer();confirmTrash(rootRow)}}>
+          <Icon name="trash"/>{t('Move to trash')}</Button>}
+      </div>
+    </section></StageDrawer>}
+    {menu&&page===':marks'&&<StageDrawer {...drawer(menu,t('Bookmarks'))}><section>
+      <div className="chat-preferences">
+        {!entries.some(e=>marks.includes(e.messageId))&&<Status>{t('Bookmark messages using the ••• menu.')}</Status>}
+        {entries.map((e,i)=>marks.includes(e.messageId)&&<Button key={e.messageId} onClick={()=>{
+          closeDrawer();followTranscript.current=false;
+          requestAnimationFrame(()=>transcript.current?.querySelectorAll('article.message')[i]?.scrollIntoView({block:'center'}));
+        }}>{e.attribution?.name??e.message.role} · {e.message.text.slice(0,120)}</Button>)}
+        {cursor&&<Button onClick={()=>setThreadPages(count=>count+1)}>{t('Load older messages')}</Button>}
+      </div>
+    </section></StageDrawer>}
+    {panels.map(panel=>{
+      const item=tools.find(tool=>'scene:'+tool.id===panel.id);
+      return item&&bridge.current&&<StageDrawer key={panel.id} {...drawer(panel,contributionLabel(item))}>
+        <section><ScenePanel client={bridge.current} item={item} conversationId={selected}/></section>
+      </StageDrawer>;
+    })}
+    <Dialog open={!!trashPrompt} title={t('Move to trash')} onClose={()=>{if(!busy)confirmTrash(null)}}>
+      <strong>{trashPrompt?.conversation.title}</strong>
+      <p>{t('You can restore this chat from Trash. Separate forks will stay in the list.')}</p>
+      <footer><Button disabled={busy} onClick={()=>confirmTrash(null)}>{t('Cancel')}</Button>
+        <Button disabled={locked} className="primary" onClick={()=>trashPrompt&&void changeTrash(trashPrompt,true)}>{busy?'…':t('Move to trash')}</Button></footer>
+    </Dialog>
+    {menu&&page===':trash'&&<StageDrawer {...drawer(menu,t('Trash'))}><section>
+      <div className="chat-preferences">{trash.map(row=><div className="trashed-chat" key={row.id}>
+        <strong>{row.conversation.title}</strong>
+        <Button disabled={locked} onClick={()=>void changeTrash(row,false)}>{busy?'…':t('Restore')}</Button>
+      </div>)}</div>
+      <Button onClick={()=>setPage(':chats')}>{t('Choose chat')}</Button>
+    </section></StageDrawer>}
+    {menu&&page===':chats'&&<StageDrawer {...drawer(menu,t('Choose chat'))}><section>
+      <Button className="new-conversation-button primary" disabled={!ready || busy || !!unknown} onClick={newChat}><Icon name="plus"/>{t('New scene')}</Button>
+      <label className="manage-search"><Icon name="search" size={18}/><input type="search" aria-label={t('Find a conversation')} value={search} onChange={event=>setSearch(event.target.value)} placeholder={t('Find a conversation')}/></label>
+      <nav className="channel-list orbit-group" aria-label={t('Conversations')}>
+        {visible.map(row=><button key={row.id} aria-current={row.id===selected?'page':undefined}
+          className={row.id===selected?'orbit-row conversation selected':'orbit-row conversation'} onClick={()=>{choose(row.id);closeDrawer()}}>
+          <span className="orbit-tile">{row.id===selected&&preview?.art&&bridge.current?<AssetImage client={bridge.current} reference={preview.art} alt="" viewable={false}/>:<Icon name="chat"/>}</span>
+          <span><b>{row.conversation.title}</b><small>{row.id===selected?entries.at(-1)?.message.text||t('Empty chat'):row.conversation.lastEntryId?t('Conversation'):t('Empty chat')}</small></span>
+          <Icon name={row.id===selected?'check':'chevronRight'} size={18}/>
+        </button>)}
+      </nav>
+      {trash.length>0&&<Button onClick={()=>setPage(':trash')}><Icon name="trash"/>{t('Trash')} · {trash.length}</Button>}
+      <Button onClick={()=>setPage(':marks')}><Icon name="book"/>{t('Bookmarks')}</Button>
+    </section></StageDrawer>}
+      <div className="transcript" ref={transcript} onScroll={event => { const node=event.currentTarget; node.querySelector<HTMLElement>('.history-menu:popover-open')?.hidePopover(); followTranscript.current=node.scrollHeight-node.scrollTop-node.clientHeight<80; }} aria-live="polite">{selected ? <div className="message-column">{conversation&&!entries.length&&!aiBusy&&<div className="story-hint">{t('Start a conversation or send an empty message for the narrator’s turn.')}</div>}{cursor && <Button className="load-more" onClick={() => { followTranscript.current=false; setThreadPages(value => value + 1); }}>{t('Load older messages')}</Button>}{entries.map((entry,index) => <MessageRow role={narrator&&entry.attribution?.actorId===narrator?'narrator':entry.message.role} key={entry.entryId} index={index} actions={<>
+        <Button onClick={()=>bookmark(entry.messageId)}>{marks.includes(entry.messageId)?t('Remove bookmark'):t('Bookmark')}</Button>
         <Button disabled={locked} onClick={() => history('edit',entry)}>{t('Edit')}</Button>
         <Button disabled={locked} onClick={() => history('fork',entry)}>{t('Fork here')}</Button>
         {entry.message.role === 'assistant' && index > 0 && entries[index-1].message.role === 'user' && <Button disabled={locked || !aiAvailable} onClick={() => history('regenerate',entry)}>{t('Regenerate')}</Button>}
@@ -499,15 +694,39 @@ function Chat() {
           <Button disabled={locked || !aiAvailable} onClick={() => history('resume',entry)}>{t('Continue')}</Button>}
         {entry.message.role === 'user' && entry.entryId === selectedConversation?.lastEntryId && aiAvailable && <Button disabled={locked} onClick={() => void generate(selected!,entry.messageId)}>{t('Generate reply')}</Button>}
         <Button disabled={locked} onClick={() => history('delete',entry)}>{t('Delete')}</Button>
-      </>}><div className={`message-avatar ${entry.message.role}`}><AssetImage client={bridge.current!} reference={entry.attribution ? portraits[entry.attribution.actorId] : null} alt="" className="message-portrait" fallback={<Icon name="user" size={19}/>} /></div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? t('You') : t('Assistant'))}</strong>{index===0 && entries.length===1 && !cursor && !aiBusy && conversation?.lastEntryId===entry.entryId && selected && bridge.current && entry.message.role==='assistant' && <OpeningControls client={bridge.current} conversationId={selected} revision={conversation.revision} entryId={entry.entryId} messageId={entry.messageId} disabled={busy||aiBusy||!!unknown||upload!==null} onSelect={id=>{if(workflow.current)void mutate(workflow.current,'begin-select-opening',{conversationId:selected,expectedConversationRevision:conversation.revision,expectedLastEntryId:entry.entryId,openingId:id},[selected]);}}/>}<VersionControls options={alternatives.get(entry.messageId)} message={entry.messageId} disabled={locked}
+      </>}><div className={`message-avatar ${entry.message.role}`}><AssetImage client={bridge.current!} reference={entry.attribution ? portraits[entry.attribution.actorId] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&entry.attribution?.actorId===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? t('You') : t('Assistant'))}</strong>{index===0 && entries.length===1 && !cursor && !aiBusy && conversation?.lastEntryId===entry.entryId && selected && bridge.current && entry.message.role==='assistant' && <OpeningControls client={bridge.current} conversationId={selected} revision={conversation.revision} entryId={entry.entryId} messageId={entry.messageId} disabled={busy||aiBusy||!!unknown||upload!==null} onSelect={id=>{if(workflow.current)void mutate(workflow.current,'begin-select-opening',{conversationId:selected,expectedConversationRevision:conversation.revision,expectedLastEntryId:entry.entryId,openingId:id},[selected]);}}/>}<VersionControls options={alternatives.get(entry.messageId)} message={entry.messageId} disabled={locked}
         onSelect={option => choose(option.chat, option.message)}/>
-      <MessageMarkdown text={entry.message.text} client={bridge.current!} attachments={entry.message.attachments}/>{messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item,{ conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId! })}>{item.label}</Button>)}{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)}/>)}{messageActions.items.map(action => <Button key={action.key} disabled={messageActions.busy} onClick={() => void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}</div></MessageRow>)}{aiBusy && replyProgress && <div className="reply-live" data-testid="reply-live"><div className="reply-live-status" role="status"><span className="signal" aria-hidden="true"><i/><i/><i/><i/><i/></span>{replyStatus}</div>{previews.map(preview => { const label = preview.subject && speakerNames[preview.subject] || preview.label; const text = (resuming?.prefix ?? '') + replyText(preview.text, label); return <article className="message reply-preview" key={preview.callId} data-testid="reply-preview" aria-label={t('Live reply from {name}', {name:label || t('Character')})}><div className="message-avatar assistant"><AssetImage client={bridge.current!} reference={preview.subject ? portraits[preview.subject] : null} alt="" className="message-portrait" fallback={<Icon name="user" size={19}/>} /></div><div className="message-body"><strong>{label || t('Character')}</strong>{text ? <MessageMarkdown text={text} streaming client={bridge.current!}/> : <div className="reply-typing" aria-label={t('Waiting for text')}><i/><i/><i/></div>}</div></article>; })}</div>}</div> : <div className="chat-empty"><div className="chat-empty-icon"><Icon name="chat" size={34}/></div><h2>{t('A place for your next story.')}</h2><p>{t('Choose a conversation to continue.')}</p></div>}</div>
+      <MessageMarkdown text={entry.message.text} client={bridge.current!} attachments={entry.message.attachments}/>{messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item,{ conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId! })}>{item.label}</Button>)}{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)}/>)}{messageActions.items.map(action => <Button key={action.key} disabled={messageActions.busy} onClick={() => void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}</div></MessageRow>)}{aiBusy && replyProgress && <div className="reply-live" data-testid="reply-live"><div className="reply-live-status" role="status"><span className="signal" aria-hidden="true"><i/><i/><i/><i/><i/></span>{replyStatus}</div>{previews.map(preview => { const label = preview.subject && speakerNames[preview.subject] || preview.label; const text = (resuming?.prefix ?? '') + replyText(preview.text, label); return <article className="message reply-preview" key={preview.callId} data-testid="reply-preview" aria-label={t('Live reply from {name}', {name:label || t('Character')})}><div className="message-avatar assistant"><AssetImage client={bridge.current!} reference={preview.subject ? portraits[preview.subject] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&preview.subject===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{label || t('Character')}</strong>{text ? <MessageMarkdown text={text} streaming client={bridge.current!}/> : <div className="reply-typing" aria-label={t('Waiting for text')}><i/><i/><i/></div>}</div></article>; })}</div>}</div> : <div className="chat-empty">
+        {ready&&<Button className="primary" disabled={busy||!!unknown} onClick={groups.size?()=>toggleMenu(':chats'):newChat}>
+          <Icon name={groups.size?'chat':'plus'}/>{t(groups.size?'Choose chat':'New scene')}
+        </Button>}
+      </div>}</div>
       <Notice level="error" message={threadError === 'Refreshing the saved conversation…' ? '' : t(threadError)} />
       <Notice level="error" message={t(error)} />
       <div className="thread-notices">{messageViews.error && <Notice level="error" message={t(messageViews.error)} />}{messageActions.error && <Notice level="error" message={t(messageActions.error)} />}{notice && (unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />)}{unknown && <div className="unknown"><Button disabled={busy || aiBusy} onClick={() => { if(pendingReply)void generate(pendingReply.conversationId,undefined,pendingReply.operation);else void reread().then(() => { setUnknown(null); setNotice(''); setError(''); }).catch(failure => setError(reason(failure))); }}>{pendingReply? t('Check reply') : t('Check saved chat')}</Button><details><summary>{t('Technical details')}</summary>{unknown.cause && <p>{t('Reason: {reason}', {reason:unknown.cause})}</p>}<p>{t('Known item IDs: {ids}', {ids:unknown.itemIds.join(', ')})}</p></details></div>}</div>
-      {selected && <div className="composer-area">{upload !== null && <progress max={1} value={upload}/>} {!!attachments.length && bridge.current && <AttachmentList client={bridge.current} attachments={attachments} disabled={busy || aiBusy || upload !== null} onRemove={id => !uploading.current && changeAttachments(attachments.filter(a => a.id !== id))} onInsert={a => changeText(text + "\n" + attachmentImageMarkdown(a.name, a.id))} />}<div className="composer" role="form" aria-label={t('Send a message')}>{attachmentPicker()}<textarea aria-label={t('Message')} ref={textarea} value={text} onChange={event => changeText(event.target.value)} placeholder={busy&&!aiBusy?t('Saving message…'):t('Message…')} disabled={busy || aiBusy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/><ComposerViewShortcuts client={bridge.current}/><DraftActions client={bridge.current} draft={draft.current} revision={selectedConversation?.revision ?? '0'} textarea={textarea} onApply={changeText} disabled={busy || !!unknown}/><ContextMeter key={selected} client={bridge.current} entries={entries} draft={text} older={!!cursor} last={lastUsage?.conversation === selected ? lastUsage : null} running={aiBusy} hasContent={!!text.trim() || attachments.length > 0} disabled={!aiBusy && !canSend} onSend={() => aiBusy ? void stop() : void send()}/></div></div>}</section></SplitPane>
-    <Dialog open={createOpen} title={t('New conversation')} onClose={() => !busy && setCreateOpen(false)}><p className="dialog-description">{t('Name this new scene and chat.')}</p><label htmlFor="new-title">{t('CONVERSATION NAME')}</label><Input id="new-title" value={title} onChange={event => setTitle(event.target.value)} placeholder={t('A new beginning')} disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && title.trim()) void create(); }}/><footer><Button onClick={() => setCreateOpen(false)}>{t('Cancel')}</Button><Button className="primary" disabled={busy || !title.trim()} onClick={() => void create()}>{t('Create')}</Button></footer></Dialog>
-    <Dialog open={!!choice} title={choice?.action === 'edit' ? t('Edit message') : t('Delete message')} onClose={() => !busy && !uploading.current && setChoice(null)}><p className="dialog-description">{t('Previous versions are available in the chat header.')}</p>{choice?.action === 'edit' ? <><textarea className="history-editor" rows={7} value={replacement} onChange={event => setReplacement(event.target.value)}/>{attachmentPicker(true)}{upload !== null && <progress max={1} value={upload}/>}<AttachmentList client={bridge.current!} attachments={editAttachments} disabled={busy || upload !== null} onRemove={id => !uploading.current && setEditAttachments(editAttachments.filter(a => a.id !== id))} onInsert={a => setReplacement(replacement + "\n" + attachmentImageMarkdown(a.name, a.id))}/></> : <div className="history-excerpt"><MessageMarkdown text={choice?.entry.message.text ?? ''} client={bridge.current!} attachments={choice?.entry.message.attachments}/></div>}<footer><Button disabled={upload !== null} onClick={() => setChoice(null)}>{t('Cancel')}</Button>{choice?.action === 'delete' && <Button disabled={locked} onClick={() => choice && void changeHistory(choice,'truncate')}>{t('Delete from here')}</Button>}<Button className="primary" disabled={busy || (choice?.action === 'edit' && (!replacement.trim() && !editAttachments.length) || upload !== null)} onClick={() => choice && void changeHistory(choice)}>{choice?.action === 'edit' ? t('Save') : t('Delete')}</Button></footer></Dialog>
+      {selected&&speaker&&<button className="speaker-choice" onClick={()=>setSpeaker('')} disabled={locked}>
+        {t('Next turn')} · {silent?t('No reply'):nextSpeaker?.name??t('Unavailable')} ×</button>}
+      {selected&&!speaker&&quick&&entries.length>0&&entries.length<=5&&!text&&!busy&&!aiBusy&&!attachments.length&&
+        <div className="quick-replies">{[t('Look around'),t('What happens next?')].map(hint=><Button key={hint}
+          onClick={()=>{changeText(hint);textarea.current?.focus()}}>{hint}</Button>)}</div>}
+      {selected && <div className="composer-area">{upload !== null && <progress max={1} value={upload}/>} {!!attachments.length && bridge.current && <AttachmentList client={bridge.current} attachments={attachments} disabled={busy || aiBusy || upload !== null} onRemove={id => !uploading.current && changeAttachments(attachments.filter(a => a.id !== id))} onInsert={a => changeText(text + "\n" + attachmentImageMarkdown(a.name, a.id))} />}<div className="composer" role="form" aria-label={t('Send a message')}>{attachmentPicker()}<textarea aria-label={t('Message')} ref={textarea} value={text} onChange={event => changeText(event.target.value)} placeholder={busy&&!aiBusy?t('Saving message…'):t('Your move…')} disabled={busy || aiBusy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/><ComposerViewShortcuts client={conversation?bridge.current:null}/><DraftActions client={conversation?bridge.current:null} draft={draft.current} revision={selectedConversation?.revision ?? '0'} textarea={textarea} onApply={changeText} disabled={busy || !!unknown}/><ContextMeter key={selected} client={bridge.current} entries={entries} draft={text} older={!!cursor} last={lastUsage?.conversation === selected ? lastUsage : null} running={aiBusy} hasContent={!!text.trim() || attachments.length > 0} disabled={!aiBusy && !canSend} onSend={() => aiBusy ? void stop() : void send()}/></div></div>}</section>
+    {createOpen&&<Dialog open title={t('New scene')} onClose={()=>{if(!busy)setCreateOpen(false)}}>
+      <section className="manage-stack" role="form" aria-label={t('New scene')}>
+        <label className="scene-field">{t('Chat name')}
+          <Input autoFocus id="new-title" required onKeyDown={event=>{
+            if(event.key==='Enter'&&!event.nativeEvent.isComposing&&title.trim()&&members.length<=510){
+              event.preventDefault();void create();
+            }
+          }} maxLength={90} value={title} onChange={event=>setTitle(event.target.value)} placeholder={t('A new beginning')} disabled={busy}/>
+        </label>
+        {bridge.current&&tools.length>0&&<SceneFields client={bridge.current} t={t} members={members} change={setMembers} disabled={busy}/>}
+        {error&&<Status error>{t(error)}</Status>}
+        <footer><Button disabled={busy} onClick={()=>setCreateOpen(false)}>{t('Cancel')}</Button>
+          <Button className="primary" onClick={()=>void create()} disabled={busy||!!unknown||!title.trim()||members.length>510}>{t('Create')}</Button>
+        </footer>
+      </section>
+    </Dialog>}
+    <Dialog open={!!choice} title={choice?.action === 'edit' ? t('Edit message') : t('Delete message')} onClose={() => !busy && !uploading.current && setChoice(null)}>{choice?.action === 'edit' ? <><textarea className="history-editor" rows={7} value={replacement} onChange={event => setReplacement(event.target.value)}/>{attachmentPicker(true)}{upload !== null && <progress max={1} value={upload}/>}<AttachmentList client={bridge.current!} attachments={editAttachments} disabled={busy || upload !== null} onRemove={id => !uploading.current && setEditAttachments(editAttachments.filter(a => a.id !== id))} onInsert={a => setReplacement(replacement + "\n" + attachmentImageMarkdown(a.name, a.id))}/></> : <div className="history-excerpt"><MessageMarkdown text={choice?.entry.message.text ?? ''} client={bridge.current!} attachments={choice?.entry.message.attachments}/></div>}<footer><Button disabled={upload !== null} onClick={() => setChoice(null)}>{t('Cancel')}</Button>{choice?.action === 'delete' && <Button disabled={locked} onClick={() => choice && void changeHistory(choice,'truncate')}>{t('Delete from here')}</Button>}<Button className="primary" disabled={busy || (choice?.action === 'edit' && (!replacement.trim() && !editAttachments.length) || upload !== null)} onClick={() => choice && void changeHistory(choice)}>{choice?.action === 'edit' ? t('Save') : t('Delete')}</Button></footer></Dialog>
   </>;
 }
 createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><Chat/></NotificationProvider>);

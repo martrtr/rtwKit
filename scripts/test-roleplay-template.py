@@ -17,21 +17,10 @@ spec.loader.exec_module(template)
 
 
 class RoleplayTemplateTest(unittest.TestCase):
-    def test_in_turn_discovery_is_an_explicit_execution_effect(self):
-        def profile(slots):
-            return {key: value for _, _, key, value in execution_properties(slots)}
-        self.assertNotIn("introductions", profile(set())["rintawa.chat.execution@1"]["config"])
-        data = profile({"world-discovery", "world-atlas"})
-        config = data["rintawa.chat.execution@1"]["config"]["introductions"]
-        binding = next(b for b in data["rintawa.execution.profile@2"]["bindings"] if b["key"] == config["binding"])
-        self.assertEqual(binding["effect"], "effect")
-        self.assertEqual(binding["operations"], ["introduce"])
-        self.assertEqual(binding["target"]["contract"], {"id": "rintawa.discovery", "version": 1})
-        read = next(b for b in data["rintawa.execution.profile@2"]["bindings"] if b["key"] == config["perspective"])
-        self.assertEqual((read["effect"], read["operations"]), ("read", ["perspective"]))
-        entries = data["rintawa.discovery.admission@1"]["entries"]
-        self.assertEqual([e["subject"] for e in entries if "introduce" in e["operations"]],
-                         [{"instanceId": "execution", "componentId": "backend"}])
+    def test_atlas_does_not_add_automatic_introductions(self):
+        for slots in (set(), {"world-atlas"}):
+            data = {key: value for _, _, key, value in execution_properties(slots)}
+            self.assertNotIn("introductions", data["rintawa.chat.execution@1"]["config"])
 
     def test_expression_binding_and_acl_with_initiative(self):
         for opts, operation, schema in [
@@ -83,13 +72,13 @@ class RoleplayTemplateTest(unittest.TestCase):
     def test_native_composition_and_seed(self):
         names = template.SOURCES + tuple(
             (slug, f"rintawa.rtwkit.{slug}")
-            for slug in ("world-atlas", "memory", "scenes", "world-discovery")
+            for slug in ("world-atlas", "memory", "scenes")
         )
         with tempfile.TemporaryDirectory() as directory:
             artifacts = Path(directory)
             for slug, package_id in names:
                 components = ["backend"] if slug != "settings-ui" else ["settings", "appearance"]
-                if slug in ("chat", "character", "narrator", "world-atlas", "memory", "scenes", "world-discovery"):
+                if slug in ("chat", "character", "narrator", "world-atlas", "memory", "scenes"):
                     components.append("ui")
                 if slug in ("ai-provider", "execution", "translator"):
                     components.append("settings")

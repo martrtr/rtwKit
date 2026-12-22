@@ -54,7 +54,7 @@ const closeKeys = async frame => {
 const edit = async frame => { await cdp.click('Edit', frame); await eventually(() => cdp.evaluate('!!document.querySelector("#ai-api-key")', frame), 'credential input'); };
 try {
   const runtime = install('web-runtime', {runtime: ['background-task', 'loopback-listen']});
-  install('web-ui', {shell: ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write'], home: ['background-task', 'world-session-read']});
+  install('web-ui', {settings:['background-task'],shell: ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write'], home: ['background-task', 'world-session-read']});
   install('settings-ui', {settings: ['background-task'], appearance: ['background-task']});
   const owner = install('ai-provider', {backend: ['background-task', 'http-request', 'published-preference-read', 'published-preference-write', 'shared-credential-read'], settings: ['background-task', 'secret-prompt']});
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');

@@ -1,0 +1,6 @@
+entry = "web/storage.html"
+title = "Storage"
+launchable = false
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"keywords":["cache limit","clear cache","storage space","garbage collection","лимит кэша","кеш","очистка","место","мусор"],"icon":"database","scope":"global","id":"storage","title":"Storage","translations":{"ru":"Хранилище","de":"Speicher","fr":"Stockage","es":"Almacenamiento","pt-BR":"Armazenamento","zh-Hans":"存储","ja":"ストレージ"},"order":90,"summary":{"label":"RTW archives in CAS","translations":{"ru":"Архивы RTW в CAS"}},"featured":true}'

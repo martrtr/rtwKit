@@ -129,7 +129,7 @@ try{
  checks.push('model picker remains within the narrow Settings viewport');
  await cdp.click('Close dialog');
  await cdp.click('New World');
- await cdp.setInput('#world-name','Provider models');
+ await cdp.chooseTemplate();await cdp.setInput('#world-name','Provider models');
  await eventually(()=>cdp.evaluate('!!document.querySelector(".template-approval input")'),'World permission review');
  await cdp.evaluate('document.querySelector(".template-approval input").click()');
  await cdp.click('Create world');

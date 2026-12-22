@@ -5,7 +5,6 @@ import { RootBridge, BridgeError, applyTheme, getLocale, setActiveLocaleScope, s
 import { Button, NotificationProvider, Status } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 import '@rintawa/ui/style.css';
-import 'dockview-react/dist/styles/dockview.css';
 import './style.css';
 import { App } from './App';
 

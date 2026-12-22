@@ -1,85 +1,12 @@
 //! Bounded, caller-owned HTTP media loads using the existing host permission gate.
-use crate::model::AssetRef;
 use rintawa_domain_operations::Caller;
-use rintawa_guest_sdk::{
-    domain::rintawa::engine::{asset_store, http_request, preferences},
-    host,
-};
-use serde::{Deserialize, Serialize};
+use rintawa_guest_sdk::{domain::rintawa::engine::http_request, host};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const LIMIT: usize = 32 * 1024 * 1024;
 const BUFFER_LIMIT: usize = 16 * 1024 * 1024;
-const CACHE_KEY: &str = "rintawa.chat.remote-images.v1";
-const CACHE_ENTRIES: usize = 128;
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedMedia {
-    url_hash: String,
-    reference: AssetRef,
-}
-#[derive(Default)]
-struct Cache {
-    entries: Vec<CachedMedia>,
-}
-impl Cache {
-    fn load() -> Self {
-        let entries: Vec<CachedMedia> = preferences::get(CACHE_KEY)
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        Self {
-            entries: entries
-                .into_iter()
-                .rev()
-                .take(CACHE_ENTRIES)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
-        }
-    }
-    fn get(&mut self, key: &str) -> Option<AssetRef> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.url_hash == key)?;
-        let entry = self.entries.remove(index);
-        let value = entry.reference.clone();
-        self.entries.push(entry);
-        Some(value)
-    }
-    fn insert(&mut self, key: String, reference: AssetRef) {
-        self.entries.retain(|e| e.url_hash != key);
-        self.entries.push(CachedMedia {
-            url_hash: key,
-            reference,
-        });
-        if self.entries.len() > CACHE_ENTRIES {
-            self.entries.remove(0);
-        }
-        self.persist();
-    }
-    fn forget(&mut self, key: &str) {
-        let before = self.entries.len();
-        self.entries.retain(|entry| entry.url_hash != key);
-        if self.entries.len() != before {
-            self.persist();
-        }
-    }
-    fn persist(&self) {
-        if let Ok(raw) = serde_json::to_string(&self.entries) {
-            let _ = preferences::set(CACHE_KEY, &raw);
-        }
-    }
-}
-fn url_hash(url: &str) -> String {
-    format!("{:x}", Sha256::digest(url.as_bytes()))
-}
-
+type Media = (String, Vec<u8>);
 fn supported_media(media: &str) -> bool {
     matches!(
         media,
@@ -96,7 +23,6 @@ struct Pending {
     handle: u64,
     media: Option<String>,
     bytes: Vec<u8>,
-    upload: Option<u64>,
     expected: Option<usize>,
     received: usize,
 }
@@ -125,13 +51,10 @@ impl Pending {
         if expected.is_some_and(|n| n == 0 || n > LIMIT) {
             return Err("media-too-large");
         }
-        // Stream declared, unencoded responses directly to host-owned staging.
         if let Some(size) = expected.filter(|_| {
             header("content-encoding").is_none_or(|v| v.eq_ignore_ascii_case("identity"))
         }) {
-            self.upload = Some(
-                asset_store::begin_upload(&media, size as u64).map_err(|_| "media-unavailable")?,
-            );
+            self.bytes.reserve_exact(size);
             self.expected = Some(size);
         }
         self.media = Some(media);
@@ -145,33 +68,18 @@ impl Pending {
         if next > self.expected.unwrap_or(BUFFER_LIMIT) {
             return Err("media-too-large");
         }
-        if let Some(handle) = self.upload {
-            asset_store::append_upload(handle, &bytes).map_err(|_| "media-unavailable")?;
-        } else {
-            self.bytes.extend(bytes);
-        }
+        self.bytes.extend(bytes);
         self.received = next;
         Ok(())
     }
-    fn finish(&mut self) -> Result<AssetRef, &'static str> {
+    fn finish(&mut self) -> Result<Media, &'static str> {
         let media = self.media.as_ref().ok_or("media-unavailable")?;
         if self.received == 0 || self.expected.is_some_and(|n| n != self.received) {
             return Err("media-unavailable");
         }
-        let result = if let Some(handle) = self.upload {
-            let reference = asset_store::finish_upload(handle).map_err(|_| "media-unavailable")?;
-            self.upload = None;
-            reference
-        } else {
-            asset_store::import_asset(&self.bytes, media).map_err(|_| "media-unavailable")?
-        };
-        Ok(AssetRef {
-            digest: result.digest,
-            size: result.size.to_string(),
-            media_type: result.media_type,
-        })
+        Ok((media.clone(), std::mem::take(&mut self.bytes)))
     }
-    fn advance(&mut self) -> Option<Result<AssetRef, &'static str>> {
+    fn advance(&mut self) -> Option<Result<Media, &'static str>> {
         // Drain several ready chunks per scheduler turn without blocking.
         for _ in 0..8 {
             let result = match http_request::poll(self.handle, 16 * 1024) {
@@ -194,19 +102,15 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         let _ = http_request::close(self.handle);
-        if let Some(handle) = self.upload.take() {
-            let _ = asset_store::cancel_upload(handle);
-        }
     }
 }
 enum Status {
     Pending(Pending),
-    Ready(AssetRef),
+    Ready(Media),
     Failed(&'static str),
 }
 struct Job {
     caller: Caller,
-    url_hash: String,
     expires: u64,
     status: Status,
 }
@@ -214,46 +118,18 @@ struct Job {
 #[derive(Default)]
 pub struct MediaLoads {
     jobs: BTreeMap<String, Job>,
-    cache: Option<Cache>,
 }
 impl MediaLoads {
-    /// The local Chat UI can resolve warm media directly to its existing CAS assets.
-    /// This exposes only the bounded URL-hash index already owned by this World.
-    pub fn cached_media(&mut self) -> Value {
-        let cache = self.cache.get_or_insert_with(Cache::load);
-        json!(
-            cache
-                .entries
-                .iter()
-                .map(|entry| json!({"urlHash":entry.url_hash,"reference":entry.reference}))
-                .collect::<Vec<_>>()
-        )
-    }
-
-    pub fn begin(
-        &mut self,
-        caller: Caller,
-        url: String,
-        refresh: bool,
-    ) -> Result<Value, &'static str> {
+    pub fn begin(&mut self, caller: Caller, url: String) -> Result<Value, &'static str> {
         if url.len() > 4096 || !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("invalid-url");
         }
-        let key = url_hash(&url);
-        let cache = self.cache.get_or_insert_with(Cache::load);
-        if refresh {
-            cache.forget(&key);
-        }
-        if let Some(reference) = cache.get(&key) {
-            return Ok(json!({"status":"ready","reference":reference}));
-        }
-        // Completed operations keep their result for the caller, but must not
-        // occupy the limited concurrent HTTP slots if a view closed before release.
+        // Ready bodies also retain up to LIMIT bytes until release or expiry.
         if self.jobs.len() >= 128
             || self
                 .jobs
                 .values()
-                .filter(|job| matches!(job.status, Status::Pending(_)))
+                .filter(|j| !matches!(j.status, Status::Failed(_)))
                 .count()
                 >= 2
         {
@@ -282,13 +158,11 @@ impl MediaLoads {
             token.clone(),
             Job {
                 caller,
-                url_hash: key,
                 expires: now.saturating_add(90_000),
                 status: Status::Pending(Pending {
                     handle,
                     media: None,
                     bytes: vec![],
-                    upload: None,
                     expected: None,
                     received: 0,
                 }),
@@ -304,9 +178,28 @@ impl MediaLoads {
             .ok_or("invalid-operation")?;
         Ok(match &job.status {
             Status::Pending(_) => json!({"status":"pending"}),
-            Status::Ready(reference) => json!({"status":"ready","reference":reference}),
+            Status::Ready(_) => json!({"status":"ready"}),
             Status::Failed(reason) => json!({"status":"failed","reason":reason}),
         })
+    }
+    pub fn chunk(&self, caller: Caller, token: &str, offset: usize) -> Result<Value, &'static str> {
+        let job = self
+            .jobs
+            .get(token)
+            .filter(|j| j.caller == caller)
+            .ok_or("invalid-operation")?;
+        let Status::Ready((media, data)) = &job.status else {
+            return Err("invalid-operation");
+        };
+        if offset >= data.len() {
+            return Err("invalid");
+        }
+        let end = data.len().min(offset + 42 * 1024);
+        let bytes = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &data[offset..end],
+        );
+        Ok(json!({"bytes":bytes,"size":data.len(),"mediaType":media}))
     }
     pub fn release(&mut self, caller: Caller, token: &str) -> Result<Value, &'static str> {
         if !self.jobs.get(token).is_some_and(|j| j.caller == caller) {
@@ -326,12 +219,7 @@ impl MediaLoads {
             };
             let Some(result) = p.advance() else { continue };
             job.status = match result {
-                Ok(reference) => {
-                    self.cache
-                        .get_or_insert_with(Cache::load)
-                        .insert(job.url_hash.clone(), reference.clone());
-                    Status::Ready(reference)
-                }
+                Ok(media) => Status::Ready(media),
                 Err(reason) => Status::Failed(reason),
             };
         }

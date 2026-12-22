@@ -23,7 +23,7 @@ async function copyImage(image: HTMLImageElement) {
   await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
 }
 
-/** Presentation-independent content: may be mounted inside a popup or a Dockview panel. */
+/** Presentation-independent content: may be mounted inside a popup or an extension view. */
 export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: () => void }) {
   useLocale();
   const {preview,source} = image;

@@ -24,7 +24,7 @@ async function importAsset(client: Client, domain: DomainClient, blob: Blob, nam
     return { digest, size: String(bytes.length), mediaType: blob.type };
   } finally { void domain.request('discard-resource', { resource }).catch(() => {}); }
 }
-export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, onBusyChange }: { client: Client; selected: Character | null; onSaved: (item: Character) => void; onCancel: () => void; onDeleted:(id:string)=>void; onBusyChange:(busy:boolean)=>void }) {
+export function ProfileEditor({ client, player, selected, onSaved, onCancel, onDeleted, onBusyChange }: { client: Client; player?:boolean; selected: Character | null; onSaved: (item: Character) => void; onCancel: () => void; onDeleted:(id:string)=>void; onBusyChange:(busy:boolean)=>void }) {
   const [draft, setDraft] = useState<Draft>(blank);
   const [original, setOriginal] = useState<{ selected: Character; draft: Draft } | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -50,6 +50,17 @@ export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, 
     return () => stop.abort();
   }, [client, selected?.id, selected?.profile.revision, loadAttempt]);
   const domain = new DomainClient(client, 'rintawa/character/v2');
+  const useProfile = async () => {
+    setBusy(true); setError('');
+    try {
+      const local = await client.localProfile();
+      if (!local) {setError('Set up your local profile first.');return;}
+      const portrait = local.avatar ? await importAsset(client,domain,local.avatar,'avatar.png') : null;
+      setDraft(previous=>({...previous,name:local.name,portrait}));
+    } catch (failure) {
+      setError((failure as {code?:string}).code==='permission-denied'?'Local profile access is disabled.':'Could not copy the local profile.');
+    } finally {setBusy(false);}
+  };
   const save = async () => {
     if (loading || busy) return;
     setBusy(true); setError('');
@@ -80,7 +91,7 @@ export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, 
     }catch(e){setConfirmDelete(false);setError(e instanceof Error?e.message:String(e));}
     finally{setBusy(false);}
   };
-  return <section className="profile-editor" aria-label={t('Character editor')}>
+  return <section className="profile-editor manage-stack" aria-label={t('Character editor')}>
     {!selected && <div className="rtw-prompt-row"><h2>{t('New Character')}</h2>
       <PromptAction label={t('Generate character')} disabled={busy} onBusyChange={setBusy} onError={setError}
         run={async (prompt,signal)=>{
@@ -93,6 +104,7 @@ export function ProfileEditor({ client, selected, onSaved, onCancel, onDeleted, 
     {error && <Notice level="error" message={t(error)} />}
     {loading && !loadError && <Status>{t('Loading Character…')}</Status>}
     {loadError && <><Notice level="error" message={loadError} /><Button onClick={() => retryLoad(n => n + 1)}>{t('Retry')}</Button></>}
+    {(!selected||player)&&<Button disabled={busy||loading} onClick={()=>void useProfile()}>{t('Use local profile')}</Button>}
     <label>{t('Name')}<input value={draft.name} maxLength={512} disabled={busy || loading} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
     <label>{t('Description')}<textarea value={draft.description} disabled={busy || loading} onChange={e => setDraft({ ...draft, description: e.target.value })} /></label>
     <label>{t('Personality')}<textarea value={draft.personality} disabled={busy || loading} onChange={e => setDraft({ ...draft, personality: e.target.value })} /></label>

@@ -74,12 +74,12 @@ try {
   await cdp.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }); await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }); await cdp.call('Network.enable'); await cdp.call('Runtime.enable'); await cdp.call('Page.enable'); await cdp.call('Log.enable');
   const navigation = await cdp.call('Page.navigate', { url: launch }); cdp.rootFrame = navigation.frameId;
   const homeContext = () => eventually(async () => (await cdp.panelContexts('.home-content'))[0], 'Home renderer');
-  await cdp.waitShell(); let homePanel = await homeContext(); await cdp.waitText('Welcome to Rintawa', homePanel);
-  assert.equal(await cdp.evaluate('getComputedStyle(document.body).backgroundColor'), 'rgb(0, 0, 0)', 'AMOLED background');
-  assert.equal(await cdp.evaluate(`(()=>{const i=document.querySelector('button[aria-label="Home"] img');return !!i&&i.complete&&i.naturalWidth>0&&new URL(i.src).origin===location.origin})()`), true, 'local logo decoded');
+  await cdp.waitShell(); let homePanel = await homeContext(); await cdp.waitText('Your worlds', homePanel);
+  assert.equal(await cdp.evaluate('getComputedStyle(document.body).backgroundColor'), 'rgb(247, 245, 255)', 'Orbit background');
+  assert.equal(await cdp.evaluate('!!document.querySelector(".orbit-brand svg.rtw-logo")'),true);
   assert.equal(await cdp.evaluate('location.hash'), '', 'Bootstrap fragment removed');
   assert.equal(await cdp.evaluate('typeof sessionStorage.getItem("rintawa.session") === "string"'), true);
-  assert.match(await cdp.evaluate('getComputedStyle(document.querySelector(".home-apps [aria-current=page]")).boxShadow'), /\b0px -2px\b/, 'Home uses a bottom indicator');
+  assert.equal(await cdp.evaluate('document.querySelector(".home-apps [aria-current=page]").textContent.trim()'), 'Worlds');
   checks.push('actual React shell and Root authentication');
   const openSnippets = async () => {
     await cdp.openSettingsSection('Appearance', 'general');
@@ -97,10 +97,10 @@ try {
     })()`, view, true), `toggle ${name} to ${enabled}`);
   };
   const css = `body { --theme-smoke: active; }
-    [data-rtw-view="shell"] .world-rail { backdrop-filter: blur(7px); }
-    [data-rtw-view="home"] .home-intro::after { content: ''; width: 11px; height: 7px; background: green; animation: theme-pulse 1s infinite; }
+    [data-rtw-view="shell"] .home-topbar { backdrop-filter: blur(7px); }
+    [data-rtw-view="home"] h1::after { content: ''; width: 11px; height: 7px; background: green; animation: theme-pulse 1s infinite; }
     @keyframes theme-pulse { to { opacity: .5; } }
-    [data-rtw-view="world-overview"] { outline: 3px solid green; }`;
+    [data-rtw-view="workspace"] { outline: 3px solid green; }`;
   let appearanceSnippets = await openSnippets();
   await cdp.evaluate(`(() => {
     const data = new DataTransfer(); data.items.add(new File([${JSON.stringify(css)}], 'Smoke.css', {type:'text/css'}));
@@ -116,10 +116,10 @@ try {
   await cdp.click('New snippet', appearanceSnippets);
   await eventually(() => cdp.evaluate('document.querySelector(".css-snippet-filename input")?.value === ""', appearanceSnippets), 'new blank editor');
   await cdp.setInput('.css-snippet-filename input', 'Blur', appearanceSnippets);
-  await cdp.setInput('.css-snippet-editor textarea', '[data-rtw-view="shell"] .world-rail { backdrop-filter: blur(12px); }', appearanceSnippets);
+  await cdp.setInput('.css-snippet-editor textarea', '[data-rtw-view="shell"] .home-topbar { backdrop-filter: blur(12px); }', appearanceSnippets);
   await cdp.click('Save', appearanceSnippets);
   await toggleSnippet(appearanceSnippets, 'Blur', true);
-  const blur = value => cdp.evaluate(`getComputedStyle(document.querySelector(".world-rail")).backdropFilter === "blur(${value}px)"`);
+  const blur = value => cdp.evaluate(`getComputedStyle(document.querySelector(".home-topbar")).backdropFilter === "blur(${value}px)"`);
   await eventually(() => blur(12), 'both snippets apply in cascade order');
   await cdp.click('Move earlier', appearanceSnippets);
   await eventually(() => blur(7), 'moving one sheet updates the cascade');
@@ -138,7 +138,7 @@ try {
   await writeFile(join(root, 'css-snippets-narrow.png'), Buffer.from((await cdp.call('Page.captureScreenshot', { format:'png' })).data, 'base64'));
   await cdp.call('Emulation.setDeviceMetricsOverride', { width:1280, height:900, deviceScaleFactor:1, mobile:false });
   await cdp.click('Close dialog');
-  await eventually(() => cdp.evaluate('getComputedStyle(document.querySelector(".home-intro"), "::after").animationName === "theme-pulse"', homePanel), 'custom pseudo-element and animation in Home');
+  await eventually(() => cdp.evaluate('getComputedStyle(document.querySelector(".home-content h1"), "::after").animationName === "theme-pulse"', homePanel), 'custom pseudo-element and animation in Home');
   const themePage = await cdp.evaluate('location.href');
   await cdp.call('Page.navigate', {url: 'about:blank'});
   let page = await cdp.call('Page.navigate', {url: `${themePage}#safe-theme`}); cdp.rootFrame = page.frameId;
@@ -163,21 +163,18 @@ try {
   await cdp.click('Close dialog');
   checks.push('Appearance CSS import/export, editor, ordered independent toggles, layout, reload, recovery and deletion');
   await cdp.click('New World'); await cdp.waitText('Create a world');
+  await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .template-file")'),'import option');
+  await cdp.chooseTemplate('blank');
   await eventually(() => cdp.evaluate(`(() => {
     const form = document.querySelector('dialog:modal form');
-    return !!(form?.querySelector('#world-template option[value="__file__"]') &&
+    return !!(form &&
       form.querySelector('input[type="file"][accept="image/png"]') && form.querySelector('#world-name'));
   })()`), 'World creation template, name and cover controls');
   await cdp.click('Cancel');
   await cdp.createEmptyWorld('Acceptance World A');
-  assert.equal(await cdp.evaluate('getComputedStyle(document.querySelector("[data-rtw-view=world-overview]")).outlineWidth'), '3px');
-  await eventually(() => cdp.evaluate(`(() => {
-    const tabs = [...document.querySelectorAll('.dv-tab [data-world-tab][data-pinned="true"]')];
-    return tabs.length === 2 && tabs.every(tab => !tab.textContent.trim());
-  })()`), 'both World tabs are native pins and use icon-only labels');
-  await cdp.openPanel('World settings'); await cdp.waitText('World details');
-  await cdp.openPanel('World home');
-  assert.equal(await cdp.click('Start World'), true); await cdp.waitText('Stop World');
+  assert.equal(await cdp.evaluate('getComputedStyle(document.querySelector("[data-rtw-view=workspace]")).outlineWidth'), '3px');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".dock-area,[data-world-tab]").length'),0);
+  await cdp.openPanel('World settings');await cdp.waitText('World details');await cdp.click('Close dialog');
   assert.equal(await cdp.openPanel('Panel Probe'), true);
   const first = await eventually(async () => (await cdp.panelContexts())[0], 'first Panel Probe iframe');
   await cdp.waitText('Contribution ready', first);
@@ -196,61 +193,38 @@ try {
   assert.equal(await cdp.evaluate('(() => { try { void parent.document.body; return false; } catch { return true; } })()', first), true, 'Opaque iframe cannot read parent DOM');
   assert.equal(await cdp.evaluate('(() => { try { void sessionStorage.length; return false; } catch { return true; } })()', first), true, 'Opaque iframe has no Root storage access');
   checks.push('real opaque iframe module load and MessagePort handshake');
-  assert.equal(await cdp.splitPanel('Panel Probe'),true);
-  const second = await eventually(async () => { const contexts = await cdp.panelContexts(); return contexts.length === 2 && contexts.find(id => id !== first); }, 'second Panel Probe iframe');
-  await cdp.waitText('Another panel provides this contribution.', second);
-  await cdp.click('Ask contributions', second); await cdp.waitText('fixture.echo', second);
-  checks.push('two panels share activation and exchange D8 query/reply');
-  await cdp.openPanel('World home');
-  await eventually(() => cdp.evaluate(`(() => {
-    const desk = document.querySelector('.showing-world-home');
-    return !!(desk && getComputedStyle(desk, '::before').width === desk.clientWidth + 'px' &&
-      [...desk.querySelectorAll('.dv-tab [data-world-tab]')].filter(el => el.getClientRects().length &&
-        getComputedStyle(el).visibility === 'visible').length === 2);
-  })()`), 'one full-width pinned shelf over the split workspace');
-  await cdp.click('Open workspace');
-  checks.push('World creation controls and pinned overview/settings preserve Dockview splits');
-  const sash = await cdp.evaluate(`(() => { const element = [...document.querySelectorAll('.dv-sash')].find(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }); if (!element) return null; const r = element.getBoundingClientRect(); return { x: r.x + r.width/2, y: r.y + r.height/2 }; })()`);
-  assert.ok(sash, 'Split has a real draggable sash');
-  const widthBefore = await cdp.evaluate('document.querySelector("iframe").getBoundingClientRect().width');
-  await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...sash, button: 'left', clickCount: 1 });
-  await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sash.x + 80, y: sash.y, buttons: 1 });
-  await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: sash.x + 80, y: sash.y, button: 'left', clickCount: 1 });
-  await eventually(async () => Math.abs(await cdp.evaluate('document.querySelector("iframe").getBoundingClientRect().width') - widthBefore) > 30, 'real split resize');
-  checks.push('Dockview split resizes through real browser pointer input');
+  await cdp.click('Ask contributions',first);await cdp.waitText('fixture.echo',first);
+  checks.push('one full-width World surface with scoped settings and contribution queries');
   const before = await cdp.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,1,1).data)', first);
-  await cdp.openSettingsSection('Appearance','general');const appearance=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'Appearance renderer');await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'Appearance connected');await cdp.evaluate('(()=>{const e=document.querySelector("#settings-theme");Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(e,"light");e.dispatchEvent(new Event("change",{bubbles:true}));})()',appearance);await eventually(()=>cdp.evaluate('getComputedStyle(document.body).backgroundColor==="rgb(255, 255, 255)"'),'root light theme');await cdp.click('Close dialog');
+  await cdp.openSettingsSection('Appearance','general');const appearance=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'Appearance renderer');await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'Appearance connected');await cdp.evaluate('(()=>{const e=document.querySelector("#settings-theme");Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(e,"dark");e.dispatchEvent(new Event("change",{bubbles:true}));})()',appearance);await eventually(()=>cdp.evaluate('getComputedStyle(document.body).backgroundColor==="rgb(21, 18, 34)"'),'root dark theme');await cdp.click('Close dialog');
   await eventually(async () => JSON.stringify(await cdp.evaluate('Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,1,1).data)', first)) !== JSON.stringify(before), 'Canvas theme update');
   checks.push('theme reaches Canvas through bound MessagePort');
   if(process.env.RTWKIT_TEST_SLOW_PANEL==='1'){
     // Capture insertion before the intentionally delayed SDK handshake.
     await cdp.evaluate(`(()=>{window.__themeMounts=[];const seen=new WeakSet();const observe=f=>{if(seen.has(f))return;seen.add(f);window.__themeMounts.push({initial:f.style.visibility,scheme:f.style.colorScheme});};new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes){if(node instanceof HTMLIFrameElement)observe(node);if(node instanceof Element)node.querySelectorAll('iframe').forEach(observe);}}).observe(document.body,{childList:true,subtree:true});})()`);
     await cdp.click('Home');await cdp.openWorld('Acceptance World A');
-    await eventually(async()=> (await cdp.panelContexts()).length===2,'light restored Probe iframes');
-    const lightPanels=await cdp.panelContexts();
-    for(const context of lightPanels){
-      await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"&&getComputedStyle(document.body).backgroundColor==="rgb(255, 255, 255)"',context),'new Probe document is light');
+    await eventually(async()=> (await cdp.panelContexts()).length===1,'dark restored Probe iframes');
+    const darkPanels=await cdp.panelContexts();
+    for(const context of darkPanels){
+      await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="dark"&&getComputedStyle(document.body).backgroundColor==="rgb(21, 18, 34)"',context),'new Probe document is dark');
     }
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".dock-area iframe")].every(f=>f.style.visibility!=="hidden")'),'themed frames revealed');
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".world-stage iframe")].every(f=>f.style.visibility!=="hidden")'),'themed frames revealed');
     await cdp.openSettingsSection('Appearance','general');
     const nested=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'new nested Appearance');
-    await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"&&document.documentElement.style.getPropertyValue("--rtw-radius-dialog")==="12px"',nested),'nested appearance received same presentation');
+    await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="dark"&&document.documentElement.style.getPropertyValue("--rtw-radius-dialog")==="32px"',nested),'nested appearance received same presentation');
     await cdp.click('Close dialog');
     const mounts=await cdp.evaluate('window.__themeMounts');
-    assert.ok(mounts.length>=5,JSON.stringify(mounts));
-    assert.ok(mounts.every(m=>m.initial==='hidden'&&m.scheme==='light'),JSON.stringify(mounts));
-    checks.push('light theme is applied before newly mounted documents, including nested Settings and deliberately slow panels, are revealed');
+    assert.ok(mounts.length>=4,JSON.stringify(mounts));
+    assert.ok(mounts.every(m=>m.initial==='hidden'&&m.scheme==='dark'),JSON.stringify(mounts));
+    checks.push('dark theme is applied before newly mounted documents, including nested Settings and deliberately slow panels, are revealed');
   }
-  await eventually(()=>cdp.evaluate('document.querySelector(".dock-area")?.dataset.layoutStatus==="saved"'),'layout saved');
   await cdp.call('Page.reload'); await cdp.waitShell();
-  await eventually(async () => (await cdp.panelContexts()).length === 2, 'two restored panels after reload');
+  await eventually(async () => (await cdp.panelContexts()).length === 1, 'one restored view after reload');
   await eventually(async () => { const contexts = await cdp.panelContexts(); return (await Promise.all(contexts.map(id => cdp.body(id)))).some(text => text.includes('Contribution ready')); }, 'restored channel ready');
-  checks.push('session reauthentication and saved Dockview layout restoration');
+  checks.push('session reauthentication and world restoration');
   await cdp.createEmptyWorld('Acceptance World B');
-  await eventually(async () => await cdp.evaluate('document.querySelectorAll("iframe").length') === 0, 'old World frames unmounted');
-  await eventually(() => cdp.evaluate('document.querySelectorAll(".dock-area .dv-tab").length === 2'), 'new World has only its two pinned tabs');
   assert.equal(await cdp.evaluate('document.body.innerText.includes("Another World")'),false);
-  await cdp.click('Start World'); await cdp.waitText('Stop World'); await cdp.openPanel('Panel Probe');
+  await cdp.waitText('Stop World'); await cdp.openPanel('Panel Probe');
   const worldB = await eventually(async () => (await cdp.panelContexts())[0], 'World B Panel Probe iframe');
   await cdp.waitText('Contribution ready', worldB); await cdp.click('Ask contributions', worldB); await cdp.waitText('fixture.echo', worldB);
   const secondURL = await cdp.evaluate('location.href', worldB);
@@ -258,19 +232,6 @@ try {
   checks.push('World switch releases old frames and binds new World independently');
   await cdp.click('Stop World'); await cdp.waitText('Start World');
   await eventually(async () => (await fetch(new URL('static/large.bin', secondURL))).status === 403, 'stopped World assets revoked');
-  await cdp.openSettingsSection('Appearance','general');
-  const stoppedAppearance = await eventually(async () => (await cdp.panelContexts('#settings-tab-icons'))[0], 'Appearance tab styles');
-  await eventually(() => cdp.evaluate(`(() => {
-    const checkbox = document.querySelector('#settings-tab-icons'); if (checkbox.disabled) return false;
-    if (checkbox.checked) checkbox.click();
-    return true;
-  })()`, stoppedAppearance), 'disable icon-only tabs');
-  await eventually(() => cdp.evaluate('document.documentElement.style.getPropertyValue("--rtw-tab-labels") === "title"'), 'tab style saved');
-  await cdp.click('Close dialog');
-  await eventually(() => cdp.evaluate(`['World home', 'World settings', 'Panel Probe'].every(title =>
-    [...document.querySelectorAll('.dv-tab .workspace-tab')].some(tab => tab.title === title && tab.textContent.trim() === title))`),
-  'all tab names visible in the stopped world');
-
   await eventually(async () => await cdp.evaluate('document.querySelectorAll("iframe").length') === 0, 'stopped component frames released');
   await cdp.click('Start World'); await cdp.waitText('Stop World');
   const restarted = await eventually(async () => (await cdp.panelContexts())[0], 'restarted component restores stable panel');
@@ -283,11 +244,13 @@ try {
   await cdp.waitText('Contribution ready', reopened);
   checks.push('iframe navigation retires its channel and explicit reopen creates a fresh binding');
   // Global postMessage is never an API entry point, including from a real panel.
-  const worldsBefore = await cdp.evaluate('document.querySelectorAll(".world-button").length');
+  const worldCount=()=>cdp.worldCalls.findLast(c=>c.method==='world-sessions.list-worlds'&&c.ok)?.value.length;
+  const worldsBefore=worldCount();
+  assert.ok(worldsBefore>=2);
   const worldListReadsBefore = cdp.worldCommands.filter(call => call.method === 'world-sessions.list-worlds').length;
   await cdp.evaluate('parent.postMessage({v:1,id:"forged",method:"world-sessions.create",args:{}}, new URL(location.href).origin)', reopened);
   await eventually(() => cdp.worldCommands.filter(call => call.method === 'world-sessions.list-worlds').length > worldListReadsBefore, 'normal Home catalog reread after rejected panel message');
-  assert.equal(await cdp.evaluate('document.querySelectorAll(".world-button").length'), worldsBefore);
+  assert.equal(worldCount(),worldsBefore);
   checks.push('panel global postMessage cannot invoke Root World operations');
   await stopHost();
   launch = await startHost();
@@ -297,19 +260,13 @@ try {
   await cdp.click('Start World'); await cdp.waitText('Stop World');
   await eventually(async () => (await cdp.panelContexts()).length === 1, 'B saved panel restored after Host restart');
   await eventually(async () => { const contexts = await cdp.panelContexts(); return (await Promise.all(contexts.map(context => cdp.body(context)))).some(text => text.includes('Contribution ready')); }, 'fresh runtime service after Host restart');
-  checks.push('Host restart preserves layout and exact instance keys; explicit World activation restores panels');
+  checks.push('Host restart preserves the current world; explicit World activation restores panels');
   if (narratorTest) {
     const createWorld = async name => {
-      await cdp.click('New World');
+      await cdp.click('Home');await cdp.click('New World');
+      await cdp.chooseTemplate();
       await cdp.setInput('#world-name', name);
       await eventually(() => cdp.evaluate(`(() => {
-        const chooser = document.querySelector('#world-template');
-        const option = [...chooser.options].find(option => option.textContent === 'Text Roleplay');
-        if (!option) return false;
-        if (chooser.value !== option.value) {
-          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(chooser,option.value);
-          chooser.dispatchEvent(new Event('change',{bubbles:true}));
-        }
         const consent = document.querySelector('.template-approval input');
         if (consent && !consent.checked) consent.click();
         return !document.querySelector('dialog:modal button[type=submit]').disabled;
@@ -320,18 +277,7 @@ try {
     const narrator = () => eventually(async () => (await cdp.panelContexts('.narrator-app'))[0], 'Narrator tab', 45000);
     let setup = await narrator();
     await cdp.waitText('Create your story', setup);
-    await eventually(() => cdp.evaluate(`!![...document.querySelectorAll('.workspace-tab[data-pinned=true]')].find(tab => tab.title === 'Narrator')`), 'extension descriptor pins the Narrator tab');
     await eventually(() => cdp.evaluate('document.querySelector(".setup-tabs [aria-current=step] span")?.dataset.number === "1"', setup), 'restored step navigation');
-    const point = await cdp.panelTabPoint('Narrator');
-    for (const [button, buttons] of [['middle', 4], ['right', 2]]) {
-      await cdp.call('Input.dispatchMouseEvent', { type:'mousePressed', ...point, button, buttons, clickCount:1 });
-      await cdp.call('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button, buttons:0, clickCount:1 });
-    }
-    assert.equal(await cdp.evaluate('!!document.querySelector(".dv-context-menu-item")'), false);
-    await cdp.click('Workspace controls');
-    assert.equal(await cdp.evaluate('[...document.querySelectorAll("#workspace-menu:popover-open button")].find(button => button.textContent.trim() === "Close active view")?.disabled'), true);
-    await cdp.click('Workspace controls');
-    await eventually(() => cdp.evaluate('document.querySelector(".dock-area")?.dataset.layoutStatus === "saved"'), 'pinned entry layout saved');
     await cdp.call('Page.reload'); await cdp.waitShell();
     setup = await narrator();
     await eventually(() => cdp.evaluate('!!document.querySelector("#story-title:not(:disabled)")', setup), 'restored Narrator form ready');
@@ -355,7 +301,7 @@ try {
       setting:'A quiet harbor', opening:'Welcome to the harbor.' });
     const chat = () => eventually(async () => (await cdp.panelContexts('.chat'))[0], 'Chat receives completed onboarding', 45000);
     await cdp.waitText('Welcome to the harbor.', await chat());
-    await eventually(() => cdp.evaluate(`![...document.querySelectorAll('.workspace-tab')].some(tab => tab.title === 'Narrator')`), 'entry closes after handoff');
+    await eventually(async()=>(await cdp.panelContexts('.narrator-app')).length===0,'entry released after handoff');
     checks.push('Narrator autosaves across a World restart and hides the greeting chooser for a custom story');
 
     await cdp.openPanel('Characters');
@@ -371,10 +317,10 @@ try {
     const selectRole = role => cdp.evaluate(`document.querySelector('.character-role[data-role=${JSON.stringify(role)}]').closest('button').click()`, characters, true);
     const detailTabs = () => cdp.evaluate(`[...document.querySelectorAll('.character-tabs button')].map(tab => tab.textContent)`, characters);
     await selectRole('player');
-    await eventually(async () => (await detailTabs()).includes('Psychology'), 'Psychology available for the player');
-    await cdp.click('Psychology', characters);
-    const psychology = await eventually(async () => (await cdp.panelContexts('.psychology-dashboard'))[0], 'player overview');
-    assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".psy-navigation button")].map(tab => tab.textContent)', psychology), ['Overview']);
+    await eventually(async () => (await detailTabs()).includes('Links'), 'Links available for the player');
+    assert.deepEqual(await detailTabs(),['Profile','Links']);
+    await cdp.click('Links', characters);
+    const psychology = await eventually(async () => (await cdp.panelContexts('.player-relationships'))[0], 'player links');
     assert.equal(await cdp.evaluate('!!document.querySelector(".emotion-map,.graph-scope")', psychology), false);
     const narratorTabs = await cdp.evaluate(`new Promise(resolve => {
       const seen = new Set();
@@ -388,17 +334,18 @@ try {
       setTimeout(() => { read(); observer.disconnect(); resolve([...seen]); }, 500);
     })`, characters, true);
     assert.deepEqual(narratorTabs, ['Profile']);
-    checks.push('Psychology has only Overview for Player and never mounts for Narrator');
+    checks.push('Player sees incoming links and Narrator has only a profile');
+    await cdp.evaluate(`document.querySelector('.back-catalog')?.click()`,characters,true);
     await cdp.click('Add Character', characters);
     const characterName = '.profile-editor label input[maxlength="512"]:not(:disabled)';
     await eventually(() => cdp.evaluate(`!!document.querySelector(${JSON.stringify(characterName)})`, characters), 'NPC editor ready');
     await cdp.setInput(characterName, 'Harbor Keeper', characters);
     await cdp.click('Save Character', characters);
     await eventually(() => cdp.evaluate('document.querySelector(".character-identity h2")?.textContent === "Harbor Keeper"', characters), 'NPC selected');
-    await cdp.click('Psychology', characters);
-    const npcPsychology = await eventually(async () => (await cdp.panelContexts('.psychology-dashboard .emotion-map'))[0], 'NPC overview');
-    assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".psy-navigation button")].map(tab => tab.textContent)', npcPsychology),
-      ['Overview', 'Personality', 'Mind', 'Memory']);
+    await eventually(async () => (await detailTabs()).includes('Emotions'), 'NPC emotions');
+    assert.deepEqual(await detailTabs(),['Profile','Emotions','Psychology','Links','Memory']);
+    await cdp.click('Emotions', characters);
+    await eventually(async () => (await cdp.panelContexts('.mood-plot'))[0], 'NPC emotions plot');
     checks.push('NPC Psychology keeps all four sections');
     await cdp.click('Stop World'); await cdp.waitText('Start World');
     const copyVisitor = async (target, worlds) => {

@@ -41,23 +41,21 @@ export function ContextMeter({ client, entries, draft, older, last, running, has
   const fill = limits?.contextTokens ? Math.min(100, 100 * (used + limits.responseTokens) / limits.contextTokens) : 0;
   return <>
     <div className="composer-send">
-      <button type="button" className="context-ring" onClick={() => setOpen(true)}
+      <button type="button" className="context-usage" onClick={() => setOpen(true)}
         aria-label={t('Inspect context usage')} aria-haspopup="dialog">
-        <svg viewBox="0 0 46 46" aria-hidden="true">
-          <circle className="context-ring-hit" cx="23" cy="23" r="19.5"/>
-          <circle className="context-ring-track" cx="23" cy="23" r="19.5"/>
-          {fill > 0 && <circle className="context-ring-fill" cx="23" cy="23" r="19.5"
-            pathLength={100} strokeDasharray={`${fill} 100`} transform="rotate(-90 23 23)"/>}
-        </svg>
         <span className="context-readout" aria-hidden="true">≈{compact.format(used)}</span>
       </button>
       <button type="button" className={`send-button${running || hasContent ? ' emphasized' : ''}`}
         onClick={onSend} disabled={disabled} aria-label={running ? t('Stop') : t('Send')}
         title={running ? t('Stop') : t('Send')}>
-        {running ? '■' : <Icon name="send" size={18}/>}
+        {running ? '■' : <Icon name="send" size={22}/>}
       </button>
     </div>
     <Dialog open={open} title={t('Context usage')} onClose={() => setOpen(false)}>
+      <div className="context-overview">
+        <strong>≈{number.format(used)}{limits?.contextTokens?' / '+number.format(limits.contextTokens):''}</strong>
+        {limits?.contextTokens?<progress value={fill} max={100}/>:null}
+      </div>
       <dl className="context-totals">
         <dt>{t('Loaded conversation · estimate')}</dt><dd>{number.format(history)}</dd>
         {projected !== null && <><dt>{t('Conversation with prior model context · estimate')}</dt><dd>{number.format(projected)}</dd></>}
@@ -66,7 +64,7 @@ export function ContextMeter({ client, entries, draft, older, last, running, has
         <dt>{t('Context window · world default')}</dt><dd>{limits ? (limits.contextTokens ? number.format(limits.contextTokens) : t('Unspecified')) : t('Unavailable')}</dd>
       </dl>
       <p className="dialog-description">{projected === null ? t('The ring includes loaded chat text, your draft and the response reserve') : t('The ring estimates the next request from the previous model input, subsequent messages, your draft and the response reserve')}{limits?.model ? t(' for {model}', { model: limits.model }) : ''}{t('. Estimates use text and message framing. Speaker instructions and world context are assembled when you send.')}{older ? t(' Older messages are outside this preview.') : ''}</p>
-      <details className="context-history"><summary>{t('Preview chat text ({count} messages)', { count: entries.length })}</summary>
+      <details open className="context-history"><summary>{t('Preview chat text ({count} messages)', { count: entries.length })}</summary>
         {open && entries.map(entry => <div key={entry.entryId}><strong>{entry.attribution?.name || entry.message.role}</strong><p>{entry.message.text}</p></div>)}
         {draft && <div><strong>{t('Draft')}</strong><p>{draft}</p></div>}
       </details>

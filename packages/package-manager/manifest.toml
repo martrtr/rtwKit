@@ -32,3 +32,11 @@ target = "rintawa.runtime.web-bundle@2"
 entry = "settings-bundle.toml"
 [components.permissions]
 runtime = ["background-task"]
+
+[[components]]
+id = "storage"
+kind = "ui"
+target = "rintawa.runtime.web-bundle@2"
+entry = "storage-bundle.toml"
+[components.permissions]
+runtime = ["background-task"]

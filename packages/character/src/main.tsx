@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
 import { DomainClient, observeResource, readRoleplayRoles, type Observation, type RoleplayRoles } from '@rintawa/domain';
-import { NotificationProvider, Notice, AssetImage, Button, SplitPane, Status } from '@rintawa/ui';
+import { NotificationProvider, Notice, AssetImage, Button, Icon, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { contributionLabel, isCustomCharacterRole, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
@@ -18,7 +18,7 @@ function DetailView({ client, item, characterId, select }: { client: Client; ite
   useEffect(() => {
     let disposed = false;
     let binding: { close: () => Promise<void> } | undefined;
-    void client.mountView(item.view, slot.current!, { characterId }, () => {
+    void client.mountView(item.view, slot.current!, item.tabId ? { characterId, tabId:item.tabId } : { characterId }, () => {
       if (!disposed) setError('Extension view closed.');
     }, message=>{
       const id=message.characterId;
@@ -29,7 +29,7 @@ function DetailView({ client, item, characterId, select }: { client: Client; ite
       else binding = value;
     }).catch(e => { if (!disposed) setError(String(e)); });
     return () => { disposed = true; void binding?.close().catch(() => {}); };
-  }, [client, item.view.id, item.view.activation, characterId]);
+  }, [client, item.tabId, item.view.id, item.view.activation, characterId]);
   return <div className="character-detail-view">{error && <Notice level="error" message={t(error)} />}<div ref={slot} className="character-detail-slot" /></div>;
 }
 function App() {
@@ -98,13 +98,13 @@ function App() {
     finally { setBusy(false); }
   };
   const saved = (character: Character) => {
-    setCreating(false); setSelectedId(character.id);
+    setCreating(false); setDetail(true); setSelectedId(character.id);
     setItems(rows=>rows.some(item=>item.id===character.id)?rows.map(item=>item.id===character.id?character:item):[...rows,character]);
     void refresh();
   };
-  const deleted = (id: string) => {setSelectedId(null);setItems(rows=>rows.filter(item=>item.id!==id));void refresh();};
+  const deleted = (id: string) => {setDetail(false);setSelectedId(null);setItems(rows=>rows.filter(item=>item.id!==id));void refresh();};
   const startCreate = () => {setSelectedId(null);setTab('profile');setCreating(true);};
-  const selected = items.find(item => item.id === selectedId) ?? (!creating ? items[0] : undefined);
+  const selected = items.find(item => item.id === selectedId) ;
   const navigation=useRef(0);
   const selectFromDetail=async(id:string,isLive:()=>boolean)=>{
     const token=++navigation.current;
@@ -143,38 +143,44 @@ function App() {
   const visibleViews = views.filter(item => !item.characterRoles || item.characterRoles.some(candidate =>
     candidate === role || (customRoles?.characterId === characterId && customRoles?.roles.has(candidate))));
   const activeView = visibleViews.find(item => item.id === tab);
-  const [open,setOpen]=useState(()=>window.innerWidth>520);
-  const [ratio,setRatio]=useState(.23);
-  return <SplitPane className="characters" sidebarId="character-catalog" label="Character list width" open={open} ratio={ratio} onResize={setRatio} onCollapse={()=>setOpen(false)} sidebar={
+  const [detail,setDetail]=useState(false);
+  const priority=(item:Character)=>roles?.narratorId===item.id?0:roles?.playerId===item.id?1:2;
+  const visible=items.filter(item=>item.profile.name.toLowerCase().includes(filter.toLowerCase())).sort((a,b)=>priority(a)-priority(b));
+  return <main className="characters" data-detail={detail||creating}>
     <aside id="character-catalog" className="character-sidebar">
-      <header className="character-header"><div className="character-heading"><h1>{t('Characters')}</h1><span className="character-count">{items.length}{cursor ? '+' : ''}</span></div><Button disabled={busy || editorBusy || !client || creating} onClick={startCreate} aria-label={t('Add Character')}>+</Button></header>
-      <input className="character-search" aria-label={t('Search characters')} placeholder={t('Search characters…')} value={filter} onChange={e => setFilter(e.target.value)}/>
-      <nav aria-label={t('Characters')} className="character-list">{client && items.filter(item => item.profile.name.toLowerCase().includes(filter.toLowerCase())).map(item =>
-        <button key={item.id} type="button" className={'character-card-toggle' + (!creating && selected?.id === item.id ? ' selected' : '')} disabled={editorBusy} aria-current={!creating && selected?.id === item.id ? 'true' : undefined} onClick={() => {setCreating(false);setSelectedId(item.id);}}>
-          <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" viewable={false} className="character-portrait" fallback={item.profile.name.slice(0, 1).toUpperCase()} /></span><strong className="character-card-text">{item.profile.name}</strong>
-          {roles?.playerId === item.id && <span className="character-role" data-role="player">Player</span>}
-          {roles?.narratorId === item.id && <span className="character-role" data-role="narrator">Narrator</span>}
+      <header className="character-header">
+      <label className="manage-search"><Icon name="search"/><input className="character-search" aria-label={t('Search characters')} placeholder={t('Search characters…')} value={filter} onChange={e => setFilter(e.target.value)}/></label>
+      <Button className="primary" disabled={busy||editorBusy||!client} onClick={startCreate} aria-label={t('Add Character')} title={t('Add Character')}><Icon name="plus"/></Button>
+      </header>
+      {error&&<Notice level="error" message={t(error)}/>}
+      <nav aria-label={t('Characters')} className="character-list orbit-group">{client && visible.map(item =>
+        <button key={item.id} type="button" className="character-card-toggle orbit-row" disabled={editorBusy} onClick={()=>{setCreating(false);setSelectedId(item.id);setDetail(true);setTab('profile')}}>
+          <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" viewable={false} className="character-portrait" fallback={roles?.narratorId===item.id?<Icon name="feather" size={25}/>:roles?.playerId===item.id?<Icon name="user" size={25}/>:item.profile.name.slice(0,1).toUpperCase()} /></span><strong className="character-card-text">{item.profile.name}</strong>
+          {roles?.playerId === item.id && <span className="character-role" data-role="player"><Icon name="user" size={16}/>{t('Player')}</span>}
+          {roles?.narratorId === item.id && <span className="character-role" data-role="narrator"><Icon name="feather" size={16}/>{t('Narrator')}</span>}
         </button>)}
         {cursor && <Button disabled={busy || editorBusy} onClick={() => { pages.current++; void refresh(); }}>{t('More characters')}</Button>}
       </nav>
-    </aside>}>
-    <div className="character-body">
-      <button className="character-list-switch" aria-expanded={open} aria-controls="character-catalog" aria-label={open? t('Hide character list') : t('Show character list')} onClick={()=>setOpen(v=>!v)}>{open?'‹':'☰'}</button>
+    </aside>
+    {(creating||detail)&&<div className="character-body">
+      {(creating||!selected)&&<button className="back-catalog" disabled={editorBusy} onClick={()=>{setDetail(false);setCreating(false);setSelectedId(null)}}><Icon name="arrow" size={18}/>{t('Characters')}</button>}
       {error && <Notice level="error" message={t(error)} />}
       {!client && !error && <Status>{t('Connecting…')}</Status>}
       {client && creating && <ProfileEditor client={client} selected={null} onBusyChange={setEditorBusy} onCancel={() => setCreating(false)} onSaved={saved} onDeleted={deleted} />}
       {client && !creating && !selected && <div className="character-empty"><h2>{t('No characters yet')}</h2><p>{t('Create a Character to use in a scene.')}</p><Button onClick={startCreate}>{t('Create Character')}</Button></div>}
       {client && !creating && selected && <>
-        <header className="character-identity"><span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><small>{t('CHARACTER')}</small><h2>{selected.profile.name}</h2></div></header>
+        <header className="character-identity" data-role={role}>
+          <button className="back-catalog" title={t('Characters')} aria-label={t('Characters')} disabled={editorBusy} onClick={()=>{setDetail(false);setSelectedId(null)}}><Icon name="arrow"/></button>
+          <span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><h2>{selected.profile.name}</h2><small><Icon name={role==='narrator'?'feather':role==='player'?'user':'drama'} size={16}/>{role==='narrator'?t('Narrator'):role==='player'?t('Player'):t('Character')}</small></div></header>
         <nav className="character-tabs" aria-label={t('Character details')}>
           <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>{t('Profile')}</button>
-          {visibleViews.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>{contributionLabel(item)}</button>)}
+          {visibleViews.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={event => {setTab(item.id);event.currentTarget.scrollIntoView({inline:"nearest",block:"nearest"})}}>{contributionLabel(item)}</button>)}
         </nav>
         {viewError && <Status error>{t(viewError)}</Status>}
         {activeView ? <DetailView select={selectFromDetail} key={JSON.stringify([selected.id,activeView.id,activeView.view.activation])} client={client} item={activeView} characterId={selected.id}/> :
-          <div className="character-profile"><ProfileEditor key={selected.id + ":" + editorReset} client={client} selected={selected} onBusyChange={setEditorBusy} onCancel={()=>setEditorReset(v=>v+1)} onSaved={saved} onDeleted={deleted}/></div>}
+          <div className="character-profile"><ProfileEditor key={selected.id + ":" + editorReset} client={client} selected={selected} player={role==='player'} onBusyChange={setEditorBusy} onCancel={()=>setEditorReset(v=>v+1)} onSaved={saved} onDeleted={deleted}/></div>}
       </>}
-    </div>
-  </SplitPane>;
+    </div>}
+  </main>;
 }
 createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

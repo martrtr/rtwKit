@@ -502,7 +502,7 @@ impl State {
                 if !fields.is_empty(){return Err("invalid-request")}
                 if !admission::permits(CONTRACT,p,discovery::CREATE){return Err("access-denied")}
                 if !discovery::valid_proposal(item_id,&name,&description){return Err("invalid-request")}
-                let record=model::Record{revision:"1".into(),name,description,archived:false};
+                let record=model::Record{revision:"1".into(),name,description,archived:false,background:None};
                 if Graph::item(&Live,item_id)?.is_some(){
                     if model::record(&Live,item_id)?!=record{return Err("conflicting-initialization")}
                     return Ok(json!({"itemId":item_id,"name":record.name}))

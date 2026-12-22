@@ -1,7 +1,8 @@
 //! Session/channel admission, with expiry checked on every credential use.
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{layout::RestoreKey, wire::Request};
+use crate::wire::Request;
+use serde::Serialize;
 
 const BOOTSTRAP_MS: u64 = 120_000;
 const IDLE_MS: u64 = 30 * 60_000;
@@ -9,6 +10,14 @@ const MAX_SESSIONS: usize = 4;
 const MAX_CHANNELS: usize = 32;
 const MAX_PENDING: usize = 64;
 const MAX_QUEUED_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreKey {
+    pub world_id: Option<String>,
+    pub instance_id: String,
+    pub component_id: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Owner {

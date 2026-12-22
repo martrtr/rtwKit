@@ -3,7 +3,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::layout::{Layout, ascii_id, layout_key};
+pub(crate) fn ascii_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.is_ascii()
+}
 
 pub const MAX_REQUEST_BYTES: usize = 96 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 768 * 1024;
@@ -184,6 +186,7 @@ pub enum Call {
         origin: String,
     },
     ListUi,
+    WebAccess(String, Option<String>),
     Mount(String),
     Unmount(String),
     WebSettings,
@@ -191,10 +194,6 @@ pub enum Call {
     LauncherSettings,
     SelectLauncher(String, bool),
     StopLauncher,
-    GetLayout(String),
-    WorkspaceViews(String),
-    SetLayout(String, Layout),
-    ResetLayout(String),
     CloseSession,
 }
 impl Call {
@@ -218,6 +217,7 @@ impl Call {
                 | Self::BeginSelection(_)
                 | Self::PollSelection(_)
                 | Self::ListUi
+                | Self::WebAccess(_, _)
                 | Self::Mount(_)
                 | Self::Unmount(_)
                 | Self::WebSettings
@@ -225,10 +225,6 @@ impl Call {
                 | Self::LauncherSettings
                 | Self::SelectLauncher(_, _)
                 | Self::StopLauncher
-                | Self::GetLayout(_)
-                | Self::WorkspaceViews(_)
-                | Self::SetLayout(_, _)
-                | Self::ResetLayout(_)
                 | Self::CloseSession
         )
     }
@@ -359,13 +355,6 @@ struct LaunchSelection {
     entry: String,
     restart: bool,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LayoutArgs {
-    world_id: String,
-    layout: Value,
-}
-
 fn args<T: DeserializeOwned>(value: Value) -> Result<T, &'static str> {
     serde_json::from_value(value).map_err(|_| "invalid method arguments")
 }
@@ -849,33 +838,39 @@ impl Request {
                 empty(value)?;
                 Call::StopLauncher
             }
+            "ui.web-access" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Lookup {
+                    digest: String,
+                    scope_id: Option<String>,
+                }
+                let lookup = args::<Lookup>(value)?;
+                if !lookup.digest.strip_prefix("sha256:").is_some_and(|hex| {
+                    hex.len() == 64
+                        && hex
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                }) {
+                    return Err("invalid digest");
+                }
+                if let Some(scope) = &lookup.scope_id
+                    && scope != "host"
+                {
+                    let world = scope.strip_prefix("world:").ok_or("invalid scope")?;
+                    let id = uuid::Uuid::parse_str(world).map_err(|_| "invalid scope")?;
+                    if id.hyphenated().to_string() != world {
+                        return Err("invalid scope");
+                    }
+                }
+                Call::WebAccess(lookup.digest, lookup.scope_id)
+            }
             "ui.list" => {
                 empty(value)?;
                 Call::ListUi
             }
             "ui.mount" => Call::Mount(args::<Mount>(value)?.id),
             "ui.unmount" => Call::Unmount(args::<Unmount>(value)?.channel),
-            "ui.workspace-views" => {
-                let world = args::<World>(value)?.world_id;
-                layout_key(&world)?;
-                Call::WorkspaceViews(world)
-            }
-            "ui.layout.get" | "ui.layout.reset" => {
-                let world = args::<World>(value)?.world_id;
-                layout_key(&world)?;
-                if request.method == "ui.layout.get" {
-                    Call::GetLayout(world)
-                } else {
-                    Call::ResetLayout(world)
-                }
-            }
-            "ui.layout.set" => {
-                let a: LayoutArgs = args(value)?;
-                let layout =
-                    Layout::decode(&serde_json::to_vec(&a.layout).map_err(|_| "invalid layout")?)?;
-                layout.validate_world(&a.world_id)?;
-                Call::SetLayout(a.world_id, layout)
-            }
             "session.close" => {
                 empty(value)?;
                 Call::CloseSession
@@ -1119,31 +1114,43 @@ mod tests {
     }
 
     #[test]
-    fn workspace_metadata_is_shell_only_and_exact_world() {
+    fn removed_layout_methods_are_rejected() {
         let world = "00000000-0000-4000-8000-000000000001";
-        let method = "ui.workspace-views";
-        assert!(
-            Request::decode(&request(method, json!({"worldId":world})))
-                .unwrap()
-                .call
-                .shell_only()
-        );
-        for invalid in [
-            json!({"worldId":"foreign"}),
-            json!({"worldId":world,"path":"arbitrary"}),
-            json!({"worldId":world,"instanceIds":["one"]}),
-            json!({"worldId":world,"components":[{"instanceId":"one","componentId":"ui"}]}),
+        for method in [
+            "ui.layout.get",
+            "ui.layout.reset",
+            "ui.layout.set",
+            "ui.workspace-views",
+            "ui.panel-icons",
         ] {
-            assert!(Request::decode(&request(method, invalid)).is_err());
+            assert!(matches!(
+                Request::decode(&request(method, json!({"worldId":world}))),
+                Err("unknown method")
+            ));
         }
-        assert!(
-            Request::decode(&request(
-                "ui.panel-icons",
-                json!({"worldId":world,"components":[]})
-            ))
-            .is_err()
-        );
     }
+
+    #[test]
+    fn web_access_requires_a_canonical_world_scope() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for (scope, valid) in [
+            ("world:00000000-0000-4000-8000-000000000001", true),
+            ("world:00000000000040008000000000000001", false),
+            ("world:bad", false),
+            ("other", false),
+            ("host", true),
+        ] {
+            assert_eq!(
+                Request::decode(&request(
+                    "ui.web-access",
+                    json!({"digest":digest,"scopeId":scope})
+                ))
+                .is_ok(),
+                valid
+            );
+        }
+    }
+
     #[test]
     fn asset_reads_allow_batched_responses_without_expanding_uploads() {
         for bound in [1, MAX_ASSET_READ_BYTES] {
@@ -1169,15 +1176,12 @@ mod tests {
     #[test]
     fn methods_preserve_bounds_and_shell_authority() {
         assert!(
-            Request::decode(&request(
-                "ui.layout.get",
-                json!({"worldId":"00000000-0000-4000-8000-000000000001"})
-            ))
-            .unwrap()
-            .call
-            .shell_only()
+            Request::decode(&request("ui.list", json!({})))
+                .unwrap()
+                .call
+                .shell_only()
         );
-        assert!(Request::decode(&request("ui.layout.get", json!({"key":"other"}))).is_err());
+        assert!(Request::decode(&request("ui.list", json!({"key":"other"}))).is_err());
         assert!(Request::decode(&request("host.random-bytes", json!({"count":32}))).is_err());
         assert!(
             Request::decode(&request(
@@ -1313,6 +1317,10 @@ mod origin_tests {
     #[test]
     fn live_policy_inspection_and_application_remain_shell_only() {
         for (method, args) in [
+            (
+                "ui.web-access",
+                serde_json::json!({"digest":format!("sha256:{}", "a".repeat(64)), "scopeId":"host"}),
+            ),
             (
                 "runtime-policy.live-component",
                 serde_json::json!({"scopeId":"world:a","instanceId":"ai","componentId":"backend"}),

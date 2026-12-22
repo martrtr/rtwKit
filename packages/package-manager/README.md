@@ -1,10 +1,18 @@
 # Packages
 
-Optional Host-scoped local package manager, opened as Packages in the Home app bar or in the World workspace controls menu. The latter opens the same Host tool, preselecting that World. New stock Worlds do not embed a separate manager. An explicitly installed World copy shows only that World’s installed extensions in two panes. While the World runs its composition is read-only; the Host owns archive browsing and imports. Core must support `artifact-store.list-rtw`; build Core and
+Optional Host-scoped local package manager, opened from **Manage → Packages** or in the World workspace controls menu. The latter opens the same Host tool, preselecting that World. New stock Worlds do not embed a separate manager. An explicitly installed World copy shows only that World’s installed extensions. Select a row or press Enter to review versions, permissions and actions. While the World runs its composition is read-only; the Host owns archive browsing and imports. Core must support `artifact-store.list-rtw`; build Core and
 this package from the current sources. You can import local RTWs or fetch
 updates for installed rtwKit extensions.
 
 ## RTW Hub
+
+Web UI keeps catalog snapshots and digest-verified previews in its browser cache.
+A saved snapshot can populate the list while the backend refreshes. Package downloads
+still require a live catalog entry with the matching digest. The cache is separate
+from installed artifacts and the Asset Store. Storage opens a Web UI limit editor.
+The initial 5 GB budget is shared with remote Chat embeds. Reducing it evicts the
+least recently accessed entries first, and zero disables persistent caching.
+The browser quota and free disk space still apply.
 
 Open the **Hub** tab in the main menu and search by name, author or tag,
 switch between the grid and list, and open a card for screenshots, changes,
@@ -26,7 +34,7 @@ Cards show the listing avatar or a local package icon. Open a card for screensho
 and choose **Load video** to fetch a clip. Playback uses the browser's native controls.
 
 **Download** stores a verified RTW locally. World templates appear below the
-Worlds in the Packages sidebar. Select a template to create a new World. **Manage** opens the
+Worlds in the installation target picker at the top of Packages. Select a template to create a new World. **Manage** opens the
 target picker, version controls and **Remove from library**. The Host refuses
 to delete builds still referenced by a World, template or profile. **Install** opens the destination picker. Choose **General** or a saved World before reviewing permissions. Stop a running World before installing there.
 If several named copies exist, select the exact copy in **Installed** and

@@ -94,12 +94,152 @@ Home follows the browser’s preferred languages until a language is selected in
 
 The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
 
-Set `pinned = true` in a world UI component’s web bundle descriptor to pin its
-workspace tab when it opens. The shell keeps the tab available when the user
-switches panels and omits the user-facing close action. The component can
-still close its own view. A template entry can hand off to another workspace
-view when its setup finishes. Pinning does not open a view or change whether
-it appears in the launcher.
+Use `Slider` from `@rintawa/ui` for numeric controls and `<input type="checkbox" className="manage-switch" role="switch">` for toggles. Import `@rintawa/ui/style.css` in the view. Keep labels, units, bounds, state and domain-specific visuals in the extension. Let the shared controls render the active theme.
+
+```tsx
+<Slider label="Volume" min={0} max={100} value={volume} unit="%" disabled={busy} onChange={setVolume}/>
+```
+
+A theme can change the controls in all connected panels, including nested editors. This example replaces the default vertical slider handle with a translucent round knob.
+
+```json
+{"mode":"light","design":{"slider-height":"6px","slider-gap":"0px","slider-thumb-width":"26px","slider-pressed-width":"26px","slider-thumb-height":"26px","slider-thumb":"#ffffffcc","handle-shadow":"0 2px 8px #0003","control-filter":"blur(10px)","control-duration":"160ms","switch-width":"48px","switch-height":"28px","font-family":"system-ui, sans-serif"}}
+```
+
+Other optional design tokens include `slider-fill`, `slider-track`, `slider-radius`, `slider-inner-radius`, `slider-stop-size`, `handle-radius`, `switch-track`, `switch-fill`, `switch-thumb`, `switch-thumb-on`, `switch-radius`, `check-size`, `check-radius`, `check-fill`, `font-mono`, `scrollbar-width`, `rail-scrollbar-width` and `scrollbar-color`. Specify dimensions in px, em or rem. Scrollbar tokens use the corresponding browser CSS properties.
+
+### Orbit and contributed views
+
+Worlds open a single foreground view. A World template can specify an entry
+component of kind `ui`. Once connected, it can hand off with `client.openView`.
+Other launchable views in the same World appear in the section selector.
+Opening World settings through its title leaves the foreground view mounted.
+Use a dialog for temporary work. Treat view state as disposable and save drafts
+before handing off. Orbit does not load or write tab layouts.
+
+Web bundles can publish a view with a static declaration like this one.
+
+```toml
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"icon":"terminal","summary":{"label":"Build local extensions"},"id":"studio","title":"Studio","translations":{"ru":"Студия"},"scope":"global","order":40}'
+```
+
+The shell resolves the responding instance, component and activation in its
+live catalog. The same descriptor format works for these contribution points.
+
+| Point | Placement |
+| --- | --- |
+| `rintawa/ui/navigation/v1` | Global or World navigation |
+| `rintawa/chat/scenes/v1` | Scene control with a mounted World view and optional `conversationId` in initial state |
+| `rintawa/ui/setup/steps/v1` | Optional first-run step between profile and local World import |
+| `rintawa/ui/settings/sections/v1` | Searchable settings section in its scope |
+| `rintawa/ui/system/sections/v1` | Additional editor under System, opened in a dialog with `presentedAs: "system"` |
+| `rintawa/ui/themes/v1` | Selectable global home renderer with optional `theme` tokens |
+
+Settings sections can publish optional `keywords` such as `["OpenAI","API key","Ключ API"]`.
+Both Manage and global search match words in the title, summary, palette
+names and keywords. Use at most 128 nonempty strings of up to 128 UTF-8
+bytes each. Include localized terms in the same list. This metadata is
+public and must never contain credentials or user settings. A match opens
+the contributing section.
+
+Settings sections may set `"profileLink":true` to offer a shortcut on the local profile page. The shortcut opens the same contributed section in Manage and does not grant access to profile data. System editors can supply an icon and localized summary.
+
+Global navigation entries can specify an `icon` and opt into the creation
+chooser with `"worldSource":true`. Only a launchable global view can supply
+a source. The chooser lists each available source in navigation order.
+
+Launchable World views can publish one static navigation contribution of
+up to 1024 bytes. Web Runtime binds it to that view in the live catalog.
+For example, a tool can open beside a running stage.
+
+```toml
+[[contributions]]
+point = "rintawa/ui/navigation/v1"
+payload = '{"id":"journal","scope":"world","title":"Journal","icon":"notes","presentation":"drawer","order":30}'
+```
+
+Use `stage` for a full-viewport surface with the shell controls overlaid,
+`drawer` for a side panel or `dialog` for a centered window. Auxiliary views
+preserve the foreground view even when it has no stage declaration. On wide screens the first drawer
+opens on the right, the second on the left and a third in a modal. A narrow
+screen shows one drawer. Below 960 CSS pixels the drawer takes the workspace
+and the primary tab returns to the foreground view. Use `padding-inline: var(--rtw-stage-left, 0px)
+var(--rtw-stage-right, 0px)` on foreground content to keep the stage
+background edge to edge.
+
+The mounted stage can coordinate its own menus with contributed drawers
+using `client.stagePanel(id, action)`. Use a local ID of 1–256 characters
+and `toggle` (default), `close` or `expand` (toggle workspace expansion).
+Expansion keeps the World navigation visible and temporarily hides the
+other drawers. The primary tab restores the docked layout on desktop.
+`client.onStagePanels(listener)` returns an unsubscribe function and
+immediately reports the stage's local menus as `{id, side, expanded, hidden}`
+entries. Render the assigned `right`, `left` or `popup` placement. Keep
+hidden editors mounted until removed from the list. The shared
+`StageDrawer` component handles these placements. Menu state ends when
+the stage unmounts.
+
+Without a stage the shell
+can present each view full screen. Labels come from the view title.
+The optional settings section icon and the World navigation icon accept
+`grid`, `settings`, `bolt`, `world`, `diamond`, `notes`, `download`, `book`,
+`branch`, `chat`, `user`, `pin`, `heart`, `smile` and `lock`.
+
+Manage and global navigation also accept `package`, `database`, `bot`, `palette`, `circleUserRound`,
+`terminal`, `usersRound`, `feather` and `slidersHorizontal`. Use `featured: true`
+for a prominent shortcut and `summary: {label, translations?}` for its subtitle.
+Manage renders these in the overview document. Only opening an editor mounts
+its isolated view. Removing a contribution removes both entry points.
+
+Setup views receive `client.initialState.presentedAs === "setup"`. Keep optional
+permission prompts behind explicit actions so users can skip the step. The
+shell dismisses pending permission reviews when their requesting view closes.
+
+The selected global Appearance section may provide up to eight `presets`.
+Each has a localized label, a `mode` of `light` or `dark`, and `#RRGGBB` values
+for `accent`, `background`, `text` and `tint`. The visible global settings
+renderer can request `ui.theme.preset` with the section ID, activation, index
+and JSON preview of the parsed preset. The shell checks the live provider
+and exact preview again before saving. Custom renderers retain their own theme.
+
+A renderer is an isolated web bundle with its own HTML, CSS and JavaScript.
+For example, it can draw a WebGL scene. Its descriptor may include
+`"theme":{"mode":"dark","palette":{"accent":"#bda5ff"}}`. Only the selected
+global Appearance provider can call `ui.theme.list` and `ui.theme.select`
+with an opaque `id` from that list. An empty ID selects Orbit. A missing provider
+falls back to the selected home renderer. Load the shell with `?safe-theme`
+before the authentication fragment to bypass the saved renderer for that load.
+
+The selected renderer can request `ui.open-world`, `ui.configure-world` or
+`ui.review-delete-world` with `{worldId}`, and `ui.create-world` to open the chooser.
+World listing and asset reads require their usual runtime permissions.
+The shell retains control of navigation, confirmation dialogs and grants.
+
+### Local profile
+
+Declare the optional Web UI permission on each bundle that needs it.
+
+```toml
+[[contributions]]
+point = "rintawa/ui/permissions/v1"
+payload = '{"permissions":["profile-read"]}'
+```
+
+Web UI offers access during installation and World creation. The profile
+menu also allows review and revocation. A grant belongs to the browser origin,
+scope, instance, component and exact archive digest. A different build must
+obtain its own grant. The bridge verifies the calling activation on each read.
+`await client.localProfile()` returns `{name, avatar}` with a PNG File or a null
+avatar, or null if the profile is empty. Missing consent rejects the call with
+`permission-denied`. Keep manual entry available. Revoking a grant blocks
+further reads. Previously copied draft data remains in the receiving extension.
+
+Package Manager publishes the Storage section. It reviews older unused RTW
+archives grouped by package and origin. Cleanup rechecks selections before
+asking the Host to remove each confirmed digest. World files and media are
+outside this operation.
 
 Set `world-only = true` when a bundle should mount only in World scopes. A
 package can then supply a Host component for shared preferences without adding

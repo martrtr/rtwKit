@@ -37,7 +37,7 @@ test('socket responses are bound to their original channel; panel replies omit i
   rpc.accept({ v: 1, id: sent[1].id, channel: 'b', ok: true, value: [] });
   rpc.accept({ v: 1, id: sent[0].id, channel: 'a', ok: true, value: null });
   assert.deepEqual(await b, []); assert.equal(await a, null);
-  const foreign = rpc.request('ui.layout.get', {}, 'a');
+  const foreign = rpc.request('ui.list', {}, 'a');
   rpc.accept({ v: 1, id: sent[2].id, channel: 'b', ok: true, value: 'forged' });
   await assert.rejects(foreign, error => error.code === 'protocol-error' && error.outcome === 'unknown');
   assert.equal(closed, true);
@@ -336,4 +336,67 @@ test('built-in actions require an explicit component and cannot be granted acros
     {...request,reuseAcrossScopes:true}, {...request,runtime:[]}, {...request,builtinAction:'../handler'},
     {...request,builtinAction:42}, {...request,program:'/bin/echo'}, {...request,artifact:'other'},
   ]) assert.throws(()=>permissionReview(invalid), BridgeError);
+});
+
+test('tab discovery retries only the catalog read and still validates the exact activation', async () => {
+  const prior = globalThis.window;
+  globalThis.window = new EventTarget();
+  const socket = new EventTarget();
+  socket.close = () => {};
+  const calls = [];
+  const target = {id:'panel', activation:'4'};
+  const rpc = {close(){}, async request(method) {
+    calls.push(method);
+    if (calls.length === 1) throw new BridgeError('unavailable');
+    return [{...target, activation:'5'}];
+  }};
+  const bridge = new RootBridge(socket, rpc, 'root');
+  try {
+    await assert.rejects(bridge.mount(target, {}), error=>error.code==='unavailable' && error.outcome==='not-started');
+    assert.deepEqual(calls, ['ui.list','ui.list']);
+    rpc.request = async method => { calls.push(method); throw new BridgeError('permission-denied'); };
+    await assert.rejects(bridge.list(), error=>error.code==='permission-denied');
+    assert.equal(calls.length, 3);
+  } finally { bridge.disconnect(); globalThis.window = prior; }
+});
+
+test('catalog bursts share the next read but never an earlier in-flight snapshot', async () => {
+  const prior=globalThis.window;
+  globalThis.window=new EventTarget();
+  const socket=new EventTarget();
+  socket.close=()=>{};
+  const first=Promise.withResolvers();
+  let calls=0;
+  const bridge=new RootBridge(socket,{close(){},request(){return ++calls===1?first.promise:Promise.resolve([{id:'fresh'}])}},'root');
+  try {
+    const early=bridge.list();
+    await Promise.resolve();
+    assert.equal(calls,1);
+    const burst=Array.from({length:20},()=>bridge.list());
+    await Promise.resolve();
+    assert.equal(calls,1);
+    first.resolve([]);
+    assert.deepEqual(await early,[]);
+    assert.ok((await Promise.all(burst)).every(views=>views[0].id==='fresh'));
+    assert.equal(calls,2);
+  } finally {bridge.disconnect();globalThis.window=prior;}
+});
+
+test('rejected mount checks activation again and an unknown outcome is never retried', async () => {
+  const prior=globalThis.window;
+  globalThis.window=new EventTarget();
+  const socket=new EventTarget();
+  let closed=false;
+  socket.close=()=>{closed=true};
+  const calls=[], target={id:'view',activation:'7'};
+  const bridge=new RootBridge(socket,{close(){},async request(method){
+    calls.push(method);
+    if(method==='ui.list')return [target];
+    throw new BridgeError('limit-exceeded',calls.length===2?'not-started':'unknown');
+  }},'root');
+  try {
+    await assert.rejects(bridge.mount(target,{}),e=>e.outcome==='unknown');
+    assert.deepEqual(calls,['ui.list','ui.mount','ui.list','ui.mount']);
+    assert.ok(closed);
+  } finally {bridge.disconnect();globalThis.window=prior;}
 });

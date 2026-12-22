@@ -39,6 +39,8 @@ struct State {
     task: Option<u64>,
     declaration: Option<u64>,
     transfers: BTreeMap<String, Transfer>,
+    // Immutable manifest facts only. Live role ownership is resolved on every read.
+    declared_roles: BTreeMap<String, BTreeSet<String>>,
     application_update: Option<(u64, Option<Value>)>,
     updates: Option<updates::Updates>,
     extensions: extensions::Extensions,
@@ -68,6 +70,7 @@ enum Call {
         after: Option<String>,
     },
     HubPreview {
+        offset: usize,
         id: String,
         digest: String,
     },
@@ -484,6 +487,15 @@ impl State {
                     && runtime_context::selected_providers("rintawa.host.shell", 1)
                         .is_ok_and(|v| v.len() == 1 && same(&v[0], owner))
             }
+            _ if sibling && owner.component_id == "storage" => matches!(
+                call,
+                Call::Describe
+                    | Call::Inventory { .. }
+                    | Call::Selections { .. }
+                    | Call::DeleteArchive { .. }
+                    | Call::Settings
+                    | Call::SetAutoCleanup { .. }
+            ),
             _ if sibling && owner.component_id == "hub" => matches!(
                 call,
                 Call::Describe
@@ -564,7 +576,9 @@ impl State {
                 Err(e) => Err(error(e)),
             },
             Call::HubMetrics { ids } => Ok(self.hub.metrics(ids, &mut self.social)?),
-            Call::HubPreview { id, digest } => Ok(self.hub.preview(&id, &digest)?),
+            Call::HubPreview { id, digest, offset } => {
+                Ok(self.hub.preview(&id, &digest, offset)?)
+            }
             Call::DownloadHub { id, digest } => {
                 self.hub.download(id, digest)?;
                 Ok(self.hub.status())
@@ -792,7 +806,7 @@ impl State {
                 } else {
                     None
                 };
-                let receipts = hub::receipts().unwrap_or_default();
+                let receipts = hub::receipts()?;
                 let items=rows.into_iter().map(|row| json!({"hubId":row.digest.as_ref().and_then(|d|receipts.get(d)),"digest":row.digest.unwrap_or(row.key),"content":row.content,"name":row.name.or_else(||row.content.clone()).unwrap_or_else(||"Invalid archive".into()),"version":row.version,"subject":row.subject,"error":row.error})).collect::<Vec<_>>();
                 Ok(json!({"items":items,"next":next}))
             }
@@ -804,29 +818,44 @@ impl State {
                 } else {
                     BTreeMap::new()
                 };
-                let mut declarations = BTreeMap::new();
+                if scope_id == "host" {
+                    let active: BTreeSet<_> =
+                        activations.iter().map(|a| a.digest.as_str()).collect();
+                    self.declared_roles
+                        .retain(|digest, _| active.contains(digest.as_str()));
+                }
                 let rows = activations
                     .into_iter()
                     .map(|activation| {
                         let important = if scope_id == "host" {
-                            crate::important::important_roles(
-                                declarations
-                                    .entry(activation.digest.clone())
-                                    .or_insert_with(|| {
-                                        crate::important::declared_roles(|path, limit| {
-                                            artifact_store::read_rtw_file(
-                                                &activation.digest,
-                                                path,
-                                                limit,
-                                            )
-                                            .ok()
-                                        })
-                                    }),
+                            let digest = &activation.digest;
+                            let mut retry = false;
+                            let declared = self
+                                .declared_roles
+                                .entry(digest.clone())
+                                .or_insert_with(|| {
+                                    crate::important::declared_roles(|path, limit| {
+                                        match artifact_store::read_rtw_file(digest, path, limit) {
+                                            Ok(bytes) => Some(bytes),
+                                            Err(artifact_store::FileError::NotFound) => None,
+                                            Err(_) => {
+                                                retry = true;
+                                                None
+                                            }
+                                        }
+                                    })
+                                });
+                            let labels = crate::important::important_roles(
+                                declared,
                                 roles
                                     .get(&activation.instance_id)
                                     .map(Vec::as_slice)
                                     .unwrap_or_default(),
-                            )
+                            );
+                            if retry {
+                                self.declared_roles.remove(digest);
+                            }
+                            labels
                         } else {
                             Vec::new()
                         };

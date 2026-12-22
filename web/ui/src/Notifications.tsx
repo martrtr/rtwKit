@@ -1,3 +1,4 @@
+import {notifyShell} from '@rintawa/bridge';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
@@ -30,19 +31,27 @@ function useNotifications() {
 }
 
 function Notification({ item, dismiss }: { item: Item; dismiss: (id: number) => void }) {
-  const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const { id, level, message } = item;
+  const text=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    const node=text.current;
+    if(!node)return;
+    const observer=new ResizeObserver(()=>{
+      node.dataset.scrollable=String(node.scrollHeight>node.clientHeight);
+    });
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[]);
   useEffect(() => {
-    if (hovered || focused) return;
+    if (focused) return;
     const timer = setTimeout(() => dismiss(id), level === 'error' || level === 'warning' ? 10000 : 5000);
     return () => clearTimeout(timer);
-  }, [dismiss, hovered, focused, id, level]);
+  }, [dismiss, focused, id, level]);
 
   return <div className="rtw-notification" data-level={level}
-    onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
-    <div role={level === 'error' ? 'alert' : 'status'} className="rtw-notification-text" dir="auto">
+    <div ref={text} role={level === 'error' ? 'alert' : 'status'} className="rtw-notification-text" dir="auto">
       <span>{message}</span>
     </div>
     <button className="icon-button" type="button" aria-label={t('Dismiss notification')} onClick={() => dismiss(id)}>
@@ -85,7 +94,7 @@ function Notifications({ items, dismiss }: { items: Item[]; dismiss: (id: number
   }, [visible]);
   useLayoutEffect(() => {
     const element = layer.current;
-    if (visible && element && !element.matches(':popover-open')) element.showPopover();
+    if (visible && element?.isConnected && !element.matches(':popover-open')) element.showPopover();
     if (!visible && element?.matches(':popover-open')) element.hidePopover();
   }, [visible, target]);
 
@@ -95,6 +104,7 @@ function Notifications({ items, dismiss }: { items: Item[]; dismiss: (id: number
 }
 
 const NotificationContext = createContext<((notice: NotificationInput) => void) | null>(null);
+export function useNotify(){return useContext(NotificationContext)}
 const TranslationContext = createContext(t);
 export const usePresentationTranslator = () => useContext(TranslationContext);
 
@@ -113,9 +123,11 @@ export function Notice({ message, level = 'info' }: { message: string; level?: N
   const last = useRef('');
   const text = message.trim() && (level === 'error' ? formatError(message, locale, translate) : message);
   useEffect(() => {
-    if (!publish || last.current === message) return;
+    if(last.current===message)return;
     last.current = message;
-    if (text) publish({ message: text, level });
+    if(!text)return;
+    if(window.parent===window)publish?.({message:text,level});
+    else void notifyShell(level,text).then(sent=>{if(!sent)publish?.({message:text,level})});
   }, [level, message, publish, text]);
   return null;
 }

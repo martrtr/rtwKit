@@ -3,4 +3,7 @@ title = "Ai Provider"
 launchable = false
 [[contributions]]
 point = "rintawa/ui/settings/sections/v1"
-payload = '{"id":"ai","title":"Ai Provider","order":20,"translations":{"ru":"ИИ-провайдер","de":"KI-Anbieter","fr":"Fournisseur d’IA","es":"Proveedor de IA","pt-BR":"Provedor de IA","zh-Hans":"AI 提供商","ja":"AI プロバイダー"}}'
+payload = '{"keywords":["OpenAI","OpenRouter","Gemini","Ollama","BotHub","AI21","AI/ML API","Azure OpenAI","Chutes","Cloudflare Workers AI","CometAPI","Cohere","DeepSeek","Electron Hub","Featherless","Fireworks AI","Groq","Hugging Face","Infermatic AI","Mancer","MiniMax","Mistral AI","Moonshot AI","NanoGPT","Perplexity","Pollinations","SiliconFlow","Together AI","xAI","Z.ai","Aphrodite","KoboldCpp","llama.cpp","LM Studio","LiteLLM","TabbyAPI","Text Generation WebUI","vLLM","OpenAI-compatible","API key","GPT","Claude","Anthropic","Google","local model","generation presets","temperature","tokens","API ключ","нейросеть","провайдер","модель","температура","пресеты генерации","лимит токенов"],"icon":"bot","id":"ai","title":"AI models","order":20,"translations":{"ru":"Модели ИИ","de":"KI-Anbieter","fr":"Fournisseur d’IA","es":"Proveedor de IA","pt-BR":"Provedor de IA","zh-Hans":"AI 提供商","ja":"AI プロバイダー"},"summary":{"label":"Connections, keys, context and providers","translations":{"ru":"Подключения, ключи, контекст, провайдеры"}},"profileLink":true}'
+[[contributions]]
+point = "rintawa/ui/setup/steps/v1"
+payload = '{"scope":"global","id":"ai","title":"AI provider","translations":{"ru":"Модель ИИ"},"order":20}'

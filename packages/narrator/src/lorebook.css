@@ -1,37 +1,33 @@
 .book-summary,.import-review summary { display:flex; align-items:center; gap:10px; }
 .book-summary {
-  text-align:start; padding:14px 18px; gap:16px; border-radius:var(--rtw-radius-card);
-  border:var(--rtw-border-width,1px) solid var(--rtw-border-strong); color:var(--rtw-text); cursor:pointer;
-  background:linear-gradient(110deg,color-mix(in srgb,var(--rtw-accent) 9%,transparent),transparent 65%),var(--rtw-surface);
+  text-align:start; padding:14px 18px; gap:16px; border-radius:26px; color:var(--rtw-text); cursor:pointer;
 }
 .book-cover {
   display:grid; place-items:center; width:40px; height:46px; color:var(--rtw-on-accent);
-  background:var(--rtw-accent); border-radius:var(--rtw-radius-small);
-  box-shadow:inset 5px 0 color-mix(in srgb,var(--rtw-on-accent) 18%,transparent);
+  background:var(--rtw-accent); border-radius:26px;
 }
 .book-summary strong { font-size:16px; }
-.book-summary small { display:block; color:var(--rtw-muted); }
+.book-summary small { display:block; color:var(--orbit-secondary); }
 .book-summary > svg { margin-inline-start:auto; color:var(--rtw-accent); transition:translate .18s; }
-.book-summary:hover { border-color:var(--rtw-accent); }
 .book-summary:hover > svg { translate:3px; }
 .import-review { display:grid; gap:12px; min-width:0; }
-.import-review summary { cursor:pointer; font-weight:600; list-style:none; }
+.import-review summary { cursor:pointer; font-weight:620; list-style:none; }
 .import-review summary::-webkit-details-marker { display:none; }
-.import-review summary svg { rotate:-90deg; color:var(--rtw-muted); transition:rotate .18s; }
+.import-review summary svg { rotate:-90deg; color:var(--orbit-secondary); transition:rotate .18s; }
 .import-review details[open] > summary svg { rotate:0deg; }
-.import-review summary span,.book-count { margin-inline-start:auto; color:var(--rtw-muted); font-variant-numeric:tabular-nums; font-weight:500; }
-.import-review .setup-note { margin:8px 0; font-size:13px; }
-.import-review details details { padding:8px 0; border-top:var(--rtw-border-width,1px) solid var(--rtw-border); }
-.import-review details details summary { font-weight:500; }
+.import-review summary span,.book-count { margin-inline-start:auto; color:var(--orbit-secondary); font-variant-numeric:tabular-nums; font-weight:490; }
+.import-review .setup-note { margin:8px 0; font-size:14px; }
+.import-review details details { padding:8px 0; }
+.import-review details details summary { font-weight:490; }
 .import-review ul { list-style:none; padding:0; margin:6px 0 0; max-height:min(28dvh,240px); overflow:auto; overscroll-behavior:contain; }
-.import-review li { font-size:13px; padding:3px 0; color:var(--rtw-muted); }
+.import-review li { font-size:14px; padding:3px 0; color:var(--orbit-secondary); }
 .import-review li button {
   width:100%; display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto; column-gap:8px;
-  background:var(--rtw-background); border:none; border-radius:var(--rtw-radius-control); color:inherit; padding:9px 12px;
+  background:var(--rtw-background); border-radius:30px; color:inherit; padding:9px 12px;
   cursor:pointer; text-align:start; overflow-wrap:anywhere;
 }
 .import-review li button:hover { background:var(--rtw-hover); }
-.import-review li strong { color:var(--rtw-text); font-weight:500; }
+.import-review li strong { color:var(--rtw-text); font-weight:490; }
 .import-review li svg { grid-area:1/2/3/3; }
 .import-review input { accent-color:var(--rtw-accent); margin:0; }
 
@@ -40,7 +36,7 @@
   padding:0; overflow:hidden;
 }
 .rtw-dialog:has(> .book-dialog-body)[open] { display:grid; grid-template-rows:auto minmax(0,1fr); }
-.rtw-dialog:has(> .book-dialog-body) > header { padding:16px 20px; border-bottom:var(--rtw-border-width,1px) solid var(--rtw-border); gap:12px; }
+.rtw-dialog:has(> .book-dialog-body) > header { padding:16px 20px; gap:12px; }
 .book-dialog-actions { margin-inline-start:auto; }
 .book-dialog-body { display:flex; flex-direction:column; min-height:0; }
 .book-dialog-body .book-layout { flex:1; }
@@ -49,4 +45,4 @@
 @media(max-width:700px) {
   .rtw-dialog:has(> .book-dialog-body) { width:calc(100vw - 12px); height:calc(100dvh - 28px); max-width:none; }
 }
-.import-review details input[type=search] { margin-top:8px; font-size:13px; padding:7px 10px; }
+.import-review details input[type=search] { margin-top:8px; font-size:14px; padding:7px 10px; }

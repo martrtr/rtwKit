@@ -79,7 +79,7 @@ async function connect(url) {
 }
 try {
   install('web-runtime', { runtime: ['background-task', 'loopback-listen'] });
-  install('web-ui', { shell: ['background-task', 'world-session-read', 'world-session-write'] });
+  install('web-ui', { settings:['background-task'],shell: ['background-task', 'world-session-read', 'world-session-write'] });
   install('chat', { backend: ['background-task'], ui: ['background-task', 'asset-read'] });
   cli('world-default', 'rintawa.rtwkit.chat');
   const recipe = join(home, 'profiles/default-world.toml');

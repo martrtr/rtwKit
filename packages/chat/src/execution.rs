@@ -440,6 +440,7 @@ mod tests {
             }
         })).unwrap();
         let conversation = Conversation {
+            trash: None,
             version: None,
             title: "Story".into(),
             last_entry_id: None,

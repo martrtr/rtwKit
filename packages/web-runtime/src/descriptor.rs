@@ -51,8 +51,6 @@ pub struct Descriptor {
     #[serde(default = "launchable_by_default")]
     pub launchable: bool,
     #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
     pub world_only: bool,
     #[serde(default)]
     pub provides: Vec<ProvidedContract>,
@@ -120,17 +118,15 @@ mod tests {
     fn descriptor_accepts_opaque_utf8_and_has_explicit_launchability() {
         let default = Descriptor::parse(BASE.as_bytes()).unwrap();
         assert!(default.launchable);
-        assert!(!default.pinned);
         assert!(!default.world_only);
         assert_eq!(default.title, "View");
         assert_eq!(default.entry, "web/index.html");
         assert!(!default.host_shell);
         let text = format!(
-            "{BASE}launchable = false\npinned = true\nworld-only = true\n[[provides]]\nid = 'test.renderer'\nversion = 1\n[[contributions]]\npoint = 'foo/bar-v1'\npayload = '☀ opaque bytes'"
+            "{BASE}launchable = false\nworld-only = true\n[[provides]]\nid = 'test.renderer'\nversion = 1\n[[contributions]]\npoint = 'foo/bar-v1'\npayload = '☀ opaque bytes'"
         );
         let value = Descriptor::parse(text.as_bytes()).unwrap();
         assert!(!value.launchable);
-        assert!(value.pinned);
         assert!(value.world_only);
         assert_eq!(value.provides[0].id, "test.renderer");
         assert_eq!(value.provides[0].version, 1);
@@ -141,6 +137,7 @@ mod tests {
     fn descriptor_rejects_unknown_fields_and_invalid_transport_points() {
         for fields in [
             "settings = true",
+            "pinned = true",
             "[[contributions]]\npoint = 'a'\npayload = 'b'\nowner = 'forged'",
             "[[contributions]]\npoint = 'a/*'\npayload = 'b'",
             "[[contributions]]\npoint = 'a/a..b'\npayload = 'b'",

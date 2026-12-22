@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupChats, messageVersions } from '../src/versions.ts';
+import { splitTrash, groupChats, messageVersions } from '../src/versions.ts';
 
 function row(id, action, parent, target, alternative) {
   const version = action && { root: 'a', parent, target, alternative, action };
@@ -24,4 +24,17 @@ test('nested edits, regeneration and continuation link the matching immutable me
   assert.deepEqual(versions.get('m3').map(v => v.chat), ['a', 'b', 'c', 'f']);
   assert.equal(versions.get('m1'), versions.get('m7'));
   assert.deepEqual(versions.get('m5').map(v => v.message), ['m4', 'm5', 'm6']);
+});
+
+test('trash hides all implicit variants regardless of row order and leaves explicit forks live',()=>{
+  const root=row('a'), version=row('b','edit','a','m1','m2'), fork=row('c');
+  const rows=[version,fork,root];
+  root.conversation.trash={trashed:true,revision:'1'};
+  const hidden=splitTrash(rows,'b');
+  assert.deepEqual([...hidden.groups.keys()],['c']);
+  assert.deepEqual(hidden.trash,[root]);
+  root.conversation.trash={trashed:false,revision:'2'};
+  const restored=splitTrash(rows,'c');
+  assert.equal(restored.trash.length,0);
+  assert.deepEqual(restored.groups.get('a'),[version,root]);
 });

@@ -17,6 +17,10 @@ type Inspection = { request: PermissionRequest; snapshot: Snapshot };
 type Kind = 'runtime' | 'origin' | 'secret' | 'builtin';
 type Choice = { key: string; kind: Kind; value: string; label: string };
 export const permissionLabels: Record<string, string> = {
+  'asset-import': 'Import files into this world',
+  'asset-read': 'Read world assets',
+  'user-resource-import': 'Import selected files',
+  'profile-read': 'Read your local display name and avatar',
   'native-action': 'Use individually approved native actions',
   'websocket-connect': 'Connect to WebSocket servers',
   'websocket-insecure': 'Allow unencrypted public WebSocket connections',
@@ -131,7 +135,7 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
   if (!inspections.length && !error) return null;
   return <Dialog open title={t('Allow access')} onClose={() => { if (!busy) close(); }}>
     <p>{t('{name} requests access for {scope}.',{name:t(view.title),scope:view.worldId?scopeTitle:t('Home')})}</p>
-    {request.reuseAcrossScopes && <label className="permission-choice"><input type="checkbox" checked={reuse} disabled={busy || unknown}
+    {request.reuseAcrossScopes && <label className="permission-choice orbit-row"><input className="manage-switch" type="checkbox" checked={reuse} disabled={busy || unknown}
       onChange={e => {setReuse(e.target.checked); setExcluded(new Set());}}/> {t('Remember for this extension build in Home and all current and future Worlds')}</label>}
     {groups.map(({snapshot, choices}) => choices.length > 0 && <div key={snapshot.target.componentId}>
       {groups.length > 1 && <strong>{snapshot.target.componentId}</strong>}
@@ -140,10 +144,10 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
         <strong>{snapshot.target.instanceId}/{snapshot.target.componentId}</strong>
         <code className="permission-artifact">{snapshot.target.artifact}</code>
       </>}
-      <details><summary>{t('Choose individual permissions')}</summary><p className="dialog-description">{snapshot.target.instanceId}/{snapshot.target.componentId}</p>
+      <details className="permission-details"><summary>{t('Choose individual permissions')}</summary><p className="dialog-description">{snapshot.target.instanceId}/{snapshot.target.componentId}</p>
         <code className="permission-artifact">{snapshot.target.artifact}</code>
-        {choices.map(c => <label className="permission-choice" key={c.key}><input type="checkbox" disabled={busy || unknown} checked={checked(c)}
-          onChange={e => {const on = e.target.checked; setExcluded(old => {const next = new Set(old); if (on) next.delete(c.key); else next.add(c.key); return next;});}}/>{c.label}</label>)}
+        <div className="orbit-group">{choices.map(c => <label className="permission-choice orbit-row" key={c.key}><input className="manage-switch" type="checkbox" disabled={busy || unknown} checked={checked(c)}
+          onChange={e => {const on = e.target.checked; setExcluded(old => {const next = new Set(old); if (on) next.delete(c.key); else next.add(c.key); return next;});}}/>{c.label}</label>)}</div>
       </details>
     </div>)}
     {!!inspections.length && !hasChoices && <Status>{t('Already allowed here.')}</Status>}

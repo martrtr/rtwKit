@@ -34,7 +34,7 @@ export async function installDesktop(root) {
   const web = install('web-ui', { shell: ['background-task', 'world-session-read', 'world-session-write', 'runtime-policy-write', 'composition-read'], home: ['background-task', 'world-session-read'], settings: ['background-task'] });
   const manager = install('package-manager', {
     backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import','native-action'],
-    ui:['background-task','asset-read'], hub:['background-task','asset-read'], settings:['background-task'],
+    ui:['background-task','asset-read'], hub:['background-task','asset-read'], settings:['background-task'], storage:['background-task'],
   });
   const grant = ['native', 'grant', manager, 'backend', 'rintawa.application.replace'];
   return { home, core, launcher, cli, install, runtime, web, manager, grant };

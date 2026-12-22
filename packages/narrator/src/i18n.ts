@@ -4,6 +4,9 @@ export { useLocale } from '@rintawa/ui/i18n';
 import {editorMessages} from '@rintawa/ui/editor-messages';
 
 export const messages = catalogFromRows([
+  ["Could not copy your photo. Choose a portrait or try the local profile again.","Не удалось загрузить фото. Выберите портрет или повторите импорт профиля.","Foto konnte nicht kopiert werden. Wähle ein Porträt oder versuche es erneut.","Impossible de copier la photo. Choisissez un portrait ou réessayez.","No se pudo copiar la foto. Elige un retrato o inténtalo de nuevo.","Não foi possível copiar a foto. Escolha um retrato ou tente novamente.","无法复制照片。请选择头像或重试。","写真をコピーできません。画像を選ぶか再試行してください。"],
+  ["Use local profile", "Взять имя и фото профиля", "Use local profile", "Use local profile", "Use local profile", "Use local profile", "Use local profile", "Use local profile"],
+  ["Set up your local profile first.", "Сначала настройте локальный профиль.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first.", "Set up your local profile first."],
   ...editorMessages,
   ["The file contains invalid character card data.", "В файле повреждены данные карточки персонажа.", "Die Datei enthält ungültige Kartendaten.", "Le fichier contient des données de carte invalides.", "El archivo contiene datos de tarjeta inválidos.", "O arquivo contém dados de cartão inválidos.", "文件中的角色卡数据无效。", "ファイル内のキャラクターカードのデータが無効です。"],
   ["The PNG is damaged or has an invalid image structure.", "PNG повреждён или имеет некорректную структуру.", "Die PNG-Datei ist beschädigt oder hat eine ungültige Struktur.", "Le PNG est endommagé ou sa structure est invalide.", "El PNG está dañado o tiene una estructura inválida.", "O PNG está corrompido ou tem uma estrutura inválida.", "PNG 已损坏或图像结构无效。", "PNG が破損しているか、画像構造が無効です。"],

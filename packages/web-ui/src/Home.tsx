@@ -1,20 +1,29 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { connectPanel, type Client, type AssetRef } from '@rintawa/bridge';
 import { AssetImage, Button, Icon, Notice, NotificationProvider, Status } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 import { receiveHomeTheme } from './home-theme';
-import { Logo } from '@rintawa/ui/logo';
+import { mountGraph } from './orbit.js';
 import '@rintawa/ui/style.css';
 import './home.css';
 type World = {worldId:string;title:string;description:string|null;cover?:AssetRef|null;active:boolean;pendingActive:boolean|null};
 function App() {
  useLocale();
+ const surface=useRef<HTMLElement>(null);
+ const [mode,setMode]=useState<'graph'|'list'>('graph');
+ const [reset,setReset]=useState(0);
+ const [palette,setPalette]=useState('');
+ const [hint,setHint]=useState(false);
  const client=useRef<Client|null>(null);const [worlds,setWorlds]=useState<World[]>([]),[search,setSearch]=useState(''),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
  const [actionError, setActionError] = useState('');
  const watch=useRef<Observation|null>(null);
- useEffect(()=>{let disposed=false;connectPanel().then(value=>{if(disposed){value.dispose();return;}client.current=value;
+ useEffect(()=>{let disposed=false;connectPanel(theme=>setPalette(JSON.stringify(theme.palette))).then(value=>{if(disposed){value.dispose();return;}client.current=value;
+  if(value.initialState.presentedAs!=='settings')void value.getState().then(state=>{
+    if(!disposed && !state?.orbitHint) { setHint(true); void value.setState({...state,orbitHint:'1'}).catch(()=>{}); }
+    if(!disposed && state?.mode==='list')setMode('list');
+  }).catch(()=>{});
   watch.current=observeResource({client:value,read:async()=>await value.request('world-sessions.list-worlds') as World[],
    apply:rows=>{setWorlds(rows);setLoaded(true);setError('');},failed:error=>setError(error instanceof Error?error.message:'Worlds unavailable.')});
  }).catch(error=>setError(error.message));return()=>{disposed=true;watch.current?.close();client.current?.dispose();};},[]);
@@ -23,9 +32,70 @@ function App() {
   const timer=setInterval(()=>void watch.current?.refresh().catch(()=>{}),1000);
   return()=>clearInterval(timer);
  },[worlds]);
- const action=(method:string,args={})=>{setActionError('');void client.current?.request(method,args).catch(error=>setActionError(error.message));};
+ const action=(method:string,args={})=>{setActionError('');void client.current?.request(method,args).then(()=>{if(method==='ui.world-power')return watch.current?.refresh()}).catch(error=>setActionError(error.message));};
  const filtered=worlds.filter(world=>world.title.toLowerCase().includes(search.toLowerCase()));
- return <main className="home-content" data-rtw-view="home"><Notice level="error" message={actionError} /><div className="home-intro"><Logo /><h1>{t('Welcome to Rintawa.')}</h1></div><div className="worlds-heading"><h2>{t('Your worlds')}</h2><Button className="primary" disabled={!loaded} onClick={()=>action('ui.create-world')}>{t('Create a world')}</Button></div>{!!worlds.length&&<label className="world-search"><Icon name="search" size={17}/><input value={search} onChange={event=>setSearch(event.target.value)} placeholder={t('Find a world')} aria-label={t('Find a world')}/></label>}{error&&<><Status error>{t(error)}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>{t('Retry reads')}</Button></>}{!loaded?<Status>{t('Loading worlds…')}</Status>:filtered.length?<div className="world-grid">{filtered.map(world=><button className="world-card" key={world.worldId} onClick={()=>action('ui.open-world',{worldId:world.worldId})}><div className="world-card-icon"><AssetImage viewable={false} client={client.current!} reference={world.cover} alt="" className="world-card-cover" fallback={world.title.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase()} /></div><div className="world-card-copy"><h3>{world.title}</h3>{world.description&&<p>{world.description}</p>}<span className={world.pendingActive!==null?'world-state pending':world.active?'world-state online':'world-state'}>{t(world.pendingActive===true?'Starting…':world.pendingActive===false?'Stopping…':world.active?'Active':'Not running')}</span></div><Icon name="arrow" size={18}/></button>)}</div>:<div className="home-empty"><h3>{t(search?'No worlds found':'Your first world starts here')}</h3>{!search&&<Button className="primary" onClick={()=>action('ui.create-world')}>{t('Create a world')}</Button>}</div>}</main>;
+ const manage=client.current?.initialState.presentedAs==='settings';
+ const key=JSON.stringify(filtered.map(w=>[w.worldId,w.title]));
+ useLayoutEffect(()=>{
+   if(loaded&&!manage&&surface.current)return mountGraph(surface.current,action);
+ },[loaded,key,mode,reset,palette,manage]);
+ const graph=!manage&&mode==='graph';
+ const planet=<button aria-label={t('Create a world')} className="planet" onClick={()=>action('ui.create-world')}/>;
+ const nodes=filtered.map(world=><div key={world.worldId} className='world-node'><button data-id={world.worldId} data-power={world.pendingActive!==null?"pending":world.active?"stop":"start"} aria-label={t('Open world {name}',{name:world.title})} className={graph?'node':'worldCard'}
+   onClick={()=>action('ui.open-world',{worldId:world.worldId})}>
+   <span className="cover" data-live={world.active}><AssetImage viewable={false} client={client.current!} reference={world.cover} alt="" className="world-card-cover" fallback={world.title.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase()}/></span>
+   <span className="node-title" data-tone={worlds.indexOf(world)%8}>{world.title}{world.pendingActive!==null?' …':''}{!graph&&<small>{world.description||t(world.active?'Active':'Not running')}</small>}</span>
+ </button></div>);
+ function change(next:'graph'|'list'){
+   setMode(next);setReset(n=>n+1);
+   void client.current?.setState({mode:next,orbitHint:'1'}).catch(()=>{});
+ }
+ const target=manage?worlds.find(row=>row.worldId===client.current?.initialState.worldId):undefined;
+ if(manage)return <main className="manage-page manage-worlds">
+  <h1>{t('Worlds')}</h1>
+  <div className="manage-stack">
+    <div className="manage-actions">
+      <Button className="primary" onClick={()=>action('ui.create-world')}><Icon name="plus"/>{t('Create a world')}</Button>
+      {worlds.length>6&&<label className="manage-search"><Icon name="search"/><input type="search" value={search} onChange={e=>setSearch(e.currentTarget.value)} placeholder={t('Find a world')} aria-label={t('Find a world')}/></label>}
+    </div>
+    <Notice level="error" message={actionError||error}/>
+    {target&&!search&&<section className="managed-world" data-id={target.worldId}>
+      <div className="orbit-row">
+        <span className="orbit-tile"><AssetImage viewable={false} client={client.current!} reference={target.cover} alt="" className="world-card-cover" fallback={<Icon name="world"/>}/></span>
+        <span><b>{target.title}</b><small>{target.active?t('Active'):t('Not running')}</small></span>
+      </div>
+      <div className="manage-actions">
+        <Button className="primary" onClick={()=>action('ui.configure-world',{worldId:target.worldId})}><Icon name="settings"/>{t('World details')}</Button>
+        <Button onClick={()=>action('ui.open-world',{worldId:target.worldId})}><Icon name="arrowUpRight"/>{t('Open world')}</Button>
+      </div>
+    </section>}
+    <div className="orbit-group">{worlds.filter(w=>search?filtered.includes(w):w!==target).map(world=>
+      <button key={world.worldId} className="orbit-row" data-id={world.worldId} onClick={()=>action('ui.configure-world',{worldId:world.worldId})}>
+        <span className="orbit-tile"><AssetImage viewable={false} client={client.current!} reference={world.cover} alt="" className="world-card-cover" fallback={<Icon name="world"/>}/></span>
+        <span><b>{world.title}</b><small>{world.active?t('Active')+' · ':''}{world.description||t('World')}</small></span><Icon name="chevronRight" size={18}/>
+      </button>)}</div>
+    {loaded&&!nodes.length&&search&&<Status>{t('No worlds found')}</Status>}
+  </div>
+ </main>;
+ return <main className="home-content" data-rtw-view="home" ref={surface}>
+  <header><h1>{t('Your worlds')}</h1>
+   <div className="seg">
+   <button aria-label={t('Graph')} aria-pressed={graph} onClick={()=>change('graph')}><Icon name="network"/></button>
+   <button aria-label={t('List')} aria-pressed={!graph} onClick={()=>change('list')}><Icon name="list"/></button></div>
+  </header>
+  <Notice level="error" message={actionError}/>
+  {error&&<><Status error>{t(error)}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>{t('Retry reads')}</Button></>}
+  {!loaded?<Status>{t('Loading worlds…')}</Status>:graph?<div id="space"><svg id="links" aria-hidden="true"/>{planet}{nodes}</div>:<div className="shelf"><div>{planet}</div><div>{nodes}</div></div>}
+  <canvas aria-hidden="true"/>
+  {loaded&&!nodes.length?<Button className="primary empty" onClick={()=>search?setSearch(''):action('ui.create-world')}>{t(search?'No worlds found':'Create a world')}</Button>:
+   hint&&<small className="orbit-hint"><Icon name="hand"/>{t('Drag a world to the planet to enter')}</small>}
+  <div className="drop make"><Icon name="plus"/>{t('Create a world')}</div>
+  <div className="drop-actions" aria-hidden="true">
+   <div className="drop configure"><Icon name="settings"/>{t('Settings')}</div>
+   <div className="drop power"><Icon name="power"/><span className="start">{t('Start')}</span><span className="stop">{t('Stop')}</span><span className="pending">…</span></div>
+   <div className="drop remove"><Icon name="trash"/>{t('Delete')}</div>
+  </div>
+ </main>;
 }
 receiveHomeTheme();
 createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

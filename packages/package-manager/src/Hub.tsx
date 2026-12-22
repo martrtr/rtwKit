@@ -1,7 +1,8 @@
-import {useEffect,useMemo,useState} from 'react';
-import type {AssetRef,Client} from '@rintawa/bridge';
+import {createContext,useContext,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import type {Client} from '@rintawa/bridge';
 import {observeResource,type DomainClient} from '@rintawa/domain';
-import {AssetImage,Button,Dialog,Icon,Status} from '@rintawa/ui';
+import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
+import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
 import {matches,type Entry,type Listing} from './hub';
 import {offerHubAccess} from './hub-access';
@@ -36,23 +37,33 @@ function MediaLoading(){
   </div>;
 }
 
-function Video({client,reference}:{client:Client;reference:AssetRef}) {
-  const [url,setUrl]=useState<string|null>();
-  useEffect(()=>{
-    let live=true, release:(()=>void)|undefined;
-    void client.media(reference).then(resource=>{
-      if(!live){resource.revoke();return;}
-      release=resource.revoke;
-      setUrl(resource.url);
-    }).catch(()=>{if(live)setUrl(null);});
-    return ()=>{live=false;release?.();};
-  },[client,reference]);
-  if(url===null)return <Status error>{t('Preview unavailable')}</Status>;
-  return url?<video controls playsInline src={url} onError={()=>setUrl(null)}/>:<MediaLoading/>;
+const LiveCatalog=createContext(false);
+type Chunk={bytes:string;size:number;mediaType:string};
+const active=new WeakMap<Client,Map<string,Promise<Blob>>>();
+function loadPreview(client:Client,api:DomainClient,id:string,digest:string){
+  const requests=active.get(client)??new Map<string,Promise<Blob>>();
+  active.set(client,requests);
+  const existing=requests.get(digest);
+  if(existing)return existing;
+  const deadline=Date.now()+90000;
+  const read=readChunks(async offset=>{
+    for(;;){
+      const part=await domainRead<Chunk|null|{pending:true}>(api,'hub-preview',{id,digest,offset});
+      if(!part||Date.now()>deadline)throw Error('preview-unavailable');
+      if(!('pending' in part))return part;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+  },8*1024*1024).then(async blob=>{
+    await cacheWrite(client,digest,blob);
+    return blob;
+  }).finally(()=>requests.delete(digest));
+  requests.set(digest,read);
+  return read;
 }
 
 function Preview({client,api,row,position}:Connection & {row:Listing;position?:number}){
-  const [asset,setAsset]=useState<AssetRef|null>();
+  const ready=useContext(LiveCatalog);
+  const [asset,setAsset]=useState<{blob:Blob;url:string}|null>();
   const avatar=position===undefined;
   const media=avatar?row.avatar?.image:row.previews[position];
   const digest=media?.digest;
@@ -60,22 +71,29 @@ function Preview({client,api,row,position}:Connection & {row:Listing;position?:n
   const [load,setLoad]=useState(!video);
   useEffect(()=>{
     if(!digest || !load)return;
-    const watch=observeResource({client,interval:550,
-      read:signal=>domainRead<AssetRef|null|{pending:true}>(api,'hub-preview',{id:row.id,digest},signal),
-      apply:value=>{if(!value || !('pending' in value)){setAsset(value);watch.close();}},
-      failed:()=>{setAsset(null);watch.close();}});
-    return ()=>watch.close();
-  },[client,api,row.id,digest,load]);
+    let live=true,url='';
+    void (async()=>{
+      let blob=await cacheRead(client,digest);
+      if(!live)return;
+      if(!blob&&ready)blob=await loadPreview(client,api,row.id,digest);
+      if(live&&blob){
+        url=URL.createObjectURL(blob);
+        setAsset({blob,url});
+      }
+    })().catch(()=>{if(live)setAsset(null)});
+    return ()=>{live=false;if(url)URL.revokeObjectURL(url)};
+  },[client,api,row.id,digest,load,ready]);
   const unavailable=<Status error>{t('Preview unavailable')}</Status>;
   const loading=<MediaLoading/>;
   const fallback=avatar?<Icon name={row.subject?'grid':'diamond'} size={32}/>:unavailable;
   return <div className={avatar?'hub-avatar':'hub-picture'}
       style={{imageRendering:avatar&&row.avatar?.pixelated?'pixelated':'auto'}}>
     {!load?<Button onClick={()=>setLoad(true)}>{t('Load video')} · {(media!.bytes/1048576).toFixed(1)} MiB</Button>:
-      video && asset?<Video client={client} reference={asset}/>:
+      video && asset?<video controls playsInline src={asset.url} onError={()=>setAsset(null)}/>:
       asset===undefined&&!avatar?loading:
-      <AssetImage client={client} reference={asset} alt={avatar?'':row.card.name} fallback={fallback}
-        loading={avatar?undefined:loading} viewable={!avatar} fit="contain"/>}
+      asset?<img {...avatar?{}:previewImageProps(client,{blob:asset.blob,name:row.card.name})}
+        alt={avatar?'':row.card.name} src={asset.url}
+        onLoad={({currentTarget:img})=>{img.toggleAttribute('data-thumbnail',img.naturalWidth<160)}} onError={()=>setAsset(null)}/>:fallback}
   </div>;
 }
 
@@ -84,7 +102,7 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
   if(row.avatar)return <Preview key={row.avatar.image.digest} client={client} api={api} row={row}/>;
   const local=cached??builds[0];
   return <div className="hub-avatar">{local
-    ?<PackageIcon digest={local.digest} size={64} client={client} domain={api}/>
+    ?<PackageIcon digest={local.digest} size={50} client={client} domain={api}/>
     :<Icon name={row.subject?'grid':'diamond'} size={34}/>}</div>;
 }
 
@@ -94,6 +112,8 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const [filter,setFilter]=useState('');
   const [compact,setCompact]=useState(false);
   const [page,setPage]=useState(0);
+  const [feature,selectFeature]=useState('');
+  const [slide,selectSlide]=useState(0);
   const {detail,setDetail}=hub;
   const [position,setPosition]=useState(0);
   const [destination,setDestination]=useState<{artifact:Artifact;scope:string}|null>(null);
@@ -103,7 +123,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   useEffect(()=>{
     const stop=new AbortController();
     const detach=client.onPermissionsChanged(()=>void api.request('retry-hub-sync').catch(()=>{}));
-    void offerHubAccess(client,api,stop.signal).catch(()=>{});
+    if (client.initialState?.presentedAs !== 'setup') void offerHubAccess(client,api,stop.signal).catch(()=>{});
     return ()=>{stop.abort();detach();};
   },[client,api]);
   const [metrics,setMetrics]=useState<Metrics>();
@@ -116,6 +136,21 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query));
   const offset=Math.min(page,Math.max(0,Math.ceil(filtered.length/pageSize)-1))*pageSize;
   const visible=filtered.slice(offset,offset+pageSize);
+  const rail=useRef<HTMLDivElement>(null);
+  const gallery=query.trim()?[]:filtered.filter(item=>item.row.previews.length);
+  const index=Math.max(0,gallery.findIndex(item=>item.row.id===feature));
+  const featured=gallery[index];
+  // Restore the selected package when search, filters or list mode rebuild the rail.
+  const reelIds=JSON.stringify(gallery.map(item=>item.row.id));
+  useLayoutEffect(()=>{
+    if(rail.current)rail.current.scrollLeft=index*rail.current.clientWidth;
+  },[compact,reelIds]);
+  function switchFeature(direction:number){
+    const el=rail.current;
+    if(!el)return;
+    const next=(index+direction+gallery.length)%gallery.length;
+    el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }
   const selected=items.find(item=>item.row.id===detail);
   const ids=visible.map(item=>item.row.id).join(',');
   const keys=useMemo(()=>Array.from(new Set([...(ids?ids.split(','):[]),...(detail?[detail]:[])])),[ids,detail]);
@@ -144,10 +179,12 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </button>}
     </div>;
   }
-  async function download({row,update}:Entry){
-    if(await run(row) && update && row.subject){
-      setDestination({scope,artifact:{digest:row.file.digest,subject:row.subject,content:row.content,
-        version:row.card.version,name:row.card.name,hubId:row.id}});
+  async function download({row}:Entry){
+    if(await run(row)){
+      const artifact={digest:row.file.digest,subject:row.subject,content:row.content,
+        version:row.card.version,name:row.card.name,hubId:row.id};
+      if(row.content==='rintawa.world-template@1'){setDetail(null);createWorld(artifact);}
+      else if(row.subject)setDestination({scope,artifact});
     }
   }
   function action(item:Entry,expanded=false){
@@ -179,17 +216,29 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     </div>;
   }
   const problem=(failure || error) && <Status error>{failure?t(failure):updateError(error)}</Status>;
-  return <section className="package-hub" aria-label="RTW Hub">
+  const ready=!!state&&state.sequence!=='0';
+  if(client.initialState.presentedAs==='setup'){
+    const templates=items.filter(item=>item.row.content==='rintawa.world-template@1'&&!item.cached);
+    return <LiveCatalog.Provider value={ready}><section className="setup-templates orbit-group">
+      {templates.map(item=><button key={item.row.id} className="orbit-row" disabled={busy} onClick={()=>void download(item)}>
+        <Avatar item={item} api={api} client={client}/><span><b>{item.row.card.name}</b><small>{item.row.card.summary}</small></span><Icon name="download"/></button>)}
+      {busy&&<Status>{t('Checking for updates…')}</Status>}
+      {problem}
+      {error&&<Button disabled={busy} onClick={()=>void run(undefined,error==='permission')}>{t(error==='permission'?'Allow access':'Check for updates')}</Button>}
+    </section></LiveCatalog.Provider>;
+  }
+  return <LiveCatalog.Provider value={ready}><section className="package-hub" aria-label="RTW Hub">
     <div className="hub-body">
-      <div className="hub-filters">
+      <div className="hub-filters"><h1>{t('Hub')}</h1>
         <label className="package-search"><Icon name="search" size={17}/>
-          <input type="search" placeholder={t('Search packages…')} aria-label={t('Search packages')} value={query} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
+          <input type="search" placeholder={t('Search packages…')} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setPage(0)}}} aria-label={t('Search packages')} value={query} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
         </label>
         <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
-          <Icon name={compact?'grid':'menu'} size={16}/>
+          <Icon name={compact?'grid':'list'} size={16}/>
         </Button>
-        <Button disabled={busy} onClick={()=>void run(undefined,error==='permission')}>
-          <Icon name={error==='permission'?'unlock':'refresh'} size={15}/>{t(error==='permission'?'Allow access':'Check for updates')}
+        <Button disabled={busy} title={t(error==='permission'?'Allow access':'Check for updates')}
+          aria-label={t(error==='permission'?'Allow access':'Check for updates')} onClick={()=>void run(undefined,error==='permission')}>
+          <Icon name={error==='permission'?'unlock':'refresh'}/>{error==='permission'&&t('Allow access')}
         </Button>
       </div>
       <nav className="hub-types">
@@ -202,10 +251,54 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       {!selected && problem}
       {busy && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
       {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3><p>{t('Try a different name, version or type.')}</p></div>}
+      {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
+        <div className="hub-reels" ref={rail} onScroll={({currentTarget:el})=>{
+          if(!el.clientWidth)return;
+          const next=gallery[Math.round(el.scrollLeft/el.clientWidth)];
+          if(!next||next===featured)return;
+          el.children[index]?.querySelector('video')?.pause();
+          selectFeature(next.row.id);
+          selectSlide(0);
+        }}>
+          {gallery.map((item,i)=>{
+            const current=i===index&&item.row.id===feature&&item.row.previews[slide]?slide:0;
+            return <article className="hub-reel" key={item.row.id} inert={i!==index}>
+              {Math.abs(i-index)<=1&&<>
+                <div className="hub-gallery">
+                  <Preview client={client} api={api} row={item.row} position={current}
+                    key={item.row.id+item.row.previews[current].digest}/>
+                  {item.row.previews.length>1&&<div className="hub-pager">
+                    <Button aria-label={t('Previous')} onClick={()=>{selectFeature(item.row.id);selectSlide((current+item.row.previews.length-1)%item.row.previews.length)}}><Icon name="chevronRight" size={17}/></Button>
+                    {current+1} / {item.row.previews.length}
+                    <Button aria-label={t('Next')} onClick={()=>{selectFeature(item.row.id);selectSlide((current+1)%item.row.previews.length)}}><Icon name="chevronRight" size={17}/></Button>
+                  </div>}
+                </div>
+                <div className="hub-feature-info">
+                  <button className="hub-open" onClick={()=>{setPosition(current);setDetail(item.row.id)}}>
+                    <Avatar item={item} client={client} api={api}/>
+                    <span className="hub-byline">{kind(item.row.content)} · {item.row.id.split('/')[0]}</span>
+                    <span className="hub-title">{item.row.card.name}</span>
+                  </button>
+                  <p>{item.row.card.summary}</p>
+                  {action(item)}
+                </div>
+              </>}
+            </article>;
+          })}
+        </div>
+        {gallery.length>1&&<div className="reel-controls">
+          <Button className="reel-prev" aria-label={t('Previous')} onClick={()=>switchFeature(-1)}><Icon name="arrowLeft"/></Button>
+          <span className="reel-position" aria-live="polite" aria-atomic="true">
+            {index+1} / {gallery.length}
+          </span>
+          <Button className="reel-next" aria-label={t('Next')} onClick={()=>switchFeature(1)}><Icon name="arrow"/></Button>
+        </div>}
+      </section>}
       <div className={compact?"hub-grid hub-list":"hub-grid"}>
         {visible.map(item=>{
           const {row}=item;
           return <article key={row.id} data-hub-id={row.id}>
+            {!compact&&row.previews.length>0&&<Preview client={client} api={api} row={row} position={Math.max(0,row.previews.findIndex(p=>!/[.](mp4|webm)$/.test(p.file)))} key={row.previews[0].digest}/>}
             <button className="hub-open" onClick={()=>{setPosition(0);setDetail(row.id);}}>
               <Avatar item={item} client={client} api={api}/>
               <div className="hub-description">
@@ -270,5 +363,5 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         </footer>
       </>}
     </Dialog>
-  </section>;
+  </section></LiveCatalog.Provider>;
 }

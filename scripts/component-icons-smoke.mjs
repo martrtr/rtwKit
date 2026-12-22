@@ -47,15 +47,17 @@ with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED) as dst:
  for n,data in files.items():dst.writestr(n,data)
 `,probe,resolve(artifacts,'TextRoleplay.rtw'),template,resolve('packages/chat/logo.png'),resolve('packages/narrator/logo.png')],{encoding:'utf8'});
 assert.equal(fixture.status,0,fixture.stderr);
-const expected=Object.fromEntries(await Promise.all([['Panel Probe','chat'],['Relationship Graph','narrator'],['Settings','settings-ui']].map(async([title,slug])=>[title,'data:image/png;base64,'+(await readFile(resolve('packages',slug,'logo.png'))).toString('base64')])));
-const icons=async(menu=false)=>{
- const found=await cdp.evaluate(`(()=>{const titles=${JSON.stringify(Object.keys(expected))},items=[...document.querySelectorAll(${JSON.stringify(menu?'.workspace-launcher-menu:popover-open .workspace-launcher-item':'.dock-area .workspace-tab')})];return Object.fromEntries(titles.map(title=>{const item=items.find(e=>e.title===${menu?' "Open "+title':'title'}),image=item?.querySelector('img');return [title,image?.complete&&image.naturalWidth>0?image.getAttribute('src'):null]}))})()`);
- return Object.keys(expected).every(title=>found[title]===expected[title]);
-};
+const expected=Object.fromEntries(await Promise.all([['Panel Probe','chat'],['Relationship Graph','narrator']].map(async([title,slug])=>[title,'data:image/png;base64,'+(await readFile(resolve('packages',slug,'logo.png'))).toString('base64')])));
+const icons=()=>cdp.evaluate(`Object.entries(${JSON.stringify(expected)}).every(([title,src])=>{
+ const button=[...document.querySelectorAll('.world-sections button')].find(node=>node.title===title);
+ const image=button?.querySelector('img');
+ return !button?.textContent.trim()&&image?.complete&&image.naturalWidth>0&&image.getAttribute('src')===src;
+})`);
 try{
  const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
- install('web-ui',{shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
+ install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','composition-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
+ install('ai-provider',{backend:['background-task','published-preference-read','published-preference-write'],settings:['background-task']});
  cli('package-install',template);
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
  const launch=await start();
@@ -67,14 +69,41 @@ try{
  for(const method of ['Runtime.enable','Page.enable','Network.enable','Log.enable'])await cdp.call(method);
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
  cdp.rootFrame=(await cdp.call('Page.navigate',{url:launch})).frameId;await cdp.waitShell();
- await cdp.click('New World');await cdp.setInput('#world-name','Icon fixture');
+ await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:530,deviceScaleFactor:1,mobile:false});
+ const overview=await cdp.manageSection('Overview');
+ await eventually(()=>cdp.evaluate('!!document.querySelector(".overview .orbit-presets button")',overview),'contributed palette presets');
+ assert.equal(await cdp.evaluate('!!document.querySelector(".rtw-view-slot")'),false);
+ const alignment=await cdp.evaluate(`(async()=>{
+   const list=document.querySelector('.overview'), sidebar=document.querySelector('.settings-navigation');
+   const row=list.querySelector('.orbit-row'), palette=list.querySelector('.orbit-presets');
+   const top=element=>element.getBoundingClientRect().top;
+   await document.fonts.ready;
+   await Promise.all(document.querySelector('.settings-layout').getAnimations().map(animation=>animation.finished));
+   const start=[top(row),top(palette),top(sidebar)],samples=[];
+   for(const y of [18,46,80]){
+     list.scrollTop=y;
+     await new Promise(requestAnimationFrame);
+     samples.push([list.scrollTop,top(row)+list.scrollTop-start[0],top(palette)+list.scrollTop-start[1],top(sidebar)-start[2]]);
+   }
+   return samples;
+ })()`,overview);
+ console.log('Overview scroll, row drift, palette drift, sidebar drift',alignment);
+ assert.ok(alignment.every(([offset,...drift])=>offset>0&&drift.every(n=>Math.abs(n)<1)),'Overview rows and previews stay aligned throughout scrolling');
+ checks.push('native Overview scrolls all contributions in one document with stationary navigation');
+ await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+ await cdp.click('Home');
+ await cdp.click('New World');await cdp.chooseTemplate();await cdp.setInput('#world-name','Icon fixture');
  await eventually(()=>cdp.evaluate('!!document.querySelector(".template-approval input")'),'permission review');
  await cdp.evaluate('document.querySelector(".template-approval input").click()');await cdp.click('Create world');await cdp.waitText('Stop World');
- await cdp.panelTabPoint('Narrator');await cdp.openLauncher();await eventually(()=>icons(true),'distinct default, override and Settings icons in launcher',30000);
- checks.push('same package provides two distinct titled launchable components with independent icons; Settings is launchable');
- for(const title of Object.keys(expected))await cdp.openPanel(title);
- await eventually(()=>icons(),'exact icons on tabs');
- await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===1,'Settings renderer as ordinary panel');
+ await eventually(icons,'two distinct icons from one package in world navigation',30000);
+ assert.equal(await cdp.evaluate('!!document.querySelector(".world-sections button[title=Settings],.world-sections button[title=Scenes],.dock-area")'),false);
+ for(const title of Object.keys(expected)){
+   await cdp.openPanel(title);
+   await eventually(()=>cdp.evaluate(`document.querySelector('.world-stage').dataset.viewTitle===${JSON.stringify(title)}`),'single active stage');
+ }
+ checks.push('package fallback and component override render as distinct icon-only World actions');
+ await cdp.openSettings();
+ await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===1,'world Settings renderer');
  const settings=(await cdp.panelContexts('.settings-layout'))[0];
  await cdp.waitText('Execution',settings);
  const owner=await cdp.call('DOM.getFrameOwner',{frameId:settings.auxData.frameId});
@@ -87,43 +116,34 @@ try{
  await eventually(()=>cdp.evaluate(`[...document.querySelectorAll('.rtw-view-slot')].some(slot=>{const r=slot.getBoundingClientRect();return r.width>40&&r.height>40&&document.elementFromPoint(r.x+20,r.y+20)===slot.querySelector('iframe')})`),'nested Settings content is above its parent and clickable');
  await cdp.click('Ai Provider',settings);
  const ai=await eventually(async()=>(await cdp.panelContexts('.ai-settings'))[0],'AI Provider settings');
- await cdp.waitText('Shared connections',ai);
+ await cdp.waitText('Providers',ai);
  const dimensions=await cdp.evaluate(`(()=>{const main=document.querySelector('.ai-settings'),content=document.querySelector('.ai-settings-content');return {viewport:innerWidth,height:innerHeight,panel:main.getBoundingClientRect().toJSON(),content:content.getBoundingClientRect().width}})()`,ai);
- assert.ok(dimensions.viewport>850,'wide Settings viewport');
- assert.equal(dimensions.panel.right,dimensions.viewport,'scroll container reaches entire right edge');
+ assert.ok(dimensions.viewport>650,'desktop Settings viewport');
+ assert.equal(Math.round(dimensions.panel.right),dimensions.viewport,'scroll container reaches entire right edge');
  assert.equal(dimensions.panel.height,dimensions.height,'scroll container fills entire height');
  assert.ok(dimensions.content<=850,'form retains bounded width');
  // Force overflow in this disposable fixture without adding real connections.
  await cdp.evaluate("document.querySelector('.ai-settings-content').style.minHeight='200vh'",ai);
  const aiOwner=await cdp.call('DOM.getFrameOwner',{frameId:ai.auxData.frameId});
  const aiBox=(await cdp.call('DOM.getBoxModel',{backendNodeId:aiOwner.backendNodeId})).model.content;
- await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:aiBox[0]+dimensions.viewport-20,y:aiBox[1]+dimensions.height/2,deltaX:0,deltaY:300});
+ const pointer={x:aiBox[0]+dimensions.viewport-20,y:aiBox[1]+dimensions.height/2};
+ await eventually(()=>cdp.evaluate(`document.elementFromPoint(${pointer.x},${pointer.y})?.matches('.rtw-view-slot iframe')`),'right edge belongs to the nested editor');
+ await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...pointer});
+ await cdp.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',ai);
+ await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...pointer,deltaX:0,deltaY:300});
  await eventually(()=>cdp.evaluate("document.querySelector('.ai-settings').scrollTop>0",ai),'native wheel at far right scrolls AI settings');
  await cdp.evaluate("document.querySelector('.ai-settings-content').style.minHeight=''",ai);
  checks.push('AI settings scroll container fills its viewport while form stays bounded; native wheel works at far right');
- await cdp.openPanel('Panel Probe');await cdp.openLauncher();
- const count=await cdp.evaluate('document.querySelectorAll(".dock-area .workspace-tab").length');
- await eventually(()=>cdp.evaluate(`(()=>{const item=[...document.querySelectorAll('.workspace-launcher-menu:popover-open .workspace-launcher-item')].find(e=>e.title==='Focus Settings');if(!item)return false;item.click();return true})()`,undefined,true),'focus existing Settings via launcher');
- assert.equal(await cdp.evaluate('document.querySelectorAll(".dock-area .workspace-tab").length'),count);
- assert.equal(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),false);
- checks.push('Settings sections switch via native pointer, nested iframe receives input, already-open Settings stays discoverable');
- await eventually(()=>cdp.evaluate('!!document.querySelector(".dock-area[data-layout-status=saved]")'),'layout saved');
- await cdp.openSettings();await eventually(()=>cdp.evaluate('!!document.querySelector(".view-dialog-overlay dialog:modal")'),'Settings still opens as modal');await cdp.click('Close dialog');
- await cdp.click('Stop World');await cdp.waitText('Start World');await cdp.waitText('World stopped');
- await eventually(()=>icons(),'stopped component icons preserved');
- await cdp.openPanel('Characters');
- await cdp.panelTabPoint('Characters');
- await eventually(()=>cdp.evaluate('document.querySelectorAll(".dock-area iframe").length===0'),'stopped panel has no mounted content');
- await eventually(()=>cdp.evaluate('!!document.querySelector(".dock-area[data-layout-status=saved]")'),'offline layout saved');
+ await cdp.click('Close dialog');
+ await eventually(async()=>(await cdp.panelContexts('.settings-layout')).length===0,'Settings unmounted');
+ await cdp.click('Stop World');await cdp.waitText('Start World');
+ await eventually(()=>cdp.evaluate('!!document.querySelector(".world-empty")&&!document.querySelector(".world-stage iframe,.world-sections")'),'stopped world releases live views');
  await stopHost();const restarted=await start();cdp.rootFrame=(await cdp.call('Page.navigate',{url:restarted})).frameId;await cdp.waitShell();
- await cdp.waitText('World stopped');await eventually(()=>icons(),'cold restart resolves exact per-component stopped icons',30000);
- await cdp.panelTabPoint('Characters');
- await cdp.dragPanel('Scenes','right');await cdp.panelTabPoint('Scenes');
- assert.equal(await cdp.evaluate('document.querySelectorAll(".dock-area iframe").length'),0);
- await eventually(()=>cdp.evaluate('!!document.querySelector(".dock-area[data-layout-status=saved]")'),'cold stopped drag saved');
+ await cdp.waitText('Start World');
+ assert.equal(await cdp.evaluate('document.querySelector(".world-title strong").textContent'),'Icon fixture');
  await cdp.click('Start World');await cdp.waitText('Stop World');
- await eventually(async()=>(await cdp.panelContexts('.characters')).length===1,'offline Characters placeholder mounts when World starts',30000);
- checks.push('stopped layout and cold restart retain distinct icons; click and drag open inert tabs while stopped; start mounts content');
+ await eventually(icons,'reactivation resolves distinct icons',30000);
+ checks.push('stop releases navigation and opening the world after a cold restart restores live contributions');
  assert.deepEqual(cdp.errors,[]);assert.deepEqual(cdp.resourceFailures,[]);
  console.log(JSON.stringify({root,checks},null,2));
 }finally{

@@ -1,7 +1,4 @@
-.execution-settings { padding: 24px; max-width: 720px; color: var(--rtw-text); }
-.execution-settings section { display: grid; gap: 10px; padding: 18px 0; border-bottom: 1px solid var(--rtw-border); }
-.execution-settings p { line-height: 1.5; }
-.execution-settings section button { justify-self: start; }
-.execution-help, .execution-settings small { color: var(--rtw-muted); font-size: 12px; }
-
-.execution-settings section { animation:rtw-arrive .25s ease-out; }
+.execution-settings .manage-card {align-items:start}
+.execution-settings .manage-card label {display:grid;gap:6px;width:100%;font-size:14px;font-weight:610}
+.execution-settings .manage-card input[type=number] {max-width:12em}
+.execution-settings .execution-help {color:var(--orbit-secondary)}

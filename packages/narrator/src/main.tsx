@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient } from '@rintawa/domain';
-import { PromptAction, generateDraft, Icon, NotificationProvider, readTextAsset, Notice, FileInput, AssetImage, uploadImage, Button, Status, useFileDrop } from '@rintawa/ui';
+import { PromptAction, generateDraft, Icon, NotificationProvider, readTextAsset, Notice, AssetImage, uploadImage, Button, Status, useFileDrop } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { importNeedsReview, selectOpening, setupError, startRequirements, type StartRequirement } from './setup-validation';
@@ -86,7 +86,10 @@ function App(){
   const invalidLore = useMemo(()=>draft.story.lore.findIndex(entry=>loreError(entry,loreTexts[entry.id])),[draft.story.lore,loreTexts]);
   if (invalidLore>=0) requirements.push({id:'lore',step:2,action:t('Lorebook'),
     message:t('Lore {count}',{count:invalidLore+1})+' · '+t(loreError(draft.story.lore[invalidLore],loreTexts[draft.story.lore[invalidLore].id]))});
-  useEffect(()=>{if(focusField.current){document.getElementById(focusField.current)?.focus();focusField.current=null;}},[step]);
+  useEffect(()=>{
+    window.scrollTo(0,0);
+    document.querySelector('.setup-tabs [aria-current]')?.scrollIntoView({block:'nearest',inline:'center'});
+    if(focusField.current){document.getElementById(focusField.current)?.focus();focusField.current=null;}},[step]);
   const correct=(requirement:StartRequirement)=>{
     if(requirement.id==='lore')setBook(invalidLore);
     focusField.current=requirement.field??null;
@@ -124,10 +127,22 @@ function App(){
   const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');setNotice('');try{await fn();}catch(e){if(live())setError(e instanceof Error?e.message:String(e));}finally{if(live())setBusy(false);}};
   useEffect(()=>{void connectPanel().then(async c=>{if(!live()){c.dispose();return;}client.current=c;domain.current=new DomainClient(c,'rintawa/narrator/v1');const characters=new DomainClient(c,'rintawa/character/v2');const r=await refresh();
     if(r.setup.phase==='ready'){
-      const state=await c.getState();if(!state.editor&&r.world){await openChat(r.world.initialContextId);return;}
+      const state=await c.getState();if(!state.editor&&!c.initialState.editor&&r.world){await openChat(r.world.initialContextId);return;}
       const n=await domain.current.request<Native>('get-narrator');const character=await characters.request<{profile:Profile}>('get',{itemId:n.world.narratorId});const p=await characters.request<{profile:Profile}>('get',{itemId:n.world.playerId});const d=blank();d.story.narrator={name:character.profile.name,description:character.profile.description,personality:character.profile.personality,portrait:character.profile.portrait,promptName:n.profile.promptName,instructions:n.profile.instructions,postHistoryInstructions:n.profile.postHistoryInstructions,dialogueExamples:n.profile.dialogueExamples};d.player=p.profile;d.story.scenario=n.world.scenario;applyDraft(d,await readTexts(d));setNative(n);setNarratorCharacter(character.profile);setStep(1);
     }else if(r.setup.draftRef){const d=JSON.parse(await readDocument(c,r.setup.frozenSnapshotRef??r.setup.draftRef))as Draft;applyDraft(d,await readTexts(d));if(d.story.source)setStep(1);}
-    else saved.current = latest.current;
+    else {
+      saved.current = latest.current;
+      // No saved draft or existing player can be overwritten by local defaults.
+      const defaults=await c.localProfile().catch(()=>null);
+      if(defaults && live()){
+        let portrait:AssetRef|null=null;
+        if(defaults.avatar){
+          try { portrait=await uploadImage(c,defaults.avatar); }
+          catch { if(live())setError('Could not copy your photo. Choose a portrait or try the local profile again.'); }
+        }
+        if(live())setDraft(previous=>({...previous,player:{...previous.player,name:defaults.name,portrait}}));
+      }
+    }
     const replies = await c.querySourced('rintawa/world-setup/sources/v1', new TextEncoder().encode('{"method":"describe"}'));
     const found: Source[] = [];
     for (const reply of replies) {
@@ -314,19 +329,27 @@ function App(){
   const characterFields = (prefix: 'narrator' | 'player') => {
     const profile = prefix === 'narrator' ? draft.story.narrator : draft.player;
     return <div className="character-fields" data-player={prefix === 'player'}>
+      <div className="story-identity">
       <label>{t('Name')}<input id={`${prefix}-name`} required aria-invalid={!profile.name.trim()} maxLength={512}
         disabled={busy} value={profile.name} onChange={event => setProfile(prefix, { name: event.target.value })} /></label>
-      {profileTexts.map(field=>textField(`${prefix}.${field}`,labels[field]))}
-      <label className="character-portrait-field">{t('Portrait')}
+      {prefix==='player'&&<Button disabled={busy} onClick={()=>void run(async()=>{
+        const value=await client.current!.localProfile();
+        if(!value)throw Error(t('Set up your local profile first.'));
+        setProfile('player',{name:value.name,portrait:value.avatar?await uploadImage(client.current!,value.avatar):null});
+      })}><Icon name="user"/>{t('Use local profile')}</Button>}
+      <label className="character-portrait-field" title={t('Portrait')}>
         <span className="character-portrait">
           <AssetImage client={client.current!} reference={profile.portrait} alt={t('Character portrait')} className="portrait-preview"
             fallback={<Icon name="user" size={40}/>}/>
         </span>
-        <FileInput accept="image/png" disabled={busy} onChange={event => {
+        <span className="portrait-action"><Icon name="upload" size={18}/></span>
+        <input type="file" aria-label={t('Portrait')} accept="image/png" disabled={busy} onChange={event => {
           const file = event.target.files?.[0]; event.target.value = '';
           if (file) void run(async () => setProfile(prefix, { portrait: await uploadImage(client.current!, file) }));
         }}/>
       </label>
+      </div>
+      <div className="story-bio">{profileTexts.map(field=>textField(`${prefix}.${field}`,labels[field]))}</div>
     </div>;
   };
   const textField=(id:string,label=labels[id]??id)=><TextEditor key={id} label={t(label)} disabled={busy}
@@ -373,7 +396,7 @@ function App(){
   const preview = (opening.id === 'custom' ? customOpening : openingPreview)
     .replace(/\{\{(narrator\.name|player\.name|defaults)\}\}/g, (_, token) =>
       token === 'narrator.name' ? draft.story.narrator.promptName || draft.story.narrator.name : token === 'player.name' ? draft.player.name : '');
-  const storyDice = !ready && !draft.story.source && <PromptAction label={t('Generate story')} disabled={busy}
+  const storyDice = !ready && !draft.story.source && <PromptAction showHint label={t('Generate story')} disabled={busy}
     onBusyChange={setBusy} onError={setError} run={async (prompt,signal)=>{
       const result = await generateDraft(client.current!,signal,prompt,
         'Invent an interactive story. Provide a short title, scenario with setting and stakes, initial scene description and a vivid opening message inviting a player decision. Never decide the player’s actions.',
@@ -385,8 +408,8 @@ function App(){
   const tabs = ready ? [1,2,3] : draft.story.source ? [0,5,1,2,3,4] : [0,1,2,3,4];
   const draftState = saveState === 'saving' || saveState === 'failed' || sameEdit(saved.current, edit) ? saveState : 'pending';
   return <main className="narrator-app" data-draft-state={draftState}><h1>{ready? t('Narrator') : t('Create your story')}</h1><Notice level="error" message={error ? t(setupError(error)) : ''} />{notice&&<Status>{t(notice)}</Status>}{busy&&!analysisProgress&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
-    <nav className="setup-tabs">{tabs.map((value,i)=>{const name=['Source','Narrator','Story','Player','Opening','Analysis'][value];return <Button key={name} disabled={busy} aria-current={step===value?'step':undefined} className={step===value?'primary':''} onClick={()=>setStep(value)}>{!ready && <span data-number={i+1} aria-hidden="true"/>}{t(name)}</Button>;})}</nav>
-    <section className="setup-section" data-step={step}>
+    <nav className="setup-tabs" data-wizard={!ready}>{tabs.map((value,i)=>{const name=['Source','Narrator','Story','Player','Opening','Analysis'][value];return <Button key={name} title={t(name)} aria-label={t(name)} disabled={busy} aria-current={step===value?'step':undefined} className={step===value?'primary':''} onClick={()=>setStep(value)}>{!ready && <span data-number={i+1} aria-hidden="true"/>}<span className="step-title">{t(name)}</span></Button>;})}</nav>
+    <section className="setup-section" key={step} data-step={step}>
       {step===0&&<>
         <h2>{t('Choose how to start your story')}</h2>
         {draft.story.source&&<section className="source-choice" role="status"><strong>{t('Selected story: {name}', {name:draft.story.narrator.name})}</strong><p>{t('{count} openings saved.', {count:draft.story.openings.length})}</p><Button disabled={busy} onClick={()=>setStep(1)}>{t('Continue editing')}</Button></section>}
@@ -398,7 +421,7 @@ function App(){
           <input id="story-card-file" aria-label={t('Import a story')} type="file" accept={cardFormats.join(',')} disabled={busy} onChange={e=>{onCardFiles(Array.from(e.currentTarget.files??[]));e.currentTarget.value='';}}/>
           <Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{busy? t('Importing…') : t('Choose file ({formats})', {formats:cardFormats.join(', ')})}</Button>
         </section>}
-        <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyDice}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
+        <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyDice}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button className="primary" disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
       </>}
 
       {step===5&&<CardAnalysis review={draft.analysis} busy={busy} progress={analysisProgress} analyze={analyze} translate={openTranslation}
@@ -419,7 +442,7 @@ function App(){
         {importReview()}
       </>}
       {step===3&&<><div className="player-heading"><h2>{t('Your Character')}</h2>
-        {!ready && <Button disabled={busy} onClick={()=>setPickingPersona(true)}>{t('Copy from another World')}</Button>}
+        {!ready && <Button disabled={busy} onClick={()=>setPickingPersona(true)}><Icon name="world"/>{t('Copy from another World')}</Button>}
       </div>{characterFields('player')}</>}
       {step===4&&<><h2>{t('Opening')}</h2><TextEditor label={t('Your own opening')}
         disabled={busy} value={customOpening} translate={setSelection} replace={custom=>{
@@ -443,7 +466,8 @@ function App(){
     </section><div className="setup-actions">{ready?<><Button disabled={busy} className="primary" onClick={()=>void run(saveNative)}>{t('Save changes')}</Button><Button disabled={busy} onClick={()=>void run(()=>openChat(native!.world.initialContextId))}>{t('Return to chat')}</Button></>:<>
       {saveState === 'saving' && <Status>{t('Saving draft…')}</Status>}
       {saveState === 'failed' && <Status error>{t('Draft could not be saved. Edits are still here.')}</Status>}
-      {step !== 4 && <Button disabled={busy} onClick={()=>void run(async()=>{await flushDraft();setStep(tabs[tabs.indexOf(step)+1]);})}>{t('Next')}</Button>}
+      {step!==0 && <Button className="story-back" disabled={busy} onClick={()=>setStep(tabs[tabs.indexOf(step)-1])}><Icon name="arrowLeft"/>{t('Back')}</Button>}
+      {step !== 4 && step !== 0 && <Button className="primary" disabled={busy} onClick={()=>void run(async()=>{await flushDraft();setStep(tabs[tabs.indexOf(step)+1]);})}>{t('Next')}<Icon name="arrow"/></Button>}
     </>}</div>
   </>}
   {book!==undefined&&client.current&&<Lorebook client={client.current} initial={book} rows={draft.story.lore}

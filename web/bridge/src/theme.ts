@@ -1,28 +1,37 @@
 /** Shell-owned presentation tokens; no domain or transport authority. */
 export type Theme = { mode: 'light' | 'dark' };
 const palettes = {
-  light: { background: '#ffffff', surface: '#f6f6f7', text: '#171719', muted: '#6d6d76', accent: '#765383', border: '#e6e6e9', hover: '#ededf0', raised: '#ffffff', error: '#be4545', positive: '#30724d', 'on-accent': '#ffffff', 'accent-hover': '#674574', 'accent-surface': '#f0eaf4', selected: '#e9dff0', 'selected-text': '#382044', 'border-strong': '#b3acba', placeholder: '#706a77', selection: '#765383', 'selection-text': '#ffffff', 'error-surface': '#fff0f0', overlay: '#0006', shadow: '#0003' },
-  dark: { background: '#000000', surface: '#080808', text: '#eeeeef', muted: '#85858f', accent: '#c9a6db', border: '#1b1b1f', hover: '#131315', raised: '#101012', error: '#e58a8a', positive: '#8cbaa2', 'on-accent': '#170f1c', 'accent-hover': '#dfc1ed', 'accent-surface': '#1b1421', selected: '#211927', 'selected-text': '#eadcf2', 'border-strong': '#514758', placeholder: '#85808e', selection: '#634871', 'selection-text': '#ffffff', 'error-surface': '#190d10', overlay: '#000b', shadow: '#0009' },
+  light: { background: '#f7f5ff', surface: '#ffffff', text: '#201638', muted: '#706886', accent: '#5634da', border: '#e6dfff', hover: '#ede9ff', raised: '#ffffff', error: '#be4545', positive: '#30724d', 'on-accent': '#ffffff', 'accent-hover': '#4323ae', 'accent-surface': '#eee9ff', selected: '#e6dfff', 'selected-text': '#321880', 'border-strong': '#c6b7fc', placeholder: '#706a77', selection: '#5634da', 'selection-text': '#ffffff', 'error-surface': '#fff0f0', overlay: '#0006', shadow: '#0003' },
+  dark: { background: '#151222', surface: '#211b35', text: '#eeeaff', muted: '#b2a9cb', accent: '#bda5ff', border: '#302945', hover: '#32284a', raised: '#2b2145', error: '#e58a8a', positive: '#8cbaa2', 'on-accent': '#170f1c', 'accent-hover': '#dfc1ed', 'accent-surface': '#1b1421', selected: '#302549', 'selected-text': '#eadcf2', 'border-strong': '#514758', placeholder: '#85808e', selection: '#634871', 'selection-text': '#ffffff', 'error-surface': '#190d10', overlay: '#000b', shadow: '#0009' },
 };
 export type Palette = typeof palettes.light;
 // Optional semantic colors, propagated with the existing extensible palette.
 // Independent older views can consume or ignore these without a required-token change.
 const roleplayColors = {
-  light: { 'roleplay-dialogue': '#594862', 'roleplay-emphasis': '#64646d' },
-  dark: { 'roleplay-dialogue': '#cbbbd5', 'roleplay-emphasis': '#a6a6af' },
+  light: { 'orbit-star':'#fff58b', tint:'#e6dfff', 'roleplay-dialogue': '#594862', 'roleplay-emphasis': '#64646d' },
+  dark: { 'orbit-star':'#fff58b', tint:'#463c61', 'roleplay-dialogue': '#cbbbd5', 'roleplay-emphasis': '#a6a6af' },
 };
 const design = {
-  'font-family': "ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
-  'font-size': '14px', 'line-height': '1.5',
-  'radius-small': '5px', 'radius-input': '6px', 'radius-control': '7px',
-  'radius-menu': '9px', 'radius-card': '10px', 'radius-dialog': '12px', 'radius-rail': '15px',
+  'font-family': "Flex, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
+  'font-size': '16px', 'line-height': '1.42',
+  'radius-small': '12px', 'radius-input': '16px', 'radius-control': '24px',
+  'radius-menu': '9px', 'radius-card': '24px', 'radius-dialog': '32px', 'radius-rail': '15px',
   'surface-filter': 'none', 'dialog-shadow': 'none', 'menu-shadow': '0 12px 40px var(--rtw-shadow)',
 };
 const optionalDesign = {
+  'font-mono':'ui-monospace, monospace',
+  'scrollbar-width':'thin', 'rail-scrollbar-width':'none', 'scrollbar-color':'var(--rtw-selected) transparent',
+  'control-duration':'200ms', 'control-filter':'none', 'handle-radius':'100px', 'handle-shadow':'none',
+  'slider-height':'16px', 'slider-radius':'100px', 'slider-inner-radius':'4px', 'slider-gap':'4px',
+  'slider-thumb-width':'4px', 'slider-thumb-height':'44px', 'slider-pressed-width':'2px',
+  'slider-stop-size':'4px', 'slider-fill':'var(--rtw-accent)', 'slider-track':'var(--rtw-selected)',
+  'slider-thumb':'var(--rtw-accent)', 'switch-width':'50px', 'switch-height':'30px', 'switch-radius':'100px',
+  'switch-track':'var(--orbit-soft)', 'switch-fill':'var(--rtw-accent)',
+  'switch-thumb':'var(--rtw-muted)', 'switch-thumb-on':'var(--rtw-on-accent)',
+  'check-radius':'5px', 'check-size':'20px', 'check-fill':'var(--rtw-accent)',
   'border-width': '1px', 'focus-width': '2px',
   'selection-inline-size': '3px', 'selection-block-size': '2px',
   'radius-rail-hover': '12px', 'radius-rail-selected': '13px', 'radius-round': '50%',
-  'tab-labels': 'icon',
 };
 export type DesignTokens = typeof design;
 export type ResolvedTheme = Theme & { palette: Palette & Record<string,string>; design: DesignTokens & Record<string,string> };

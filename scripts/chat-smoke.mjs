@@ -12,7 +12,7 @@ let host,chrome,cdp,launch,ordering;let hostOutput='',chromeOutput='';
 function cli(...args){const r=spawnSync(core,['--home',home,...args],{encoding:'utf8'});if(r.status!==0)throw new Error(`CLI ${args[0]} failed: ${r.stderr}`);return r.stdout;}
 function install(slug,permissions){const out=cli('install',join(artifacts,`${slug}.rtw`));const id=/^instance = (.+)$/m.exec(out)?.[1];assert.ok(id);for(const [component,grants]of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',id,component,grant);}
 install('web-runtime',{runtime:['background-task','loopback-listen']});
-install('web-ui',{shell:['background-task','world-session-read','world-session-write'],home:['background-task','world-session-read']});
+install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','world-session-write'],home:['background-task','world-session-read']});
 install('chat',{backend:['background-task'],ui:['background-task']});
 cli('world-default','rintawa.rtwkit.chat');
 // Exercise the accepted operator composition pin before creating either World.
@@ -160,11 +160,11 @@ try{
   assert.equal(ordering.sharedReads,true);assert.equal(ordering.forgedRejected,true);
   checks.push('atomic forks, shared-prefix editing, single deletion and truncation preserve original; stale/nonmember/collision/invalid-regeneration writes fail');
   checks.push('more than 32 referencing chats remain readable; direct entry proof rejects another chat membership');
-  // Exercise the actual editor and sidebar, including a newly created chat beyond the first list page.
+  // Exercise the actual editor and chat picker, including a newly created chat beyond the first list page.
   await cdp.evaluate('document.querySelector("article.message .history-trigger").click()',panel);await cdp.click('Edit',panel);
   await cdp.waitText('Edit message',panel);await setValue('.history-editor','Edited through actual Chat UI.',panel);await cdp.click('Save',panel);
   await cdp.waitText('Edited through actual Chat UI.',panel);await eventually(()=>cdp.evaluate('document.querySelectorAll("article.message").length===1',panel),'edited prefix only');
-  const editedTitle=await cdp.evaluate('document.querySelector(".conversation-start h2").textContent',panel);
+  const editedTitle=await cdp.evaluate('document.querySelector(".chat-heading h2").textContent',panel);
   assert.equal(editedTitle,'Acceptance conversation');
   await cdp.click('Previous version',panel);await cdp.waitText('Saved through real WASM and SQL COMMIT.',panel);
   assert.equal((await cdp.body(panel)).includes('Edited through actual Chat UI.'),false);
@@ -175,8 +175,8 @@ try{
   await cdp.selectConversation('Acceptance conversation',panel);await cdp.waitText('Saved through real WASM and SQL COMMIT.',panel);await cdp.waitText('Later ID committed first.',panel);
   checks.push('browser reload rereads committed conversation and messages');
   await cdp.createEmptyWorld('Acceptance World B');await eventually(async()=>(await cdp.panelContexts('.chat')).length===0,'World A Chat panel unmounted');await cdp.click('Start World');await cdp.waitText('Stop World');
-  const isolated=await openChat();await cdp.click('Conversations',isolated);await cdp.waitText('New conversation',isolated);
-  await eventually(()=>cdp.evaluate('!!document.querySelector(\'button[aria-label="New conversation"]:not(:disabled)\')',isolated),'World B initial read');
+  const isolated=await openChat();await cdp.click('Toggle conversations',isolated);await cdp.waitText('New scene',isolated);
+  await eventually(()=>cdp.evaluate('!!document.querySelector(\'button.new-conversation-button:not(:disabled)\')',isolated),'World B initial read');
   assert.equal((await cdp.body(isolated)).includes('Acceptance conversation'),false);
   checks.push('second World sharing the UI provider Store cannot see the first World conversation');
   await cdp.openWorld('Acceptance World A'); await cdp.waitText('Stop World');

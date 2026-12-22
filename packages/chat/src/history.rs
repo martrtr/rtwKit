@@ -306,6 +306,7 @@ pub fn changes(
         changes.push(json!({"operation":"set-property","item":entry_id,"key":property("rintawa.chat.entry"),"data":{}}));
     }
     let conversation = Conversation {
+        trash: None,
         version: input.version(source),
         title: input.title.clone(),
         last_entry_id: command.entry_ids.last().copied(),
@@ -354,6 +355,7 @@ mod tests {
     }
     fn source(n: usize) -> Conversation {
         Conversation {
+            trash: None,
             version: None,
             title: "Original".into(),
             last_entry_id: Some(entries(n).last().unwrap().entry_id),

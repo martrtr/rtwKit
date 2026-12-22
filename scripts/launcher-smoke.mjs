@@ -143,7 +143,7 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2],'w',zipfil
   cli('native','grant',manager,'backend','test.echo','--program','/usr/bin/cat');
   const binding=()=>JSON.parse(cli('native','list'));
   const before=binding();
-  await cdp.click('Packages');
+  await cdp.manageSection('Packages');
   const panel=await eventually(async()=>(await cdp.panelContexts('.packages'))[0],'Packages');
   await cdp.waitText('Local library',panel);
   await cdp.evaluate(`[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()`,panel,true);
@@ -244,7 +244,7 @@ try {
         await cdp.waitText('Up to date',settings);
         await cdp.click('Close dialog');
       }
-      await cdp.click('Packages');
+      await cdp.manageSection('Packages');
       const panel = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'package manager');
       await cdp.waitText('Local library', panel);
       await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",panel,true);

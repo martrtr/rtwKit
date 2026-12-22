@@ -1,4 +1,5 @@
-import { usePopupMenu } from './usePopupMenu';
+import {createPortal} from 'react-dom';
+import type {ViewContribution} from '@rintawa/ui/contributions';
 import { useEffect, useRef, useState } from 'react';
 import { BridgeError, handle, setLocalePreference, type RootBridge } from '@rintawa/bridge';
 import { Button, Dialog, Icon, Notice, Status } from '@rintawa/ui';
@@ -8,19 +9,20 @@ type World = { worldId: string; title: string; active: boolean; pendingActive: b
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Operation unavailable';
 const cancelled = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
-export function WorldActions({closeView, canCloseView, bridge, world, reset, refresh, deleted, stopping, fail, settings, hostTools }: {closeView: () => void; canCloseView: boolean;
-  bridge: RootBridge; world: World | null;
-  reset: () => Promise<void>; refresh: () => Promise<unknown>;
-  hostTools: {id:string;title:string;open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
+export function WorldActions({create,power,pending,reviewDelete,reviewed,bridge, world, refresh, deleted, stopping, fail, settings, hostTools }: {reviewDelete:World|null;reviewed:()=>void;
+  create?:()=>void; power?:()=>void; pending:boolean; bridge: RootBridge; world: World | null;
+  refresh: () => Promise<unknown>;
+  hostTools: {id:string;title:string;icon?:ViewContribution['icon'];open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
   useLocale();
-  const { close: hideMenu, triggerProps, menuProps } = usePopupMenu({ id: 'workspace-menu', align: 'end' });
+  const [menu,setMenu]=useState(false);
   const [remove, setRemove] = useState<World | null>(null);
   const [job, setJob] = useState<Export | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  useEffect(()=>{if(reviewDelete){setRemove(reviewDelete);reviewed();}},[reviewDelete,reviewed]);
   const [progress, setProgress] = useState(''); const controller = useRef<AbortController | null>(null); const download = useRef<string | null>(null);
   const release = () => { if (download.current) { const id = download.current; download.current = null; void closePackage(bridge.client, id).catch(() => {}); } };
   const dismiss = () => { controller.current?.abort(); release(); setJob(null); setError(''); setProgress(''); };
-  useEffect(() => { hideMenu(); }, [hideMenu, world?.worldId]);
+  useEffect(() => { setMenu(false); }, [world?.worldId]);
   useEffect(() => () => { controller.current?.abort(); release(); }, [bridge]);
   useEffect(() => {
     if (!job?.handle || !['ready', 'saving'].includes(job.phase)) return;
@@ -95,21 +97,25 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
     } catch (failure) { if (!abort.signal.aborted) { if (!cancelled(failure)) setError(message(failure)); setJob(ready); setProgress(''); } }
     finally { if (controller.current === abort) controller.current = null; setBusy(false); }
   };
-  const menuAction = (work: () => void | Promise<void>) => { hideMenu(); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
+  const menuAction = (work: () => void | Promise<void>) => { setMenu(false); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
   return <>
     <Notice level="error" message={error} />
-    <button {...triggerProps} type="button" className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')}><Icon name="menu" /></button>
-    <div {...menuProps} className="shell-popup-menu workspace-menu" aria-label={t('Workspace controls')}>
-      <button role="menuitem" onClick={() => menuAction(settings)}><Icon name="settings" size={15} />{t('Settings')}</button>
-      {hostTools.map(tool=><button key={tool.id} role="menuitem" onClick={()=>menuAction(tool.open)}>{t(tool.title)}</button>)}
-      {world && <>
-      <button role="menuitem" disabled={!canCloseView} onClick={()=>menuAction(closeView)}>{t('Close active view')}</button>
-      <button role="menuitem" disabled={!world} onClick={() => menuAction(() => { setError(''); setJob({ world: world!, phase: 'review' }); })}>{t('Export World…')}</button>
-      <button role="menuitem" className="danger" disabled={!world} onClick={() => menuAction(() => { setError(''); setRemove(world); })}>{t('Delete World…')}</button>
-      <div className="menu-divider" role="separator" />
-      <button role="menuitem" onClick={() => menuAction(reset)}>{t('Reset layout')}</button>
-      </>}
-    </div>
+    <button onClick={()=>setMenu(true)} aria-haspopup="dialog" type="button" className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')}><Icon name="ellipsis"/></button>
+    {createPortal(<>
+    {menu&&<Dialog open title={world?.title??'Rintawa'} onClose={()=>setMenu(false)}>
+      <div className="orbit-group workspace-menu">
+        {create&&<button className="orbit-row" onClick={()=>menuAction(create)}><Icon name="plus"/>{t('New World')}</button>}
+        {world&&power&&<button className="orbit-row world-power" disabled={pending||world.pendingActive!==null}
+          onClick={()=>menuAction(power)}><Icon name="power"/><span>{t(world.active?'Stop World':'Start World')}</span></button>}
+        <button className="orbit-row" onClick={()=>menuAction(settings)}><Icon name="settings"/><span>{t('Settings')}</span><Icon name="chevronRight"/></button>
+        {hostTools.map(tool=><button key={tool.id} className="orbit-row" onClick={()=>menuAction(tool.open)}>
+          <Icon name={tool.icon??'grid'}/><span>{tool.title}</span><Icon name="chevronRight"/></button>)}
+        {world&&<>
+          <button className="orbit-row" onClick={()=>menuAction(()=>{setError('');setJob({world,phase:'review'})})}><Icon name="download"/>{t('Export World…')}</button>
+          <button className="orbit-row danger" onClick={()=>menuAction(()=>{setError('');setRemove(world)})}><Icon name="trash"/>{t('Delete World…')}</button>
+        </>}
+      </div>
+    </Dialog>}
     <Dialog open={!!remove} title={t('Delete World')} onClose={() => { if (!busy) { setRemove(null); setError(''); } }}>
       <p>{t('Delete {name} and all of its saved data? This cannot be undone.',{name:remove?.title??''})}</p>
       {(remove?.active || remove?.pendingActive !== null) && <p>{t('The World will be stopped first.')}</p>}
@@ -123,5 +129,6 @@ export function WorldActions({closeView, canCloseView, bridge, world, reset, ref
       {progress && <Status>{t(progress)}</Status>}
       <footer><Button onClick={dismiss}>{t('Cancel')}</Button>{job?.phase === 'review' && <Button className="primary" disabled={busy} onClick={() => void prepareExport()}>{t('Create export')}</Button>}{job?.phase === 'ready' && <Button className="primary" disabled={busy} onClick={() => void downloadExport()}>{t('Download .rtw')}</Button>}</footer>
     </Dialog>
+    </>,document.body)}
   </>;
 }

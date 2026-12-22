@@ -31,12 +31,12 @@ function RemoteMedia({ client, url, originalUrl, alt, streaming }: { client: Cli
     return()=>{active=false;lease.release();};
   },[client,url,visible,streaming]);
   const status=failure==='media-too-large'?'Media too large to preview':failure==='unsupported-media'?'Unsupported media format':failure?'Media unavailable':streaming&&!loaded? t('Waiting for media…') : t('Loading media…');
-  const video=loaded?.reference.mediaType.startsWith('video/');
+  const video=loaded?.blob.type.startsWith('video/');
   return <span ref={slot} className="attachment-image">
-    {(!ready||failure) && <MediaStatus text={status} label={alt||undefined}/>}
+    {(!ready||failure) && <MediaStatus error={!!failure} text={status} label={alt||undefined}/>}
     {loaded&&!failure&&(video
       ? <video controls preload="metadata" src={loaded.url} aria-label={alt||t('Video')} style={{display:ready?undefined:'none'}} onLoadedMetadata={()=>setReady(true)} onError={()=>setFailure('media-unavailable')}/>
-      : <img {...previewImageProps(client,{blob:loaded.blob,reference:loaded.reference,url:originalUrl,name:alt||undefined})} src={loaded.url} alt={alt} style={{display:ready?undefined:'none'}} onLoad={e=>{if(e.currentTarget.naturalWidth*e.currentTarget.naturalHeight>64*1024*1024)setFailure('media-too-large');else setReady(true);}} onError={()=>setFailure('media-unavailable')}/>)}
+      : <img {...previewImageProps(client,{blob:loaded.blob,url:originalUrl,name:alt||undefined})} src={loaded.url} alt={alt} style={{display:ready?undefined:'none'}} onLoad={e=>{if(e.currentTarget.naturalWidth*e.currentTarget.naturalHeight>64*1024*1024)setFailure('media-too-large');else setReady(true);}} onError={()=>setFailure('media-unavailable')}/>)}
   </span>;
 }
 const urlTransform = (url: string) => attachmentUrl.test(url) ? url : defaultUrlTransform(url);

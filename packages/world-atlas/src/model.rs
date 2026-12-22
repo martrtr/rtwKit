@@ -14,6 +14,8 @@ pub struct Record {
     pub name: String,
     pub description: String,
     pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub background: Option<crate::lore::Asset>,
 }
 pub fn revision(s: &str) -> Option<u64> {
     s.parse::<u64>()
@@ -26,11 +28,23 @@ impl Record {
             && !self.name.trim().is_empty()
             && self.name.len() <= 512
             && self.description.len() <= 8192
+            && self.background.as_ref().is_none_or(|asset| {
+                asset.valid_ref(64 * 1024 * 1024)
+                    && matches!(
+                        asset.media_type.as_str(),
+                        "image/png" | "image/jpeg" | "image/webp"
+                    )
+            })
             && serde_json::to_vec(self).is_ok_and(|v| v.len() <= 60 * 1024)
     }
 }
 pub fn record_schema() -> Value {
-    json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},"name":{"type":"string","minLength":1,"maxLength":512},"description":{"type":"string","maxLength":8192},"archived":{"type":"boolean"}},"required":["revision","name","description","archived"],"additionalProperties":false})
+    let background = json!({"type":"object","properties":{
+        "digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+        "size":{"type":"string","pattern":"^[1-9][0-9]{0,7}$"},
+        "mediaType":{"enum":["image/png","image/jpeg","image/webp"]}
+    },"required":["digest","size","mediaType"],"additionalProperties":false});
+    json!({"type":"object","properties":{"background":background,"revision":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},"name":{"type":"string","minLength":1,"maxLength":512},"description":{"type":"string","maxLength":8192},"archived":{"type":"boolean"}},"required":["revision","name","description","archived"],"additionalProperties":false})
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -178,6 +192,7 @@ mod tests {
             name: "Harbor".into(),
             description: "Dock".into(),
             archived: false,
+            background: None,
         }
     }
     #[test]
@@ -251,5 +266,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tx["changes"][0]["data"]["archived"], true);
+    }
+    #[test]
+    fn background_is_optional_and_only_accepts_bounded_raster_assets() {
+        let mut place = rec();
+        assert!(json!(place).get("background").is_none());
+        let mut asset = crate::lore::Asset {
+            digest: format!("sha256:{}", "a".repeat(64)),
+            size: "12500".into(),
+            media_type: "image/webp".into(),
+        };
+        place.background = Some(asset.clone());
+        assert!(place.valid());
+        assert_eq!(
+            serde_json::from_value::<Record>(json!(place)).unwrap(),
+            place
+        );
+        asset.media_type = "image/svg+xml".into();
+        place.background = Some(asset.clone());
+        assert!(!place.valid());
+        asset.media_type = "image/jpeg".into();
+        asset.size = "67108865".into();
+        place.background = Some(asset);
+        assert!(!place.valid());
     }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Client } from '../../bridge/src/index.ts';
+import { Client, BridgeError } from '../../bridge/src/index.ts';
 import { observeResource } from '../src/observe.ts';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(check){const end=Date.now()+2000;while(Date.now()<end){if(await check())return;await pause(5);}throw Error('condition timed out');}
@@ -85,5 +85,22 @@ test('continuous refresh requests cannot keep postponing the next read', async (
     try { await until(() => resolved); }
     finally { clearInterval(flood); }
     assert.ok(reads >= 2);
+  } finally { watch.close(); }
+});
+
+test('temporary unavailability during tab startup resolves the pending read without an error notice', async () => {
+  let reads=0;
+  const seen=[], errors=[];
+  const watch=observeResource({read:async()=>{
+    if (++reads!==2) throw new BridgeError('unavailable');
+    return 'ready';
+  },apply:value=>seen.push(value),failed:e=>errors.push(e.code)});
+  try {
+    await watch.refresh();
+    assert.deepEqual(seen,['ready']);
+    assert.deepEqual(errors,[]);
+    await assert.rejects(watch.refresh(),/unavailable/);
+    assert.equal(reads,4);
+    assert.deepEqual(errors,['unavailable']);
   } finally { watch.close(); }
 });

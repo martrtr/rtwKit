@@ -4,4 +4,8 @@ launchable = false
 
 [[contributions]]
 point = "rintawa/ui/settings/sections/v1"
-payload = '{"id":"web-ui","title":"Web UI","order":10,"scope":"global"}'
+payload = '{"keywords":["nickname","username","photo","player","ник","фото","игрок","аватарка","мастер настройки","setup wizard"],"icon":"circleUserRound","id":"account","title":"Profile","translations":{"ru":"Профиль"},"order":80,"scope":"global","summary":{"label":"Name, avatar and accounts","translations":{"ru":"Имя, аватар, аккаунты"}},"featured":true}'
+
+[[contributions]]
+point = "rintawa/ui/system/sections/v1"
+payload = '{"scope":"global","id":"connection","icon":"globe","title":"Web UI","order":10,"summary":{"label":"Port and private URL","translations":{"ru":"Порт и приватный адрес"}}}'

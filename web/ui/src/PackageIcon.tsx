@@ -47,6 +47,6 @@ export function PackageIcon({ digest, size, client, domain, previewName }: {
   const current = image?.digest === digest ? image : null;
   return <span ref={container} className="package-icon" style={{ width: size, height: size }}>
     {current ? <img {...(previewName&&client?previewImageProps(client,{blob:current.blob,reference:current.reference,name:previewName}):{})} src={current.url} alt={previewName??""} style={{ imageRendering: current.rendering }} onError={() => { current.revoke(); setImage(null); }} />
-      : <Icon name="grid" size={size} />}
+      : <Icon name="package" size={Math.round(size*.6)} />}
   </span>;
 }

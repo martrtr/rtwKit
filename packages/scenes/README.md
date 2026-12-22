@@ -87,7 +87,9 @@ interface. Existing Worlds require explicit retention/adoption of saved state;
 installing another package cannot invent it. Keep contract selection and existing
 authoritative point selection aligned when using targeted calls.
 
-The Scenes view has **Scene editor** and **Current scenes** tools. Selection belongs
+The drawer opens on the selected scene. The scene library and **Current scenes**
+are available from the drawer. Updating several members together requires the
+owner to admit begin-replace-members. Existing grants are preserved. Selection belongs
 to Scenes as `rintawa.scenes.selection@1 {revision,sceneIds}` on any ordinary World
 context object; get-selection and begin-set-selection use an itemId, not a Chat DTO.
 The conversation chooser is an optional UI shortcut. Authoring is revision guarded

@@ -8,8 +8,29 @@ Chat history to the same item. A generic Chat may also exist without a Scene.
 
 Send an empty message to advance the scene. For a saved interrupted reply,
 choose **Continue** in its menu. Arrows switch between message variants.
-The header lists all versions, including deletions. Only **Fork here** creates
-a separate sidebar chat.
+Select the conversation title to open the chat picker. After deleting a message
+or truncating the chat, choose **Restore previous messages** in chat settings
+to return to the conversation before the change.
+**Fork here** creates a separate chat. The scene control mounts a contributed
+editor on the left. Use the message menu to bookmark a reply and the header
+menu to adjust reading preferences or export the selected conversation as
+plain text. The view stores up to 18 bookmark IDs. Load earlier pages to
+include older bookmarks in the list.
+
+**Next turn** applies to one send in the current chat. Choosing a character
+requests that participant through the narrative policy's `requestedSubject`
+field with one output. Eligibility is rechecked by the policy. **No reply**
+saves the player's message without starting generation.
+
+**Move to trash** hides the root chat and all its implicit variants. Restore
+it from **Choose chat → Trash**. Explicit forks, shared messages, attachments
+and Scenes stay intact. Trash is a listing preference for the World, so
+existing references and reads still work. The Chat panel submits
+`begin-set-trash` with the root `conversationId`, `trashed` boolean and
+`expectedTrashRevision` string. The root conversation's optional `trash`
+object holds `trashed` and `revision` (initially absent, revision `"0"`).
+The System rejects stale changes. Successful moves advance the trash
+revision independently of transcript revisions.
 
 The current conversation property is `rintawa.chat.conversation@2`
 (`title,lastEntryId,revision`, optional `version`). Attribution `rintawa.chat.attribution@2` stores a
@@ -26,10 +47,9 @@ must supply the attachments array, including an empty array for text-only messag
 Markdown supports CommonMark/GFM; saved and streaming messages display unfinished inline formatting while keeping the stored text intact. Local images use `![alt](attachment:<id>)`.
 External HTTPS (or explicitly granted local HTTP) images load under the host HTTP policy.
 Remote raster images and MP4/WebM embeds share the same cache and permission gate.
-Successful remote loads are cached by URL hash in the Chat owner’s local World preferences,
-with a bounded index of 128 references to immutable Asset Store bytes. Cached images need
-no HTTP request when the World is reopened. Chat loads the bounded URL-hash index alongside the initial transcript so cached media can read the existing asset directly. A bounded channel-local cache also retains recently
-shown media object URLs so switching conversations does not reread their bytes. Remote media
+Web UI caches downloads under a URL hash scoped to this World and Chat instance.
+The host still authorizes HTTP on misses. Chat hands off bounded chunks to the panel and
+releases the operation. A cache-only streaming read never starts HTTP. Remote media
 uses the host’s 32 MiB response bound (16 MiB if an exact size is unavailable). Ordinary files can be downloaded through the root UI. Automatic image previews are limited to
 64 MiB and 64 megapixels; larger originals remain downloadable. Inference receives only message text.
 

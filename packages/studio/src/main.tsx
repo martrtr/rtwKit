@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
 import { DomainClient, selectedDomain } from '@rintawa/domain';
@@ -36,6 +36,7 @@ type Snapshot = {
   available: boolean;
   instance: string;
   busy: boolean;
+  batch: number | null;
   restart: string | null;
   tool: unknown;
 };
@@ -69,6 +70,8 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
   const [choice, pick] = useState('');
   const [destinations, choose] = useState(['host']);
   const [slots, show] = useState<{ scope: string; values: (string | null)[] }>();
+  const rail = useRef<HTMLElement>(null);
+  const pendingBatch = useRef<number | null>(null);
   const [hub, edit] = useState(false);
   const row = state?.projects.find((p) => p.config.path === selected) ?? state?.projects[0];
   const config = row?.config,
@@ -167,10 +170,43 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
       }
       await api.request('follow', { path, scope, slot: slot ?? null, digest: item.artifact });
     });
+  const pending = state?.projects.filter(p => p.work.queued || p.work.building).length ?? 0;
+  async function reviewBatch({batch, projects}: Snapshot) {
+    if (!batch) return;
+    const skipped = projects.filter(p => p.work.error).map(p => p.config.subject ?? basename(p.config.path));
+    if (skipped.length === projects.length) throw Error(t('All builds failed.', 'Не удалось собрать ни один проект.'));
+    const groups = [];
+    for (const scopeId of [...(await api.request<World[]>('worlds')).map(w => w.scope), 'host']) {
+      const items = await api.request<Review['item'][]>('batch-items', {batch, scope:scopeId});
+      if (items.length) groups.push({scopeId, items});
+    }
+    const ok = await client.request('ui.review-update', {groups, restart:true, skipped});
+    if (ok === null) throw Error(t('Update Web UI first.', 'Сначала обновите Web UI.'));
+  }
+  useEffect(() => {
+    if (!state?.batch || state.batch !== pendingBatch.current || state.busy || busy || offline) return;
+    pendingBatch.current = null;
+    void run(() => reviewBatch(state));
+  }, [state, busy, offline]);
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    function wheel(e:WheelEvent) {
+      if (e.ctrlKey || e.shiftKey || e.deltaX || !e.deltaY || !el) return;
+      const left = el.scrollLeft;
+      el.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1);
+      if (el.scrollLeft !== left) e.preventDefault();
+    }
+    el.addEventListener('wheel', wheel, {passive:false});
+    return () => el.removeEventListener('wheel', wheel);
+  }, [!!row]);
+  useEffect(() => {
+    rail.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({inline:'nearest', block:'nearest'});
+  }, [path]);
   const notice = error && <Status error>{error}</Status>;
   const connect = (
     <Button
-      className="primary"
+      className={row ? '' : 'primary'}
       disabled={!state?.available || blocked}
       onClick={() => {
         fail('');
@@ -198,21 +234,54 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
       'Выбор в Packages изменился. Проверьте экземпляр ещё раз.',
     ),
     'stop-world': t('Stop this World and try again.', 'Остановите мир и повторите попытку.'),
+    'native-action-unbound': t(
+      'Authorize rtw-cli for this Studio build to continue.',
+      'Разрешите запуск rtw-cli для этой сборки Studio.',
+    ),
+    'native-action-failed': t(
+      'rtw-cli did not finish the request. Check the executable and timeout in the native grant.',
+      'rtw-cli не завершил запрос. Проверьте путь и тайм-аут в разрешении.',
+    ),
     'project-unavailable': t('Check the directory path and access.', 'Проверьте путь и доступ к папке.'),
   };
+  const buildError = work?.error && work.error !== 'build-error' ? work.error : null;
+  const buildNotice = buildError && (messages[buildError] ?? t(
+    'Build failed. See the details in Studio.',
+    'Сборка завершилась ошибкой. Подробности в Studio.',
+  ));
   const linked = config?.targets.filter((a) => a.digest === work?.digest && !work.issues[a.instance]) ?? [];
   const complete =
     config &&
     config.scopes.length > 0 &&
     config.scopes.every((scope) => linked.some((a) => a.scope === scope)) &&
     linked.length === config.targets.length;
+  function buildStatus() {
+    if (!state?.available) return t('Waiting for rtw-cli authorization', 'Ожидается разрешение для rtw-cli');
+    if (work?.building) return t('Building…', 'Сборка…');
+    if (work?.queued) return t('Build queued', 'Сборка в очереди');
+    if (work?.error) return t('Check build', 'Проверьте сборку');
+    if (complete) return t('Build selected', 'Сборка выбрана');
+    if (!work?.digest) return t('Ready to build', 'Готово к сборке');
+    return config?.scopes.length
+      ? t('Ready for review', 'Готово к проверке')
+      : t('Saved to the library', 'Сборка сохранена в библиотеку');
+  }
   return (
-    <div className="studio">
-      <aside>
-        <header>
-          <strong>Studio</strong>
-          <Icon name="branch" size={17} />
-        </header>
+    <div className="studio manage-page">
+      <header>
+        <h1>Studio</h1>
+        {row && state && <div className="studio-actions">
+          {connect}
+          <Button className="primary rebuild-all" disabled={blocked || !state.available || !!pending}
+            onClick={() => run(async () => { pendingBatch.current = await api.request<number>('build-all'); })}>
+            <Icon name="refresh" size={17}/>
+            {state.batch && pending ? t('Building', 'Сборка') + ' · ' + (state.projects.length - pending) + '/' + state.projects.length :
+              t('Rebuild all and restart', 'Пересобрать всё и перезапустить')}
+          </Button>
+        </div>}
+      </header>
+      {row && state && <aside ref={rail} aria-label={t('Local projects', 'Локальные проекты')}>
+
         {state?.projects.map(({ config: c, work: w }) => (
           <Button
             className="project"
@@ -237,10 +306,13 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
             </span>
           </Button>
         ))}
-        {!!row && connect}
-      </aside>
+      </aside>}
       <main>
         {!adding && notice}
+        {state?.batch && !state.busy && !busy && <Button className="review-batch"
+          disabled={blocked} onClick={() => run(() => reviewBatch(state))}>
+          {t('Review builds', 'Проверить сборки')}
+        </Button>}
         {offline && (
           <Status error>
             {t(
@@ -250,12 +322,12 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
           </Status>
         )}
         {state && !state.available && (
-          <section>
-            <strong>{t('Connect rtw-cli once', 'Подключите rtw-cli один раз')}</strong>
+          <section className="setup-cli">
+            <strong>{t('Authorize rtw-cli', 'Разрешите запуск rtw-cli')}</strong>
             <p>
               {t(
-                'Grant the installed backend native-action, then bind your trusted executable using its absolute path.',
-                'Выдайте backend право native-action и привяжите доверенный исполняемый файл по абсолютному пути.',
+                'Studio needs a binding to your trusted rtw executable for its current build.',
+                'Привяжите доверенный исполняемый файл rtw к текущей сборке Studio.',
               )}
             </p>
             <code>
@@ -266,7 +338,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
         {state?.restart && <Status>{state.restart}</Status>}
         {!row && state && (
           <div className="empty">
-            <Icon name="branch" size={36} />
+            <span className="studio-mark"><Icon name="branch" size={44} /></span>
             <h2>{t('Test local changes', 'Проверяйте локальные изменения')}</h2>
             <p>
               {t(
@@ -307,23 +379,13 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                 Hub
               </Button>
             </nav>
-            {work.error && <pre role="alert">{messages[work.error] ?? work.error}</pre>}
+            {buildNotice && <Status error>{buildNotice}</Status>}
             {!hub && (
               <>
                 <section>
                   <header>
                     <strong>
-                      {work.building || work.queued
-                        ? t('Building…', 'Сборка…')
-                        : work.error
-                          ? t('Check build', 'Проверьте сборку')
-                          : complete
-                            ? t('Build selected', 'Сборка выбрана')
-                            : work.digest
-                              ? config.scopes.length
-                                ? t('Ready for review', 'Готово к проверке')
-                                : t('Saved to the library', 'Сборка сохранена в библиотеку')
-                              : t('Ready to build', 'Готово к сборке')}
+                      {buildStatus()}
                     </strong>
                     {work.digest && (
                       <code title={work.digest}>
@@ -331,6 +393,12 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                       </code>
                     )}
                   </header>
+                  {buildError && !messages[buildError] && (
+                    <details className="build-details" open>
+                      <summary>{t('Build details', 'Подробности сборки')}</summary>
+                      <pre>{buildError}</pre>
+                    </details>
+                  )}
                   <strong>{t('Install in', 'Установить в')}</strong>
                   {scopes(config.scopes, (scopes) => void configure({ scopes }))}
                   {!config.scopes.length && work.digest && (
@@ -406,7 +474,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                     {t('Build when Rintawa starts', 'Собирать при запуске Rintawa')}
                     <input
                       type="checkbox"
-                      checked={config.startup}
+                      className="manage-switch" checked={config.startup}
                       disabled={blocked}
                       onChange={(e) => configure({ startup: e.target.checked })}
                     />
@@ -414,7 +482,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                   <label>
                     {t('Rebuild after saving files', 'Пересобирать после сохранения')}
                     <input
-                      className="watch"
+                      className="watch manage-switch"
                       type="checkbox"
                       checked={config.watch}
                       disabled={blocked}

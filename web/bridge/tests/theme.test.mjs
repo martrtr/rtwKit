@@ -28,10 +28,19 @@ test('resolved presentation is complete, applies both palette and design, and re
   assert.equal(el.style.values.get('--rtw-custom-glass-opacity'),'0.7');
   assert.equal(el.style.colorScheme,'light');
   applyTheme({mode:'dark'},el);
-  assert.equal(el.style.values.get('--rtw-background'),'#000000');
-  assert.equal(el.style.values.get('--rtw-radius-dialog'),'12px');
+  assert.equal(el.style.values.get('--rtw-background'),'#151222');
+  assert.equal(el.style.values.get('--rtw-radius-dialog'),'32px');
   assert.equal(el.style.values.get('--rtw-surface-filter'),'none');
   assert.equal(el.style.values.has('--rtw-custom-glass-opacity'),false);
+});
+
+test('changing the theme restores default slider, switch, typography and scroll tokens',()=>{
+  const el={style:style()};
+  const design={'slider-thumb-width':'24px','switch-width':'52px','font-mono':'monospace','scrollbar-width':'auto'};
+  applyTheme(resolveTheme({mode:'light'},{design}),el);
+  for(const [key,value] of Object.entries(design))assert.equal(el.style.values.get('--rtw-'+key),value);
+  applyTheme({mode:'dark'},el);
+  for(const key of Object.keys(design))assert.equal(el.style.values.get('--rtw-'+key),resolveTheme({mode:'dark'}).design[key]);
 });
 
 test('panel applies the initial snapshot before resolving its connection',async()=>{
@@ -41,11 +50,11 @@ test('panel applies the initial snapshot before resolving its connection',async(
   const restore=globals({window:win,document:doc,location:{hash:'#rtwBridge='+nonce,href:origin+'/bundle/test/index.html'}});
   const ports=new MessageChannel();let client;
   try{
-    const ready=connectPanel((theme,palette)=>{assert.equal(theme.mode,'light');assert.equal(palette.background,'#ffffff');assert.equal(doc.documentElement.style.colorScheme,'light');});
+    const ready=connectPanel((theme,palette)=>{assert.equal(theme.mode,'light');assert.equal(palette.background,'#f7f5ff');assert.equal(doc.documentElement.style.colorScheme,'light');});
     assert.equal(hello.themeReady,true);
     const ack=new Promise(resolve=>ports.port1.onmessage=e=>resolve(e.data));
     message(win,{source:win.parent,origin,data:{v:1,type:'rtw:init',nonce,state:{},visible:false,theme:resolveTheme({mode:'light'}),themeRevision:4,worldId:null,locale:'en',localePreference:null},ports:[ports.port2]});
-    client=await ready;assert.equal(doc.documentElement.style.values.get('--rtw-background'),'#ffffff');
+    client=await ready;assert.equal(doc.documentElement.style.values.get('--rtw-background'),'#f7f5ff');
     assert.deepEqual(await ack,{v:1,type:'theme-ready',revision:4});
   }finally{client?.dispose();ports.port1.close();ports.port2.close();restore();}
 });

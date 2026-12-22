@@ -13,7 +13,7 @@ let host,chrome,cdp,hostOutput='',chromeOutput='',stage='setup';const browserEve
 function cli(...args){const r=spawnSync(core,['--home',home,...args],{encoding:'utf8'});if(r.status!==0)throw Error(`CLI ${args.join(' ')}: ${r.stderr}`);return r.stdout;}
 function install(name,permissions){const output=cli('install',join(artifacts,`${name}.rtw`)),id=/^instance = (.+)$/m.exec(output)?.[1];assert.ok(id);for(const [component,grants] of Object.entries(permissions))for(const grant of grants)cli('grant-runtime',id,component,grant);}
 install('web-runtime',{runtime:['background-task','loopback-listen']});
-install('web-ui',{shell:['background-task','world-session-read','world-session-write'],home:['background-task','world-session-read']});
+install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','world-session-write'],home:['background-task','world-session-read']});
 install('chat',{backend:['background-task'],ui:['background-task']});
 install('message-view-fixture',{inspector:['background-task']});
 cli('world-default','rintawa.rtwkit.chat');cli('world-default','rintawa.test.message-view');

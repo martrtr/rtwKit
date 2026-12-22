@@ -1,6 +1,7 @@
 import { t } from './i18n.ts';
 
 export const generationError = (code: string) => {
+  if (code === 'primary-provider-required') return 'Your message is saved. Select an AI provider in settings to get a reply.';
   if (code === 'stale-context') return 'The scene or conversation changed while the reply was being generated. The unfinished reply was not saved. Your previous messages are safe. Send an empty message to reply in the updated scene.';
   if (code === 'deadline-exhausted') return 'The conversation turn reached its time limit. Slower models may need a longer execution budget. Saved replies remain in the chat.';
   if (code === 'provider-cooldown') return 'The AI provider is still cooling down after a rate limit. No new request was sent. Wait before sending an empty message. Your messages are saved.';

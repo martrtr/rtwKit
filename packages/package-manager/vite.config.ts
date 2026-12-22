@@ -5,6 +5,6 @@ export default defineConfig({
   plugins: [react()],
   build: {
     sourcemap: false,
-    rollupOptions: { input: { packages: 'index.html', hub: 'hub.html', settings: 'settings.html' } },
+    rollupOptions: { input: { packages: 'index.html', hub: 'hub.html', settings: 'settings.html', storage: 'storage.html' } },
   },
 });

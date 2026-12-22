@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, type Client } from '@rintawa/bridge';
 import { DomainClient, observeResource, type Observation } from '@rintawa/domain';
-import { Button, Notice, NotificationProvider, Status } from '@rintawa/ui';
+import {viewContributions,contributionLabel,type ViewContribution} from '@rintawa/ui/contributions';
+import { Button, Icon, Notice, NotificationProvider, Status } from '@rintawa/ui';
 import { UpdatePanel, type Updates } from './UpdatePanel';
 import '@rintawa/ui/style.css';
 
@@ -21,6 +22,7 @@ function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  const [links,setLinks]=useState<ViewContribution[]>([]);
   const [panel,setPanel] = useState(false);
   const [modal,setModal] = useState(false);
   const pendingAccess = useRef<'network'|'install'|'hub'>('hub');
@@ -30,6 +32,11 @@ function App() {
       if (closed) { c.dispose(); return; }
       bridge.current = client = c;
       setModal(c.initialState.presentation === 'application-update');
+      if(c.initialState.presentation!=='application-update'){
+        void viewContributions(c,'rintawa/ui/system/sections/v1','title').then(result=>{
+          if(!closed)setLinks(result.items);
+        }).catch(e=>{if(!closed)setError(String(e))});
+      }
       api.current = new DomainClient(c,'rintawa/packages/v1');
       c.onPermissionsChanged(() => {
         if (pendingAccess.current==='network') void run('check-application-update');
@@ -75,37 +82,44 @@ function App() {
       <Status>{t(settings ? 'Unavailable' : 'Working…')}</Status>}
     {notice}
   </>;
-  return <main style={{padding:20}}>
-    <h3>{t('Package Manager')}</h3>
-    <label style={{display:'flex',gap:8,alignItems:'center'}}>
-      <input type="checkbox" checked={settings?.autoCleanup ?? true} disabled={!settings || busy}
-        onChange={e => void run('set-auto-cleanup',{enabled:e.target.checked})}/>
-      {t('Automatically remove unused outdated builds')}
-    </label>
-    {settings && !settings.cleanupAvailable && <Status>{t('Automatic archive cleanup is managed in General.')}</Status>}
-    {settings?.cleanupAvailable && <>
-      <h3>{t(updates?'Rintawa and extension updates':'Extension updates')}</h3>
-      <div style={{display:'flex',gap:12,flexWrap:'wrap',alignItems:'center'}}>
-        <label>{t('Branch')} <select className="rtw-input" aria-label={t('Branch')} disabled={disabled} value={settings.channel}
-          onChange={e => void run('check-application-update',{channel:e.target.value})}>
-          <option value="main">main</option><option value="dev">dev</option>
-        </select></label>
-        {updates && <><Button disabled={disabled} onClick={()=>void run('check-application-update')}>{t('Check for updates')}</Button>
-        {(updates.error === 'permission'||!updates.canInstall) && <Button disabled={busy} onClick={()=>void allowUpdates()}>{t('Allow access')}</Button>}
-        {updates.release && <Button className="primary" onClick={()=>setPanel(true)}>{t('View update')}</Button>}</>}
-      </div>
-      {updates && !updates.release && <Status error={!!updates.error}>{updates.error ? updateError(updates.error) :
-        t(updates.phase === 'checking' ? 'Checking for updates…' : 'Up to date')}</Status>}
-      <h3>RTW Hub</h3>
-      <label style={{display:'flex',gap:8,alignItems:'center'}}>
-        <input id="hub-statistics" type="checkbox" checked={settings.hubStatistics} disabled={busy}
-          onChange={e => void run('set-hub-statistics',{enabled:e.target.checked})}/>
-        {t('Share Hub statistics via Nostr')}
-      </label>
-      <Status>{t('Hub installs and likes are public under one local pseudonym. Turning this off does not erase previous posts.')}</Status>
-      {settings.hubStatistics && !!settings.hubMissingAccess?.length && <Button disabled={busy}
-        onClick={()=>{pendingAccess.current='hub';void requestHubAccess(bridge.current!,settings.hubMissingAccess).catch(()=>{});}}>{t('Allow access')}</Button>}
-    </>}
+  return <main className="manage-page system-page">
+    <h1>{t('System')}</h1>
+    <div className="manage-stack">
+      {settings?.cleanupAvailable&&<section className="manage-card">
+        <h2>Rintawa Orbit</h2>
+        <div className="manage-actions">
+          <label>{t('Branch')} <select className="rtw-input" disabled={disabled} value={settings.channel}
+            onChange={e=>void run('check-application-update',{channel:e.target.value})}>
+            <option value="main">main</option><option value="dev">dev</option>
+          </select></label>
+          {updates&&!updates.release&&<Status error={!!updates.error}>{updates.error?updateError(updates.error):
+            t(updates.phase==='checking'?'Checking for updates…':'Up to date')}</Status>}
+        </div>
+        {updates&&<div className="manage-actions">
+          <Button disabled={disabled} onClick={()=>void run('check-application-update')}><Icon name="refresh"/>{t('Check for updates')}</Button>
+          {(updates.error==='permission'||!updates.canInstall)&&<Button disabled={busy} onClick={()=>void allowUpdates()}>{t('Allow access')}</Button>}
+          {updates.release&&<Button className="primary" onClick={()=>setPanel(true)}>{t('View update')}</Button>}
+        </div>}
+      </section>}
+      {settings&&<div className="orbit-group">
+        {settings.cleanupAvailable&&<label className="orbit-row">
+          <span>{t('Share Hub statistics via Nostr')}<small>{t('Hub installs and likes are public under one local pseudonym. Turning this off does not erase previous posts.')}</small></span>
+          <input className="manage-switch" id="hub-statistics" type="checkbox" checked={settings.hubStatistics} disabled={busy}
+            onChange={e=>void run('set-hub-statistics',{enabled:e.target.checked})}/>
+        </label>}
+        <label className="orbit-row">
+          <span>{t('Automatically remove unused outdated builds')}{!settings.cleanupAvailable&&<small>{t('Automatic archive cleanup is managed in General.')}</small>}</span>
+          <input className="manage-switch" type="checkbox" id="auto-cleanup" checked={settings.autoCleanup} disabled={busy||!settings.cleanupAvailable}
+            onChange={e=>void run('set-auto-cleanup',{enabled:e.target.checked})}/>
+        </label>
+      </div>}
+      {settings?.cleanupAvailable&&settings.hubStatistics&&!!settings.hubMissingAccess?.length&&<Button disabled={busy}
+        onClick={()=>{pendingAccess.current='hub';void requestHubAccess(bridge.current!,settings.hubMissingAccess).catch(e=>setError(String(e)))}}>{t('Allow access')}</Button>}
+      {links.map(item=><button key={item.id} className="orbit-row" onClick={()=>void bridge.current?.openView(item.view,{presentation:'dialog',state:{presentedAs:'system'}}).catch(e=>setError(String(e)))}>
+        <span className="orbit-tile"><Icon name={item.icon??'settings'}/></span>
+        <span><b>{contributionLabel(item)}</b>{item.summary&&<small>{contributionLabel(item.summary)}</small>}</span><Icon name="chevronRight"/>
+      </button>)}
+    </div>
     {notice}
   </main>;
 }

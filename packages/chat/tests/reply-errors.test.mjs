@@ -15,5 +15,6 @@ test('provider failures preserve useful recovery guidance', () => {
   assert.doesNotMatch(generationError('provider-cooldown'),/HTTP 429/);
   assert.match(generationError('http-timeout'),/request timeout/);
   assert.match(generationError('deadline-exhausted'),/execution budget/);
+  assert.match(generationError('primary-provider-required'),/Select an AI provider/);
   assert.match(generationError('other-error'),/Details: other-error/);
 });

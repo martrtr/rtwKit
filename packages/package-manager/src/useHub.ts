@@ -4,6 +4,7 @@ import type {DomainClient} from '@rintawa/domain';
 import {entries,readCatalog,type Listing,type Page,type Snapshot} from './hub';
 import type {Artifact} from './inventory';
 import type {Selection} from './scope';
+import {cacheRead,cacheWrite} from '@rintawa/ui/cache';
 import {domainRead} from './read';
 
 type State={
@@ -22,6 +23,19 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
   const [state,setState]=useState<State|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
+  const catalogKey='hub/catalog-v1';
+  useEffect(()=>{
+    if(!client||!browse)return;
+    let mounted=true;
+    // Cached descriptions are display-only. Downloads still require a matching
+    // id and digest in the backend's authenticated catalog.
+    void cacheRead(client,catalogKey).then(async blob=>{
+      if(!blob)return;
+      const saved:Snapshot=JSON.parse(await blob.text());
+      if(mounted&&Array.isArray(saved.rows))setSnapshot(live=>live.rows.length?live:saved);
+    }).catch(()=>{});
+    return ()=>{mounted=false};
+  },[client,browse]);
   const running=useRef(false);
   const checked=useRef(false);
   const stop=useRef<AbortController|null>(null);
@@ -65,7 +79,10 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
       if(transferring)await refresh();
       if(current.sequence!=='0' && (!row || !snapshot.rows.length)){
         const next=await readCatalog(after=>domainRead<Page>(api,'hub-page',{sequence:current.sequence,after},signal));
-        if(!signal.aborted)setSnapshot(next);
+        if(!signal.aborted){
+          setSnapshot(next);
+          void cacheWrite(client,catalogKey,new Blob([JSON.stringify(next)],{type:'application/json'}));
+        }
       }
       setError(current.outcome?.error || current.error || '');
       return !signal.aborted && started && row && current.outcome?.id===row.id

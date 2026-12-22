@@ -110,11 +110,13 @@ export function CssSnippets({ client }: { client: Client }) {
 
   return <section className="css-snippets" aria-labelledby="css-snippets-title" aria-busy={pending}>
     <header className="css-snippets-heading">
-      <h4 id="css-snippets-title">{t('CSS snippets')}</h4>
+      <h3 id="css-snippets-title">{t('CSS snippets')}</h3>
       <div className="css-snippets-actions">
         {library?.paused && <Button disabled={pending} onClick={() => void run({ action: 'resume' })}>{t('Resume CSS')}</Button>}
-        <Button disabled={!library || pending} onClick={() => fileInput.current?.click()}>{t('Import CSS')}</Button>
-        <Button disabled={!library || pending} onClick={startDraft}><Icon name="plus" size={16}/>{t('New snippet')}</Button>
+        <button className="icon-button" disabled={!library||pending} title={t('Import CSS')} aria-label={t('Import CSS')}
+          onClick={()=>fileInput.current?.click()}><Icon name="upload"/></button>
+        <button className="icon-button primary" disabled={!library||pending} title={t('New snippet')} aria-label={t('New snippet')}
+          onClick={startDraft}><Icon name="plus"/></button>
       </div>
       <input ref={fileInput} type="file" accept=".css,text/css" hidden onChange={event => {
         const file = event.currentTarget.files?.[0];
@@ -127,15 +129,15 @@ export function CssSnippets({ client }: { client: Client }) {
       {!library && <Button onClick={() => void run({ action: 'list' })} disabled={pending}>{t('Retry reads')}</Button>}
     </div>}
     {(rows.length > 0 || draft) && <div className="css-snippets-body" data-editing={!!draft}>
-      {rows.length > 0 && <ul aria-label={t('CSS snippets')} className="css-snippet-list">
-        {rows.map(row => <li key={row.id} data-selected={draft?.id === row.id}>
+      {rows.length > 0 && <ul aria-label={t('CSS snippets')} className="orbit-group css-snippet-list">
+        {rows.map(row => <li className="orbit-row" key={row.id} data-selected={draft?.id === row.id}>
           <button type="button" className="css-snippet-name" aria-pressed={draft?.id === row.id} title={row.name}
             disabled={pending} onClick={() => choose(row.id)}>{row.name}</button>
-          <input type="checkbox" className="css-snippet-switch" role="switch" aria-label={t('Enable {name}', { name: row.name })}
+          <input type="checkbox" className="manage-switch css-snippet-switch" role="switch" aria-label={t('Enable {name}', { name: row.name })}
             checked={row.enabled} disabled={pending} onChange={event => void run({ action: 'toggle', id: row.id, enabled: event.target.checked })}/>
         </li>)}
       </ul>}
-      {draft && <div className="css-snippet-editor"
+      {draft && <div className="css-snippet-editor manage-card"
         onKeyDown={event => {
           if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
           event.preventDefault();

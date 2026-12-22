@@ -870,7 +870,31 @@ impl Lifecycle {
         let w = roles()?;
         match self.stage {
             0 => {
-                if self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"begin-ensure-context","itemId":self.id,"title":self.title,"description":"","members":[w.narrator_id,w.player_id],"copyFrom":self.source}))?.is_some(){self.stage=1}
+                let mut members = vec![w.narrator_id, w.player_id];
+                if self.source.is_none()
+                    && let Some(extra) = self.request.get("members")
+                {
+                    let additional: Vec<Uuid> = decode(extra)?;
+                    if additional.len() > 510 {
+                        return Err("context-too-large");
+                    }
+                    members.extend(additional);
+                }
+                if self
+                    .rpc
+                    .advance(
+                        "rintawa.scenes",
+                        2,
+                        "rintawa/scenes/v2",
+                        json!({
+                            "method":"begin-ensure-context", "itemId":self.id, "title":self.title,
+                            "description":"", "members":members, "copyFrom":self.source
+                        }),
+                    )?
+                    .is_some()
+                {
+                    self.stage = 1;
+                }
                 Ok(None)
             }
             1 => {

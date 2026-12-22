@@ -11,6 +11,8 @@ focus it to add a prompt.
   Running analysis again replaces the suggestions.
 - **Story → Lorebook** lets you search by name, number or keyword, filter by
   activation and edit entries. **Import limitations** links warnings to affected entries.
+- New drafts use the local name and portrait if the profile is available and
+  access was granted. Use **Player → Use local profile** to copy them again.
 - **Player → Copy from another World** copies the name, portrait, description and
   personality. Identical profiles appear once. Edits stay in the new World.
 - **Opening** offers a choice when the card has multiple usable greetings.
@@ -42,7 +44,10 @@ Narrator provides `rintawa.narrator@1` at `rintawa/narrator/v1` and
 `rintawa.roleplay.workflow@2` at `rintawa/roleplay/v2`. Both roles use Character
 profiles. The storyteller also has `rintawa.narrator.profile@1`.
 `rintawa.narrator.world@1` binds roles, premise and initial conversation.
-Scenes owns membership and Chat owns history.
+Scenes owns membership and Chat owns history. For a new conversation,
+`begin-create` accepts an optional `members` array of up to 510 additional
+World object UUIDs. Narrator includes the player and narrator automatically.
+Forks copy the source context.
 
 Sources at `rintawa/world-setup/sources/v1` supply native drafts.
 [Discovery enrichers](../../docs/extension-development.md#adding-fields-to-another-extensions-objects)

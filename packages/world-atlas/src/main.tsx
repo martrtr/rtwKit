@@ -1,15 +1,15 @@
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, BridgeError, type Client } from '@rintawa/bridge';
+import { connectPanel, BridgeError, type AssetRef, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError, type Operation } from '@rintawa/domain';
-import { PromptAction, generateDraft, NotificationProvider, Notice, Button, Status, Icon } from '@rintawa/ui';
+import { AssetImage, FileInput, uploadAsset, PromptAction, generateDraft, NotificationProvider, Notice, Button, Status, Icon } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
 import { LoreWorkspace } from './LoreWorkspace';
 import { AtlasCard } from './AtlasCard';
 
-type RecordData = { revision: string; name: string; description: string; archived: boolean };
+type RecordData = { revision: string; name: string; description: string; archived: boolean; background?: AssetRef };
 type Summary = Omit<RecordData, 'description'> & { id: string };
 type Item = Summary & { description: string };
 type Page = { items: Summary[]; next: string | null };
@@ -48,7 +48,7 @@ function App() {
     setLocations(items);setMore(next);
   }
   function show(item: Item) {
-    setEditor({item,record:{name:item.name,description:item.description,archived:item.archived,revision:item.revision}});
+    setEditor({item,record:{background:item.background,name:item.name,description:item.description,archived:item.archived,revision:item.revision}});
   }
   useEffect(()=>{
     alive.current=true;
@@ -136,11 +136,31 @@ function App() {
     </div>}
     <label>{t('Name')}<input value={editor.record.name} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,name:e.target.value}})}/></label>
     <label>{t('Description')}<textarea value={editor.record.description} disabled={blocked} placeholder={t('Describe this location…')} onChange={e=>setEditor({...editor,record:{...editor.record,description:e.target.value}})}/></label>
-    <label className="atlas-check"><input type="checkbox" checked={editor.record.archived} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,archived:e.target.checked}})}/> {t('Archived')}</label>
+    <div className="place-art">
+      {editor.record.background && <AssetImage client={client.current!} reference={editor.record.background} alt={t('Location background')}/>}
+      <label>{t('Location background')}
+        <FileInput accept="image/png,image/jpeg,image/webp" disabled={blocked} onChange={event=>{
+          const file=event.target.files?.[0];
+          event.target.value='';
+          if(!file)return;
+          void read(async()=>{
+            if(!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>64*1024*1024)throw Error(t('Choose a PNG, JPEG or WebP up to 64 MiB.'));
+            const bitmap=await createImageBitmap(file);
+            const pixels=bitmap.width*bitmap.height;
+            bitmap.close();
+            if(pixels>64*1024*1024)throw Error(t('Image dimensions exceed the preview limit.'));
+            const background=await uploadAsset(client.current!,file);
+            if(alive.current)setEditor({...editor,record:{...editor.record,background}});
+          });
+        }}/>
+      </label>
+      {editor.record.background&&<Button disabled={blocked} onClick={()=>setEditor({...editor,record:{...editor.record,background:undefined}})}>{t('Remove background')}</Button>}
+    </div>
+    <label className="atlas-check"><input className="manage-switch" type="checkbox" checked={editor.record.archived} disabled={blocked} onChange={e=>setEditor({...editor,record:{...editor.record,archived:e.target.checked}})}/> {t('Archived')}</label>
     <div className="actions"><Button className="primary" disabled={blocked||!editor.record.name.trim()} onClick={()=>void submit()}>{t('Save')}</Button><Button disabled={blocked} onClick={()=>setEditor(null)}>{t('Close')}</Button></div>
   </section>;
-  return <main className="world-atlas">
-    <header className="atlas-header"><h1>{t('World Atlas')}</h1>
+  return <main className="world-atlas" aria-label={t('World Atlas')}>
+    <header className="atlas-header">
       <nav className="atlas-tabs" role="tablist" aria-label={t('Atlas section')}>
         <button id="atlas-locations-tab" type="button" role="tab" aria-controls="atlas-locations" aria-selected={view==='places'} disabled={busy||loreBusy} onClick={()=>setView('places')}><Icon name="pin" size={16}/>{t('Locations')}</button>
         <button id="atlas-lore-tab" type="button" role="tab" aria-controls="atlas-lore" aria-selected={view==='lore'} disabled={busy||loreBusy||!ready} onClick={()=>{setLoreOpened(true);setView('lore');}}><Icon name="book" size={16}/>{t('Lorebook')}</button>
@@ -151,7 +171,7 @@ function App() {
       {loreOpened&&loreTools.current&&client.current&&<div id="atlas-lore" role="tabpanel" aria-labelledby="atlas-lore-tab" hidden={view!=='lore'}><LoreWorkspace tools={loreTools.current} client={client.current} pending={lorePending} onBusy={setLoreBusy}/></div>}
       <div id="atlas-locations" role="tabpanel" aria-labelledby="atlas-locations-tab" hidden={view!=='places'}>
         <div className="atlas-toolbar"><div><h2>{t('Locations')} <span className="atlas-count">{visible.length}{more?'+':''}</span></h2><p>{t('Places and descriptions in this world.')}</p></div><div className="actions">
-          <label className="atlas-check"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> {t('Show archived')}</label>
+          <label className="atlas-check"><input className="manage-switch" type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> {t('Show archived')}</label>
           <button className="icon-button" title={t('Refresh')} aria-label={t('Refresh')} disabled={busy||!domain.current} onClick={()=>void read(async()=>{await refresh();if(alive.current)setReady(true);})}><Icon name="refresh" size={18}/></button>
           <Button className="primary" disabled={blocked} onClick={create}><Icon name="plus" size={16}/>{t('New location')}</Button>
         </div></div>
@@ -164,7 +184,7 @@ function App() {
         {editor&&!editor.item&&<div className="atlas-new-card">{form}</div>}
         {!visible.length&&!editor&&ready&&<div className="atlas-empty"><Icon name="pin" size={32}/><h3>{locations.length? t('No active locations') : t('No locations yet')}</h3><p>{locations.length? t('Show archived locations to see them here.') : t('Create a location to start building the geography of your world.')}</p></div>}
         <div className="atlas-grid" aria-label={t('Locations')}>
-          {visible.map(item=><AtlasCard key={item.id} title={item.name} subtitle={item.archived? t('Archived location') : t('Location')} expanded={editor?.item?.id===item.id} disabled={blocked} onToggle={()=>editor?.item?.id===item.id?setEditor(null):void open(item.id)}>{form}</AtlasCard>)}
+          {visible.map(item=><AtlasCard key={item.id} icon={item.background?<AssetImage client={client.current!} reference={item.background} viewable={false} alt=""/>:undefined} title={item.name} subtitle={item.archived? t('Archived location') : t('Location')} expanded={editor?.item?.id===item.id} disabled={blocked} onToggle={()=>editor?.item?.id===item.id?setEditor(null):void open(item.id)}>{form}</AtlasCard>)}
         </div>
         {more&&<Button disabled={busy||!!unknown} onClick={()=>void read(async()=>{windowSize.current+=8;await refresh();})}>{t('More locations')}</Button>}
       </div>

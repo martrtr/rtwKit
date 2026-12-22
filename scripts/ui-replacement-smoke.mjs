@@ -21,20 +21,14 @@ async function probe(context){await cdp.evaluate(`(()=>{if(window.__probe)return
 const own=async(context,method,args={})=>{const result=await cdp.call('Runtime.evaluate',{expression:`window.__probe(${JSON.stringify(method)},${JSON.stringify(args)})`,contextId:context.id,awaitPromise:true,returnByValue:true},context.sessionId);await appendFile(join(root,'probe-results.jsonl'),JSON.stringify({method,result})+'\n');if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text);return result.result.value;};
 async function sections(){await cdp.openSettings();const renderer=await panel('.settings-layout');await cdp.waitText('Ai Provider',renderer);if(await cdp.evaluate(`document.querySelector('.settings-scope-picker')?.dataset.scope===''`))await cdp.waitText('Appearance',renderer);else assert.equal((await cdp.body(renderer)).includes('Appearance'),false);return renderer;}
 async function settingsInWorkspaceMenu(){
- const settings=await cdp.evaluate(`[...document.querySelectorAll('#workspace-menu [role=menuitem]')].filter(button=>button.textContent.trim()==='Settings').length`);
+ const settings=await cdp.evaluate(`[...document.querySelectorAll('dialog:modal .workspace-menu button')].filter(button=>button.textContent.trim()==='Settings').length`);
  assert.equal(settings,1);
 }
 async function create(name,digest){
  await cdp.click('New World');
- await eventually(()=>cdp.evaluate(`(() => {
-   const select = document.querySelector('#world-template');
-   if (!select || select.disabled || ![...select.options].some(option => option.value === ${JSON.stringify(digest)} && !option.disabled)) return false;
-   select.value = ${JSON.stringify(digest)};
-   select.dispatchEvent(new Event('change',{bubbles:true}));
-   return true;
- })()`),'requested template is selectable');
+ await cdp.chooseTemplate(digest);
  await cdp.setInput('#world-name',name);
- await eventually(()=>cdp.evaluate(`document.querySelector('#world-template').value === ${JSON.stringify(digest)} && !!document.querySelector('.template-approval input')`),'requested template permission review');
+ await eventually(()=>cdp.evaluate(`document.querySelector('.world-create').dataset.template === ${JSON.stringify(digest)} && !!document.querySelector('.template-approval input')`),'requested template permission review');
  await cdp.evaluate('document.querySelector(".template-approval input").click()');
  await cdp.click('Create world');await eventually(()=>cdp.evaluate(`document.querySelector('.world-title strong')?.textContent===${JSON.stringify(name)}&&document.querySelector('.world-power')?.textContent.trim()==='Stop World'`),'requested World selected and running',60000);await panel('.narrator-app');
  return(await rpc('world-sessions.list-worlds')).find(world=>world.title===name);
@@ -42,7 +36,7 @@ async function create(name,digest){
 function preference(contract,id,component){return `\n[[preferred_providers]]\nscope-id = "host"\ncontract-id = "${contract}"\ncontract-version = 1\nprovider-instance-id = "${id}"\nprovider-component-id = "${component}"\n`;}
 try{
  install(join(artifacts,'web-runtime.rtw'),{runtime:['background-task','loopback-listen']});
- const shell=install(join(artifacts,'web-ui.rtw'),{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
+ const shell=install(join(artifacts,'web-ui.rtw'),{settings:['background-task'],shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
  const settings=install(join(artifacts,'settings-ui.rtw'),{settings:['background-task'],appearance:['background-task']});
  install(join(artifacts,'ai-provider.rtw'),{backend:['background-task'],settings:['background-task']});
  const alternative=install(join(fixtures,'interface-fixture.rtw'),{settings:['background-task'],home:['background-task','world-session-read'],silent:['background-task']});
