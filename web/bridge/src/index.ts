@@ -138,6 +138,16 @@ export function resolveOpenView(source: View, request: OpenViewRequest, catalog:
   return {source:live,target};
 }
 
+const longRequests = new Set([
+  'asset-store.open-asset',
+  'asset-store.finish-upload',
+  'ui.open-link',
+  'ui.asset-download',
+  'ui.review-update',
+  // A cold component load can delay the reply even after the selection was accepted.
+  'runtime-policy.begin-selection',
+]);
+
 /** Shared connection correlator; the shell generates IDs independently of panel input IDs. */
 export class Rpc {
   #send: (value: unknown) => void;
@@ -156,7 +166,8 @@ export class Rpc {
     const message = { v: 1, id, ...(channel === undefined ? {} : { channel }), method, args };
     if (new TextEncoder().encode(JSON.stringify(message)).length > 96 * 1024) return Promise.reject(new BridgeError('message-too-large', 'not-started'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); }, ['asset-store.open-asset','asset-store.finish-upload','ui.open-link','ui.asset-download','ui.review-update'].includes(method) ? Math.max(this.#timeout, 120_000) : this.#timeout);
+      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); },
+        longRequests.has(method) ? Math.max(this.#timeout, 120_000) : this.#timeout);
       this.#pending.set(id, { channel, resolve, reject, timer });
       try { this.#send(message); } catch { clearTimeout(timer); this.#pending.delete(id); reject(new BridgeError('channel-closed')); }
     });

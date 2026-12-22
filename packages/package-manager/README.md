@@ -83,6 +83,8 @@ when you open the panel and after an extension installation or version switch.
 Select **General** or a saved World. The download arrow counts
 changed selections in that scope. Open it for all changes or use the arrow
 next to a version for one extension. Allow network access to the backend if prompted.
+The signed kit is available for Linux and Windows x86-64 and for Android
+ARM64 and x86-64. On Android this updates extensions inside the installed app.
 The check works independently of application updates. It sends no inventory or reactions.
 Use **Settings → Package Manager → Branch** even when an external package manager
 updates Rintawa. Changing the branch can offer older versions.

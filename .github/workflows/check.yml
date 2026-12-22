@@ -88,6 +88,8 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: recommended-${{ github.ref_name }}
     environment: recommended-signing
+    env:
+      KIT_PLATFORMS: linux-x86_64 windows-x86_64 android-aarch64 android-x86_64
     permissions:
       contents: write
     steps:
@@ -102,10 +104,13 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SIGNING_KEY" > "$key"
           unset SIGNING_KEY
-          for platform in linux-x86_64 windows-x86_64; do
+          for platform in $KIT_PLATFORMS; do
             pushd "$platform"
             jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" --arg channel "$GITHUB_REF_NAME" '.commit == $sha and .channel == $channel and .platform == $platform' manifest.json
-            echo "$(jq -r '.digest[7:]' manifest.json)  kit.zip" | sha256sum --check
+            hash=$(jq -er '.digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' manifest.json)
+            bundle="../archives/$hash.zip"
+            [[ "$(stat -c %s "$bundle")" == "$(jq -er '.bytes' manifest.json)" ]]
+            echo "$hash  $bundle" | sha256sum --check
             jq -r '.packages[] | [.digest[7:], .bytes] | @tsv' manifest.json > sizes
             while read -r hash size; do
               [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
@@ -128,20 +133,19 @@ jobs:
           tag="recommended-$GITHUB_REF_NAME"
           if ! gh release view "$tag" >/dev/null; then
             gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "Recommended kit · $GITHUB_REF_NAME" --notes 'Signed desktop packages and Text Roleplay for the Rintawa installer. The signed index identifies the exact revision.'
+              --title "Recommended kit · $GITHUB_REF_NAME" --notes 'Signed packages and Text Roleplay for Rintawa on Linux, Windows and Android. Each signed index identifies the exact revision.'
           fi
           url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
           id=$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .id)
           gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[].name' > assets
-          for platform in linux-x86_64 windows-x86_64; do
-            mv "$platform/kit.zip" "archives/$(jq -r '.digest[7:]' "$platform/manifest.json").zip"
-          done
           for path in archives/*; do
             file=$(basename "$path")
             if ! grep -Fxq "$file" assets; then gh release upload "$tag" "$path"; fi
             curl -fsSL --retry 3 "$url/$file" | cmp "$path" -
           done
-          for platform in linux-x86_64 windows-x86_64; do
+          head=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || exit 0
+          for platform in $KIT_PLATFORMS; do
             pushd "$platform"
             index="$platform.json"
             if grep -Fxq "$index" ../assets; then gh release download "$tag" -p "$index" -D old; fi

@@ -13,6 +13,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 local = runpy.run_path(str(ROOT / "scripts/local-run.py"))
 WEB = {"rintawa.web.access.v1": "private"}
+DESKTOP_TARGETS = {
+    "linux-x86_64": "x86_64-unknown-linux-gnu",
+    "windows-x86_64": "x86_64-pc-windows-gnu",
+}
+ANDROID_PLATFORMS = ("android-aarch64", "android-x86_64")
 
 
 def revision(directory):
@@ -46,9 +51,13 @@ def package_index(artifacts):
     return packages
 
 
-def embedded(core, output):
+def embedded_artifacts(core):
     os.environ["RTWKIT_BROWSER_TARGET"] = "embedded"
-    artifacts = local["build_kit"](core, ROOT, output=ROOT / "target/embedded-kit")
+    return local["build_kit"](core, ROOT, output=ROOT / "target/embedded-kit")
+
+
+def embedded(core, output):
+    artifacts = embedded_artifacts(core)
     packages = package_index(artifacts)
     kit = output / "kit"
     kit.mkdir(parents=True, exist_ok=True)
@@ -58,28 +67,22 @@ def embedded(core, output):
     (kit / "manifest.json").write_text(json.dumps(packages, sort_keys=True))
 
 
-def assemble(core, artifacts, output, core_commit, platform, channel):
-    packages = package_index(artifacts)
-    output.mkdir(parents=True, exist_ok=True)
-    archive_dir = output.parent / "archives"
-    archive_dir.mkdir(exist_ok=True)
-    bundle = output / "kit.zip"
-    with zipfile.ZipFile(bundle, "w") as archive:
-        archive.write(ROOT / "web/ui/src/brand-logo.png", "icon.png")
-        for entry in packages:
-            name, digest = entry["file"], entry["digest"]
-            path = artifacts / name
-            asset = archive_dir / (digest[7:] + ".rtw")
-            if not asset.exists() or local["digest"](asset) != digest:
-                shutil.copyfile(path, asset)
-            archive.write(path, name)
-    browser = next(row for row in packages if row["file"] == "web-ui.rtw")
-    with zipfile.ZipFile(artifacts / browser["file"]) as web:
-        descriptor = tomllib.loads(web.read("browser.toml").decode())
-        executable = descriptor["platforms"][platform]["executable"]
-        with web.open(executable) as program:
-            if program.read(2) != (b"MZ" if platform == "windows-x86_64" else b"\x7fE"):
-                raise ValueError(f"Invalid browser binary for {platform}")
+def validate(core, artifacts, packages, *, desktop_platform=None):
+    if desktop_platform:
+        with zipfile.ZipFile(artifacts / "web-ui.rtw") as web:
+            descriptor = tomllib.loads(web.read("browser.toml").decode())
+            executable = descriptor["platforms"][desktop_platform]["executable"]
+            with web.open(executable) as program:
+                magic = b"MZ" if desktop_platform == "windows-x86_64" else b"\x7fE"
+                if program.read(2) != magic:
+                    raise ValueError(f"Invalid browser binary for {desktop_platform}")
+    else:
+        for row in packages:
+            if "id" in row:
+                manifest = local["package_manifest"](artifacts / row["file"])
+                if any(component["target"] == "rintawa.runtime.native@1"
+                       for component in manifest["components"]):
+                    raise ValueError(f"Unexpected native component in {row['file']}")
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch) / "home"
         home.mkdir(mode=0o700)
@@ -95,11 +98,37 @@ def assemble(core, artifacts, output, core_commit, platform, channel):
         templates = subprocess.check_output([core, "--home", home, "template-list"], text=True)
         if next(row["digest"] for row in packages if row["file"] == "TextRoleplay.rtw") not in templates:
             raise ValueError("Text Roleplay missing from library")
-    doc = dict(format=1, platform=platform, channel=channel, commit=revision(ROOT),
-               core=core_commit, packages=packages, bytes=bundle.stat().st_size,
-               digest=local["digest"](bundle), frontend=["web-ui.rtw", "browser"],
-               updater=["package-manager.rtw", "backend"])
-    (output / "manifest.json").write_text(json.dumps(doc, separators=(",", ":"), sort_keys=True))
+
+
+def assemble(core, artifacts, output, core_commit, platforms, channel, *, desktop_platform=None):
+    packages = package_index(artifacts)
+    validate(core, artifacts, packages, desktop_platform=desktop_platform)
+    archive_dir = output / "archives"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as staging:
+        bundle = Path(staging) / "kit.zip"
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.write(ROOT / "web/ui/src/brand-logo.png", "icon.png")
+            for entry in packages:
+                name, digest = entry["file"], entry["digest"]
+                path = artifacts / name
+                asset = archive_dir / (digest[7:] + ".rtw")
+                if not asset.exists() or local["digest"](asset) != digest:
+                    shutil.copyfile(path, asset)
+                archive.write(path, name)
+        checksum = local["digest"](bundle)
+        size = bundle.stat().st_size
+        bundle.replace(archive_dir / (checksum[7:] + ".zip"))
+
+    doc = dict(format=1, channel=channel, commit=revision(ROOT), core=core_commit,
+               packages=packages, bytes=size, digest=checksum)
+    if desktop_platform:
+        doc.update(frontend=["web-ui.rtw", "browser"], updater=["package-manager.rtw", "backend"])
+    for platform in platforms:
+        directory = output / platform
+        directory.mkdir(exist_ok=True)
+        manifest = dict(doc, platform=platform)
+        (directory / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True))
 
 
 if __name__ == "__main__":
@@ -114,8 +143,10 @@ if __name__ == "__main__":
     if sys.argv[3:] == ["--embedded"]:
         embedded(binary, output)
         sys.exit(0)
-    for platform, target in (("linux-x86_64", "x86_64-unknown-linux-gnu"),
-                             ("windows-x86_64", "x86_64-pc-windows-gnu")):
+    core_commit = revision(checkout)
+    for platform, target in DESKTOP_TARGETS.items():
         os.environ["RTWKIT_BROWSER_TARGET"] = target
         directory = local["build_kit"](binary, ROOT)
-        assemble(binary, directory, output / platform, revision(checkout), platform, channel)
+        assemble(binary, directory, output, core_commit, (platform,), channel,
+                 desktop_platform=platform)
+    assemble(binary, embedded_artifacts(binary), output, core_commit, ANDROID_PLATFORMS, channel)

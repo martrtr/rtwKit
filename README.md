@@ -91,10 +91,12 @@ snippets for the current page while keeping their switches saved.
 
 The [Linux and Windows installers](https://github.com/martrtr/rintawa/tree/dev#install-on-windows)
 offer the [recommended dev kit](https://github.com/martrtr/rtwKit/releases/tag/recommended-dev).
-It includes the desktop shell, Settings, Packages and a Text Roleplay template.
+It includes Web UI, Settings, Packages and a Text Roleplay template.
 CI builds changed RTWs, checks the Core interface, starts an isolated Home
-and signs a separate index for each platform. Only Web UI needs a platform-specific
-browser binary. The installers apply the initial grants only to a fresh Home.
+and signs a separate index for each platform. Desktop Web UI includes a
+platform-specific browser launcher. Android ARM64 and x86-64 share a portable
+kit. The APK supplies their WebView and browser launchers.
+The installers apply the initial grants only to a fresh Home.
 The same signed platform index lists exact sizes and SHA-256 digests for
 individual RTWs. Packages reads it from the selected channel and downloads
 changed archives by digest. Review each replacement before activating it.

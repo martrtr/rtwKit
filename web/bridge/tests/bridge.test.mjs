@@ -51,6 +51,17 @@ test('timeouts never replay a request and quotas recover', async () => {
   const fresh = rpc.request('fresh', {}, 'a');
   rpc.accept({ v: 1, id: sent.at(-1).id, channel: 'a', ok: true, value: 'ok' }); assert.equal(await fresh, 'ok'); rpc.close();
 });
+test('reviewed selection accepts a reply delayed by a cold component load', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [];
+  const rpc = new Rpc(value => sent.push(value));
+  const selection = rpc.request('runtime-policy.begin-selection', { change: {} });
+  t.mock.timers.tick(3200);
+  rpc.accept({ v: 1, id: sent[0].id, ok: true, value: '1' });
+  assert.equal(await selection, '1');
+  assert.equal(sent.length, 1);
+  rpc.close();
+});
 test('queries return an empty terminal list and never reinterpret it as a commit', async () => {
   const calls = [];
   const client = new Client(async (method, args) => { calls.push([method, args]); return method === 'transport.begin-query' ? '3' : []; });
