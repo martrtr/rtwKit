@@ -24,7 +24,6 @@ use rintawa::engine::{
 };
 use rintawa_guest_sdk::{host, runtime_context, transport};
 const TARGET: &str = WEB_TARGET;
-const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const HOST_SHELL_CONTRACT: &str = "rintawa.host.shell";
 const CONTRIBUTION_RETRY_MS: u64 = 1_000;
@@ -127,14 +126,20 @@ impl Publication {
 struct Bundle {
     descriptor: Descriptor,
     entry: String,
-    files: HashMap<String, Vec<u8>>,
+    directory: String,
+    source: execution_targets::RetainedArtifact,
     icon: Option<Value>,
     task: Option<u64>,
     bound: Option<Bound>,
     cursor: usize,
 }
+struct StaticBody {
+    bundle: u64,
+    reader: execution_targets::ArtifactReader,
+}
 #[derive(Default)]
 struct Socket {
+    body: Option<StaticBody>,
     input: Vec<u8>,
     output: Vec<u8>,
     sent: usize,
@@ -216,7 +221,6 @@ struct State {
     prompts: HashMap<String, PromptLink>,
     bundles: HashMap<u64, Bundle>,
     next: u64,
-    bytes: usize,
     listener: Option<network::Listener>,
     access: AccessMode,
     configured_port: u16,
@@ -380,38 +384,23 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
             .map(|(dir, _)| format!("{dir}/"))
             .unwrap_or_default();
         let local_entry = entry.strip_prefix(&directory).unwrap().to_owned();
-        let mut files = HashMap::new();
-        let mut total = 0usize;
-        for file in source.paths().map_err(|_| TargetError::Unavailable)? {
-            let Some(local) = file.strip_prefix(&directory) else {
-                continue;
-            };
-            if http::artifact_path(local).is_err() {
-                return Err(TargetError::InvalidDescriptor);
-            }
-            let data = source.read(&file).map_err(|_| TargetError::Unavailable)?;
-            total = total.checked_add(data.len()).ok_or(TargetError::Rejected)?;
-            if total > CACHE_BYTES {
-                return Err(TargetError::Rejected);
-            }
-            files.insert(local.to_owned(), data);
-        }
-        if !files.contains_key(&local_entry) {
-            return Err(TargetError::InvalidDescriptor);
-        }
+        // Verify that the entry exists, without enumerating or inflating the bundle.
+        let source = source.retain().map_err(|_| TargetError::Unavailable)?;
+        drop(
+            source
+                .open(&entry)
+                .map_err(|_| TargetError::InvalidDescriptor)?,
+        );
         STATE.with_borrow_mut(|state| {
-            if state.bytes.saturating_add(total) > CACHE_BYTES {
-                return Err(TargetError::Rejected);
-            }
             state.next = state.next.checked_add(1).ok_or(TargetError::Unavailable)?;
             let handle = state.next;
-            state.bytes += total;
             state.bundles.insert(
                 handle,
                 Bundle {
                     descriptor,
                     entry: local_entry,
-                    files,
+                    directory,
+                    source,
                     icon,
                     task: None,
                     bound: None,
@@ -462,11 +451,7 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
     fn drop_component(handle: u64) -> Result<(), TargetError> {
         STATE.with_borrow_mut(|state| {
             state.stop_bundle(handle)?;
-            let bundle = state
-                .bundles
-                .remove(&handle)
-                .ok_or(TargetError::UnknownComponent)?;
-            state.bytes -= bundle.files.values().map(Vec::len).sum::<usize>();
+            state.bundles.remove(&handle);
             Ok(())
         })
     }
@@ -730,6 +715,18 @@ impl State {
         // has no admitted transport context for the dependent.
         let owner = bundle.bound.take().map(|b| b.owner);
         bundle.task = None;
+        for socket in self.sockets.values_mut() {
+            if socket
+                .body
+                .as_ref()
+                .is_some_and(|body| body.bundle == handle)
+            {
+                socket.body = None;
+                socket.output.clear();
+                socket.sent = 0;
+                socket.closing = true;
+            }
+        }
         if let Some(owner) = owner {
             if self.launched.as_ref() == Some(&owner) {
                 let channels: Vec<_> = self.sessions.channels.keys().cloned().collect();
@@ -1130,8 +1127,15 @@ impl State {
             Call::ClosePackage(handle)=>{let h=package_handle(resources,*handle,time)?;let result=host_result(world_sessions::close_package_transfer(h));if result.is_ok()||result.as_ref().err().is_some_and(|e|e.code=="not-found"){resources.remove(Kind::Package,h);}result?;Value::Null}
             Call::ListWorlds=>json!(host_result(world_sessions::list_worlds())?.into_iter().map(summary).collect::<Vec<_>>()),
             Call::CreateWorld=>summary(host_result(world_sessions::create())?),
-            Call::ListTemplates=>serde_json::from_str(&host_result(world_sessions::list_templates())?).map_err(|_|Failure::reject("invalid-stored-data"))?,
-            Call::TemplateInfo(digest)=>serde_json::from_str(&host_result(world_sessions::template_info(digest))?).map_err(|_|Failure::reject("invalid-stored-data"))?,
+            Call::BeginTemplateMetadata(digest) => {
+                let source = match digest {
+                    Some(digest) => world_sessions::TemplateMetadata::Review(digest.clone()),
+                    None => world_sessions::TemplateMetadata::Catalog,
+                };
+                let h = host_result(world_sessions::begin_template_metadata(&source))?;
+                resources.package(h,time);
+                json!(Handle(h))
+            }
             Call::CreateFromTemplate {digest,title,approve_runtime_permissions}=>summary(host_result(world_sessions::create_from_template(digest,title,*approve_runtime_permissions))?),
             Call::CreateFromTemplateWithPermissions(request)=>summary(host_result(world_sessions::create_from_template_with_permissions(request))?),
             Call::WorldEntry(id)=>host_result(world_sessions::entry(id))?.map(|entry|json!({"instanceId":entry.instance_id,"componentId":entry.component_id})).unwrap_or(Value::Null),
@@ -1508,7 +1512,7 @@ impl State {
                 }
                 Ok(Some((head, _))) if !head.websocket => {
                     socket.output = self
-                        .static_file(&head.path, port)
+                        .static_file(&head.path, port, socket)
                         .unwrap_or_else(http::rejected);
                     socket.closing = true;
                 }
@@ -1531,7 +1535,18 @@ impl State {
         }
         for _ in 0..8 {
             if socket.sent == socket.output.len() {
-                break;
+                let Some(body) = &socket.body else {
+                    return !socket.closing;
+                };
+                let available = BUFFER_BYTES.saturating_sub(queued).min(64 * 1024);
+                if available == 0 {
+                    return true;
+                }
+                socket.output = match body.reader.read(available as u32) {
+                    Ok(bytes) if !bytes.is_empty() => bytes,
+                    _ => return false,
+                };
+                socket.sent = 0;
             }
             let end = (socket.sent + 64 * 1024).min(socket.output.len());
             match network::write(id, &socket.output[socket.sent..end]) {
@@ -1545,14 +1560,7 @@ impl State {
                 Err(_) => return false,
             }
         }
-        if socket.sent == socket.output.len() {
-            socket.output.clear();
-            socket.sent = 0;
-            if socket.closing {
-                return false;
-            }
-        }
-        true
+        socket.sent < socket.output.len() || socket.body.is_some() || !socket.closing
     }
     fn pump_bridge(&mut self, id: u64, socket: &mut Socket, time: u64) -> bool {
         use websocket::{Event, Message};
@@ -1646,7 +1654,7 @@ impl State {
             <= BUFFER_BYTES
             && socket.flush_messages(handle)
     }
-    fn static_file(&self, path: &str, port: u16) -> Option<Vec<u8>> {
+    fn static_file(&self, path: &str, port: u16, socket: &mut Socket) -> Option<Vec<u8>> {
         if path == "/" {
             let (bundle, bound) = self.shell()?;
             return Some(http::shell_redirect(&bound.id, &url_path(&bundle.entry)));
@@ -1658,15 +1666,22 @@ impl State {
         };
         let (id, path) = tail.split_once('/')?;
         let path = http::artifact_path(path).ok()?;
-        let bundle = self.bundles.values().find(|bundle| {
+        let (&handle, bundle) = self.bundles.iter().find(|(_, bundle)| {
             bundle
                 .bound
                 .as_ref()
                 .is_some_and(|bound| bound.id == id && (!shell || bound.shell))
         })?;
-        let bytes = bundle.files.get(&path)?;
+        let (reader, size) = bundle
+            .source
+            .open(&format!("{}{path}", bundle.directory))
+            .ok()?;
+        socket.body = Some(StaticBody {
+            bundle: handle,
+            reader,
+        });
         let base = format!("/{}/{id}/", if shell { "shell" } else { "bundle" });
-        Some(http::static_response(port, &base, &path, bytes, shell))
+        Some(http::static_headers(port, &base, &path, size, shell))
     }
 }
 #[derive(Deserialize)]

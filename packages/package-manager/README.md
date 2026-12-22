@@ -104,35 +104,46 @@ versions of Core, Web Runtime and Web UI.
 **Keep permissions** is checked by default when a component has approved
 native actions, including the Packages action for updating Rintawa. It rebinds
 the listed actions to the exact new build of that component after activation.
+The confirmation waits for the transfer. If the result is uncertain, check the
+active build and its permissions before trying again.
 Uncheck it to leave them bound to the previous build. Existing runtime grants
 still requested by the component are retained independently. New native actions
 and native launcher components require separate approval.
 
 ## Updating Rintawa
 
-For an installation built with signed application updates enabled, the Host backend
-can also request replacement of Core and the launcher together. Grant `native-action` to the backend
-and bind the reserved action using the installed Packages instance ID and verified Packages digest.
+Launch through `rintawa-launcher` on an installation with signed updates enabled.
+Packages can check for releases without permission to replace Core and the launcher.
+If network access is missing, a lock appears in the header. Open the indicator
+or **Settings → Package Manager** and select **Allow access**. Review the
+requested permissions, component and exact Packages digest. You can grant
+network access alone. Allowing replacement still requires a separate decision
+to install a release.
+
+If a previous version of Core cannot show the approval dialog, an administrator
+can bind the action using the active Packages instance ID and verified digest.
 
 ```sh
 rintawa grant-runtime INSTANCE backend native-action
 rintawa native grant INSTANCE backend rintawa.application.replace --digest sha256:HEX
 ```
 
-Launch through `rintawa-launcher`. Import a signed `rintawa.application@1` archive
+For offline updates, import a signed `rintawa.application@1` archive
 and select it in **General → Local library**. Check the declared build, platform and digest before
 confirming **Update Rintawa**. Verification happens before shutdown. A
 successful update stops all running Worlds and restarts the application.
 Closing the panel after confirmation does not cancel the update. Verification
-failures leave the Host running. If the binding was not transferred, check
-`rintawa native list` and repeat the grants for the installed build. The update control is
+failures leave the Host running. If the binding was not transferred, use
+**Allow access** again or inspect it with `rintawa native list`. The update control is
 hidden for externally managed builds, standalone Hosts and World scopes.
 
 For online checks, also grant `http-request` to the backend. By default Packages
 uses the matching [Rintawa release channel](https://github.com/martrtr/rintawa/releases)
 on GitHub. It follows one redirect to the GitHub asset server for each request.
 A publisher must have released a build for the selected channel and platform.
-Packages checks at startup and every six hours. Open the header indicator in
+Packages checks at startup and every six hours. Network or permission failures
+trigger a retry after one minute. The header shows the number of missing commits
+when the feed includes the installed commit. Open the header indicator in
 Home or a World to review changes and install from the panel. **Dismiss** hides
 the indicator for that commit. Closing the dialog leaves the reminder enabled.
 **Settings → Package Manager** lets you check manually or switch between
@@ -180,11 +191,16 @@ handlers are separate increments. Switching to older code leaves your database u
 Mutations are never replayed automatically after an unconfirmed result; the view reconciles the saved configuration before allowing another decision.
 
 Service `rintawa.packages@1` / `rintawa/packages/v1` reserves management operations for
-its exact sibling UI. The selected Host shell can query `application-badge` for
-`null` or `{componentId, behind}` and open that instance’s view with
-`{presentation: "application-update"}`. Upload tokens additionally bind to the sibling UI activation.
-at most two handles are retained and abandoned handles expire after 120 seconds.
-Only an admitted original transfer can append/status/finish/close. Nothing persists
+its exact sibling UI. The selected Host shell can query `application-badge`
+with the live provider's `builtinActions` from `runtime-policy.live-component`.
+This reports installation support without authorizing an action. The shell
+receives `null` or `{componentId, behind, needsAccess?}` and can open that instance’s view with
+`{presentation: "application-update"}`. Transfer handles bind to the original
+UI activation. Packages and Hub can read an exact template review with
+`begin-template-review`, `status`, `read` and `close`. This requires a Core with
+`world-sessions.begin-template-metadata`. Only the Packages UI can start an
+upload. At most two handles are retained and abandoned handles expire after
+120 seconds. Nothing persists
 in a second package catalog or a World database.
 
 Real browser acceptance: `RINTAWA_BINARY=<core> RTWKIT_SMOKE_ARTIFACTS=<local-RTWs>

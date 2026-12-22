@@ -19,6 +19,8 @@ use rintawa::engine::{
 use rintawa_guest_sdk::{host, runtime_context, transport};
 const APPLICATION_UPDATE: &str = "rintawa.application.replace";
 const POINT: &str = "rintawa/packages/v1";
+const CLEANUP_INTERVAL_MS: u64 = 30_000;
+const INVENTORY_PAGE: u32 = 32;
 
 fn settings_changed() {
     let _ = transport::publish(
@@ -27,7 +29,7 @@ fn settings_changed() {
     );
 }
 
-struct Upload {
+struct Transfer {
     owner: runtime_context::Principal,
     handle: u64,
     touched: u64,
@@ -36,7 +38,7 @@ struct Upload {
 struct State {
     task: Option<u64>,
     declaration: Option<u64>,
-    uploads: BTreeMap<String, Upload>,
+    transfers: BTreeMap<String, Transfer>,
     application_update: Option<(u64, Option<Value>)>,
     updates: Option<updates::Updates>,
     extensions: extensions::Extensions,
@@ -88,7 +90,10 @@ enum Call {
         scope_id: String,
         digests: Vec<String>,
     },
-    ApplicationBadge,
+    ApplicationBadge {
+        #[serde(default)]
+        builtin_actions: Vec<String>,
+    },
     CheckApplicationUpdate {
         channel: Option<String>,
     },
@@ -137,7 +142,14 @@ enum Call {
     },
     Inspect {
         digest: String,
-        content: Option<String>,
+    },
+    BeginTemplateReview {
+        digest: String,
+    },
+    Read {
+        handle: String,
+        offset: String,
+        maximum_bytes: u32,
     },
     RuntimeGrants {
         scope_id: String,
@@ -260,13 +272,16 @@ impl exports::rintawa::engine::guest::Guest for Manager {
     fn start() {
         STATE.with_borrow_mut(|s| {
             *s = State::default();
+            s.cleanup_at = host::monotonic_millis()
+                .unwrap_or_default()
+                .saturating_add(CLEANUP_INTERVAL_MS);
             s.task = Some(runtime_tasks::spawn_transport_pump(20).expect("background-task"));
         });
     }
     fn stop() {
         STATE.with_borrow_mut(|s| {
-            for upload in s.uploads.values() {
-                let _ = world_sessions::close_package_transfer(upload.handle);
+            for transfer in s.transfers.values() {
+                let _ = world_sessions::close_package_transfer(transfer.handle);
             }
             *s = State::default();
         });
@@ -303,11 +318,9 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 return;
             };
             if context.world_id.is_none() {
-                if now >= s.policy_check {
+                if s.updates.is_none() && now >= s.policy_check {
                     s.policy_check = now.saturating_add(15_000);
-                    if !runtime_policy::native_action_available(APPLICATION_UPDATE) {
-                        s.updates = None;
-                    } else if s.updates.is_none() {
+                    if runtime_policy::native_action_available(APPLICATION_UPDATE) {
                         s.updates = updates::configured();
                     }
                 }
@@ -318,7 +331,7 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 s.hub.tick(&mut s.social);
                 s.social.tick(now);
             }
-            s.uploads.retain(|_, u| {
+            s.transfers.retain(|_, u| {
                 if now.saturating_sub(u.touched) >= 120_000 {
                     let _ = world_sessions::close_package_transfer(u.handle);
                     false
@@ -331,6 +344,11 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                 None => match transport::declare_polled(POINT) {
                     Ok(d) => {
                         s.declaration = Some(d);
+                        if context.world_id.is_none() {
+                            // A replacement may start before the shell finishes
+                            // transferring its grants. Refresh this provider now.
+                            settings_changed();
+                        }
                         d
                     }
                     Err(_) => return,
@@ -341,11 +359,11 @@ impl exports::rintawa::engine::task_handler::Guest for Manager {
                     Ok(Some(q)) => q,
                     _ => break,
                 };
-                let result = s.dispatch(&query.caller, &query.payload);
+                let result = s.dispatch(&query.caller, &query.payload, now);
                 let _ = transport::reply_query(query.handle, Some(&answer(result)));
             }
             if context.world_id.is_none()
-                && s.uploads.is_empty()
+                && s.transfers.is_empty()
                 && s.extensions.idle()
                 && s.hub.idle()
                 && now >= s.cleanup_at
@@ -363,20 +381,21 @@ impl State {
             self.cleanup_cursor = None;
             self.cleanup_seen.clear();
             self.cleanup_pending.clear();
-            self.cleanup_at = now.saturating_add(30_000);
+            self.cleanup_at = now.saturating_add(CLEANUP_INTERVAL_MS);
             return;
         }
         if let Some(digest) = self.cleanup_pending.pop_front() {
             let _ = artifact_store::delete_artifact(&digest);
+            self.cleanup_at = now.saturating_add(2_000);
             if self.cleanup_cursor.is_none() && self.cleanup_pending.is_empty() {
-                self.cleanup_at = now.saturating_add(30_000);
+                self.cleanup_at = now.saturating_add(CLEANUP_INTERVAL_MS);
             }
             return;
         }
         let Ok(rows) = artifact_store::list_rtw(self.cleanup_cursor.as_deref(), 16) else {
             self.cleanup_cursor = None;
             self.cleanup_seen.clear();
-            self.cleanup_at = now.saturating_add(30_000);
+            self.cleanup_at = now.saturating_add(CLEANUP_INTERVAL_MS);
             return;
         };
         let next = (rows.len() == 16).then(|| rows.last().unwrap().key.clone());
@@ -397,24 +416,47 @@ impl State {
         if self.cleanup_cursor.is_none() {
             self.cleanup_seen.clear();
             if self.cleanup_pending.is_empty() {
-                self.cleanup_at = now.saturating_add(30_000);
+                self.cleanup_at = now.saturating_add(CLEANUP_INTERVAL_MS);
             }
         }
     }
 
-    fn upload(&mut self, token: &str, owner: &runtime_context::Principal) -> Result<u64, String> {
-        let upload = self
-            .uploads
+    fn begin_transfer(
+        &mut self,
+        owner: &runtime_context::Principal,
+        begin: impl FnOnce() -> Result<u64, String>,
+    ) -> Result<Value, String> {
+        if self.transfers.len() >= 2 {
+            return Err("limit-exceeded".into());
+        }
+        let touched = host::monotonic_millis().map_err(error)?;
+        let handle = begin()?;
+        let token = handle.to_string();
+        self.transfers.insert(
+            token.clone(),
+            Transfer {
+                owner: owner.clone(),
+                handle,
+                touched,
+            },
+        );
+        Ok(json!(token))
+    }
+
+    fn transfer(&mut self, token: &str, owner: &runtime_context::Principal) -> Result<u64, String> {
+        let transfer = self
+            .transfers
             .get_mut(token)
             .filter(|u| same(&u.owner, owner))
             .ok_or("invalid-transfer")?;
-        upload.touched = host::monotonic_millis().map_err(error)?;
-        Ok(upload.handle)
+        transfer.touched = host::monotonic_millis().map_err(error)?;
+        Ok(transfer.handle)
     }
     fn dispatch(
         &mut self,
         owner: &runtime_context::Principal,
         bytes: &[u8],
+        now: u64,
     ) -> Result<Value, String> {
         if bytes.len() > 60 * 1024 {
             return Err("message-too-large".into());
@@ -437,7 +479,7 @@ impl State {
                 context.world_id.is_none() && runtime_context::selected_providers("rintawa.development",1)
                     .is_ok_and(|providers| matches!(providers.as_slice(), [p] if p.instance_id==owner.instance_id))
             }
-            Call::ApplicationBadge => {
+            Call::ApplicationBadge { .. } => {
                 context.world_id.is_none()
                     && runtime_context::selected_providers("rintawa.host.shell", 1)
                         .is_ok_and(|v| v.len() == 1 && same(&v[0], owner))
@@ -460,6 +502,10 @@ impl State {
                     | Call::SetHubLike { .. }
                     | Call::Contracts { .. }
                     | Call::Inspect { .. }
+                    | Call::BeginTemplateReview { .. }
+                    | Call::Read { .. }
+                    | Call::Status { .. }
+                    | Call::Close { .. }
                     | Call::RuntimeGrants { .. }
             ),
             _ if settings_call => {
@@ -480,6 +526,17 @@ impl State {
             )
         {
             return Err("access-denied".into());
+        }
+        // Keep slow reference checks out of a burst of interactive reads.
+        // Periodic badge and progress requests must not starve cleanup.
+        if matches!(
+            call,
+            Call::Describe
+                | Call::Inventory { .. }
+                | Call::Selections { .. }
+                | Call::DeleteArchive { .. }
+        ) {
+            self.cleanup_at = self.cleanup_at.max(now.saturating_add(1_000));
         }
         match call {
             Call::CheckHub => {
@@ -522,10 +579,18 @@ impl State {
                 self.extensions.download(&scope_id, &digests)?;
                 Ok(self.extensions.status())
             }
-            Call::ApplicationBadge => Ok(self
-                .updates
-                .as_ref()
-                .map_or(Value::Null, updates::Updates::badge)),
+            Call::ApplicationBadge { builtin_actions } => {
+                // Only the selected Host shell can report supervisor support.
+                // This permits checking the feed, never installing a release.
+                if self.updates.is_none() && builtin_actions.iter().any(|a| a == APPLICATION_UPDATE)
+                {
+                    self.updates = updates::configured();
+                }
+                Ok(self
+                    .updates
+                    .as_ref()
+                    .map_or(Value::Null, updates::Updates::badge))
+            }
             Call::CheckApplicationUpdate { channel } => {
                 if let Some(updates) = &mut self.updates {
                     updates.check(channel, host::monotonic_millis().map_err(error)?)?;
@@ -720,8 +785,9 @@ impl State {
                 Ok(Value::Null)
             }
             Call::Inventory { after } => {
-                let rows = artifact_store::list_rtw(after.as_deref(), 16).map_err(error)?;
-                let next = if rows.len() == 16 {
+                let rows =
+                    artifact_store::list_rtw(after.as_deref(), INVENTORY_PAGE).map_err(error)?;
+                let next = if rows.len() == INVENTORY_PAGE as usize {
                     rows.last().map(|r| r.key.clone())
                 } else {
                     None
@@ -771,12 +837,7 @@ impl State {
                     .collect::<Vec<_>>();
                 Ok(json!(rows))
             }
-            Call::Inspect { digest, content } => {
-                if content.as_deref() == Some("rintawa.world-template@1") {
-                    let descriptor = world_sessions::template_info(&digest).map_err(error)?;
-                    let value: Value = serde_json::from_str(&descriptor).map_err(error)?;
-                    return Ok(json!({"hostRequirements":value["hostRequirements"]}));
-                }
+            Call::Inspect { digest } => {
                 let info = runtime_policy::inspect_artifact(&digest).map_err(error)?;
                 Ok(
                     json!({"subject":info.subject,"name":info.name,"version":info.version,"components":info.components.into_iter().map(|c|json!({"componentId":c.component_id,"requested":c.requested})).collect::<Vec<_>>()}),
@@ -810,30 +871,32 @@ impl State {
                     .map_err(error)?;
                 Ok(Value::Null)
             }
-            Call::BeginUpload { size } => {
-                if self.uploads.len() >= 2 {
-                    return Err("limit-exceeded".into());
-                }
-                let now = host::monotonic_millis().map_err(error)?;
-                let handle =
-                    world_sessions::begin_package_upload(counter(&size)?).map_err(error)?;
-                let token = handle.to_string();
-                self.uploads.insert(
-                    token.clone(),
-                    Upload {
-                        owner: owner.clone(),
-                        handle,
-                        touched: now,
-                    },
-                );
-                Ok(json!(token))
+            Call::BeginUpload { size } => self.begin_transfer(owner, || {
+                world_sessions::begin_package_upload(counter(&size)?).map_err(error)
+            }),
+            Call::BeginTemplateReview { digest } => self.begin_transfer(owner, || {
+                world_sessions::begin_template_metadata(&world_sessions::TemplateMetadata::Review(
+                    digest,
+                ))
+                .map_err(error)
+            }),
+            Call::Read {
+                handle,
+                offset,
+                maximum_bytes,
+            } => {
+                let h = self.transfer(&handle, owner)?;
+                let bytes =
+                    world_sessions::read_package_transfer(h, counter(&offset)?, maximum_bytes)
+                        .map_err(error)?;
+                Ok(json!(STANDARD.encode(bytes)))
             }
             Call::AppendUpload {
                 handle,
                 offset,
                 bytes,
             } => {
-                let h = self.upload(&handle, owner)?;
+                let h = self.transfer(&handle, owner)?;
                 let bytes = STANDARD.decode(bytes).map_err(|_| "invalid-request")?;
                 if bytes.len() > 32768 {
                     return Err("message-too-large".into());
@@ -845,12 +908,12 @@ impl State {
                 ))
             }
             Call::FinishUpload { handle } => {
-                let h = self.upload(&handle, owner)?;
+                let h = self.transfer(&handle, owner)?;
                 world_sessions::finish_package_upload(h).map_err(error)?;
                 Ok(Value::Null)
             }
             Call::Status { handle } => {
-                let h = self.upload(&handle, owner)?;
+                let h = self.transfer(&handle, owner)?;
                 Ok(
                     match world_sessions::poll_package_transfer(h).map_err(error)? {
                         world_sessions::TransferStatus::Uploading(written) => {
@@ -863,14 +926,16 @@ impl State {
                         world_sessions::TransferStatus::Failed(reason) => {
                             json!({"status":"failed","reason":reason})
                         }
-                        _ => return Err("invalid-transfer".into()),
+                        world_sessions::TransferStatus::Download(size) => {
+                            json!({"status":"download","size":size.to_string()})
+                        }
                     },
                 )
             }
             Call::Close { handle } => {
-                let h = self.upload(&handle, owner)?;
+                let h = self.transfer(&handle, owner)?;
                 world_sessions::close_package_transfer(h).map_err(error)?;
-                self.uploads.remove(&handle);
+                self.transfers.remove(&handle);
                 Ok(Value::Null)
             }
         }

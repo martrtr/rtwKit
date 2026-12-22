@@ -3,10 +3,11 @@ import type { Caller, RootBridge, View } from '@rintawa/bridge';
 import { DomainClient, observeResource } from '@rintawa/domain';
 import { Button, Dialog, Icon } from '@rintawa/ui';
 import { Surface } from './Surface';
+import type { Snapshot } from './Permissions';
 import { t } from './i18n';
 
 const updateState = { presentation: 'application-update' };
-type Badge = { componentId: string; behind: number | null };
+type Badge = { componentId: string; behind: number | null; needsAccess?: boolean };
 
 export function UpdateIndicator({ bridge, views }: { bridge: RootBridge; views: View[] }) {
   const [badge, setBadge] = useState<(Badge & { instanceId: string }) | null>(null);
@@ -20,12 +21,18 @@ export function UpdateIndicator({ bridge, views }: { bridge: RootBridge; views: 
         if (owners.length !== 1) return null;
         const owner = owners[0];
         const domain = new DomainClient({ query: (point, bytes, abort) => client.queryPeer(point, bytes, owner, abort) }, 'rintawa/packages/v1');
-        const result = await domain.request<Badge | null>('application-badge', {}, signal);
+        const policy = await client.request('runtime-policy.live-component', {
+          scopeId:'host', instanceId:owner.instanceId, componentId:owner.componentId,
+        }) as Snapshot;
+        if (policy.target.activation !== owner.activation) return null;
+        const hints = policy.builtinActions?.length ? {builtinActions:policy.builtinActions} : {};
+        const result = await domain.request<Badge | null>('application-badge', hints, signal);
         if (!result || typeof result.componentId !== 'string' ||
             (result.behind !== null && (!Number.isSafeInteger(result.behind) || result.behind < 1))) return null;
         return { ...result, instanceId: owner.instanceId };
       },
-      apply: setBadge, failed: () => setBadge(null),
+      apply: setBadge,
+      failed: () => setBadge(null),
     });
     return () => watch.close();
   }, [bridge]);
@@ -36,7 +43,7 @@ export function UpdateIndicator({ bridge, views }: { bridge: RootBridge; views: 
   const close = () => setOpen(null);
   return <>
     {target && <Button className="update-indicator" title={title} aria-label={title} onClick={() => setOpen(target)}>
-      <Icon name="upgrade" size={16}/>{badge.behind}
+      <Icon name={badge.needsAccess?'lock':'upgrade'} size={16}/>{badge.behind}
     </Button>}
     {open && <div className="update-overlay">
       <Dialog open title={title} onClose={close}>

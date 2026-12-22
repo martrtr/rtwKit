@@ -20,10 +20,10 @@ const probePath=join(root,'panel-probe.rtw');const probeBuild=spawnSync('node',[
 try{
  const runtime=install('web-runtime',{runtime:['background-task','loopback-listen']});
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(runtime)+'\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n');
- install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});
+ install('web-ui',{shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read'],settings:['background-task']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
- const managerPermissions={backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'],ui:['background-task','asset-read'],settings:['background-task']};
- const manager=install('package-manager',{backend:['background-task'],ui:['background-task'],settings:['background-task']});
+ const managerPermissions={backend:['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'],ui:['background-task','asset-read'],hub:['background-task'],settings:['background-task']};
+ const manager=install('package-manager',{backend:['background-task'],ui:['background-task'],hub:['background-task'],settings:['background-task']});
  // Keep all fixture builds during catalog and version-selection checks.
  await appendFile(join(home,'profiles/baseline.toml'),'\n[[preferences]]\nscope-id = "host"\ninstance-id = '+JSON.stringify(manager)+'\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n');
  const world=/^world = (.+)$/m.exec(cli('world-create'))[1];
@@ -48,7 +48,7 @@ with zipfile.ZipFile(sys.argv[1]) as src,zipfile.ZipFile(sys.argv[2],'w',zipfile
  // Populate more than one inventory page without touching a real home.
  const many=spawnSync('python3',['-c',`import sys,zipfile,pathlib
 with zipfile.ZipFile(sys.argv[1]) as source:
- for i in range(20):
+ for i in range(40):
   with zipfile.ZipFile(pathlib.Path(sys.argv[2])/f'catalog-{i}.rtw','w',zipfile.ZIP_DEFLATED) as dest:
    for name in source.namelist():
     data=source.read(name)
@@ -56,7 +56,7 @@ with zipfile.ZipFile(sys.argv[1]) as source:
     dest.writestr(name,data)
    dest.writestr('build.txt',str(i))
 `,probePath,root],{encoding:'utf8'});assert.equal(many.status,0,many.stderr);
- for(let i=0;i<20;i++)cli('package-install',join(root,`catalog-${i}.rtw`));
+ for(let i=0;i<40;i++)cli('package-install',join(root,`catalog-${i}.rtw`));
  const originalDigest='sha256:'+createHash('sha256').update(await readFile(probePath)).digest('hex');
  host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});for(const stream of[host.stdout,host.stderr])stream.on('data',b=>hostOutput+=b);
  const launch=await eventually(()=>{if(host.exitCode!==null)throw Error('Host exited');return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostOutput)?.[1];},'Host launch',30000);
@@ -96,10 +96,10 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await eventually(()=>cdp.evaluate('!!document.querySelector(".package-readme h1")',packages),'README from packaged metadata');
  await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",packages,true);
  await cdp.setInput('input[aria-label="Search packages"]','Catalog Probe',packages);
- await eventually(()=>cdp.evaluate(`document.querySelectorAll('select[aria-label="Package version"] option').length===20`,packages),'all twenty builds without manual pagination');
+ await eventually(()=>cdp.evaluate(`document.querySelectorAll('select[aria-label="Package version"] option').length===40`,packages),'all forty builds without manual pagination');
  assert.equal(await cdp.evaluate('[...document.querySelectorAll("button")].some(b=>["Refresh","Load more packages"].includes(b.textContent.trim()))',packages),false);
  await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Installed')).click()",packages,true);
- checks.push('metadata README is rendered, all twenty cached builds are offered without manual pagination or refresh');
+ checks.push('metadata README is rendered, all forty cached builds are offered without manual pagination or refresh');
 
  // Retain a second channel to test service caller/transfer ownership directly.
  await cdp.evaluate(`(async()=>{const ws=new WebSocket('ws://'+location.host+'/bridge');let root,n=0;const pending=new Map();await new Promise((resolve,reject)=>{ws.onopen=()=>ws.send(JSON.stringify({v:1,type:'auth',token:sessionStorage.getItem('rintawa.session')}));ws.onerror=reject;ws.onmessage=e=>{const v=JSON.parse(e.data);if(v.type==='ready'){root=v.channel;resolve();}else{const p=pending.get(v.id);if(p){pending.delete(v.id);clearTimeout(p.timer);v.ok?p.resolve(v.value):p.reject(Error(v.error.code));}}};});const rpc=(channel,method,args={})=>new Promise((resolve,reject)=>{const id=String(++n),timer=setTimeout(()=>reject(Error('rpc timeout')),8000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({v:1,id,channel,method,args}));});const views=await rpc(root,'ui.list');const manager=views.find(v=>v.title==='Packages'&&v.worldId===null),other=views.find(v=>v.title==='Appearance'&&v.worldId===null);const bound=await rpc(root,'ui.mount',{id:manager.id}),foreign=await rpc(root,'ui.mount',{id:other.id});const query=async(channel,call,retries=3)=>{const handle=await rpc(channel,'transport.begin-query',{point:'rintawa/packages/v1',payload:btoa(JSON.stringify(call))});for(let i=0;i<300;i++){const rows=await rpc(channel,'transport.poll-query',{handle});if(rows!==null){if(!rows.length&&retries&&['inventory','selections','runtime-grants','settings','presentation'].includes(call.method))return query(channel,call,retries-1);if(rows.length!==1)throw Error('expected one '+call.method+' reply, got '+rows.length);return JSON.parse(atob(rows[0]));}await new Promise(r=>setTimeout(r,20));}throw Error('query timeout');};window.__packagesTest={rpc:(method,args)=>rpc(root,method,args),call:call=>query(bound.channel,call),foreign:call=>query(foreign.channel,call)};})()`);
@@ -202,7 +202,7 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await rpc('world-sessions.set-active',{worldId:world,active:false});await eventually(async()=>!(await rpc('world-sessions.list-worlds')).find(w=>w.worldId===world).active,'World stopped');
  checks.push('backend rejects changing a running World and never implicitly stops or starts it');
  await imported(join(artifacts,'TextRoleplay.rtw'));
- const templates=await rpc('world-sessions.list-templates');assert.ok(templates.some(t=>t.name==='Text Roleplay'));
+ const templateDigest='sha256:'+createHash('sha256').update(await readFile(join(artifacts,'TextRoleplay.rtw'))).digest('hex');
  await cdp.setInput('input[aria-label="Search packages"]','Text Roleplay',packages);
  await eventually(()=>cdp.evaluate('!document.querySelector(".package-table tbody tr")',packages),'templates excluded from package library');
  await cdp.click('Worlds');
@@ -212,13 +212,20 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await eventually(()=>cdp.evaluate('!!document.querySelector(".scope-panel [data-template]:enabled")',packages),'template in Packages sidebar');
  await cdp.evaluate('document.querySelector(".scope-panel [data-template]:enabled").click()',packages,true);
  await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal #world-template")'),'Create World chooser',30000);await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .template-approval input")'),'template permissions rendered',30000);
- assert.equal(await cdp.evaluate('document.querySelector("#world-template").value'),templates.find(t=>t.name==='Text Roleplay').digest);
+ assert.equal(await cdp.evaluate('document.querySelector("#world-template").value'),templateDigest);
  assert.equal(await cdp.evaluate('document.querySelector(".template-approval input").checked'),false);
  await cdp.click('Cancel');assert.equal((await rpc('world-sessions.list-worlds')).length,1);
  await cdp.click('Packages');packages=await panel('.packages');
  await cdp.waitText('Local library',packages);
+ checks.push('a template opens the Root chooser with its exact identity; no World or permissions are created without user submit');
+ const templateButton=`document.querySelector('[data-template="${templateDigest}"]')`;
+ await eventually(()=>cdp.evaluate(`!!${templateButton}?.nextElementSibling?.matches(':enabled')`,packages),'removable template');
+ await cdp.evaluate(`${templateButton}.nextElementSibling.click()`,packages,true);
+ await cdp.click('Remove from library',packages);
+ await eventually(()=>cdp.evaluate(`!${templateButton} && !document.querySelector('dialog:modal')`,packages),'template removed');
+ assert.equal((await inventoryAll()).some(item=>item.digest===templateDigest),false);
+ checks.push('confirmed template removal updates the sidebar and archive store');
  await cdp.evaluate('document.querySelector(".package-tabs button:last-child").click()',packages);
-  checks.push('a template opens the Root chooser with its exact identity; no World or permissions are created without user submit');
  // A damaged unselected file is a per-row catalog error and does not take away
  // the independent upload capability. Existing strict execution remains intact.
  await writeFile(join(home,'artifacts','sha256','unexpected-file'),'bad');

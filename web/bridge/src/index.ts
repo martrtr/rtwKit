@@ -65,7 +65,7 @@ export type OpenViewRequest = ViewReference & { presentation: ViewPresentation; 
 export function viewState(value: unknown): value is ViewState {
   return record(value) && Object.keys(value).length <= 8 && Object.entries(value).every(([key, value]) => asciiId(key) && typeof value === 'string' && new TextEncoder().encode(value).length <= 256) && new TextEncoder().encode(JSON.stringify(value)).length <= 1024;
 }
-export type PermissionRequest = { componentId: string; runtime: string[]; httpOrigins: string[]; secretRead: string[] };
+export type PermissionRequest = { componentId: string; runtime: string[]; httpOrigins: string[]; secretRead: string[]; builtinAction?: string };
 
 export type PermissionReview = { components: PermissionRequest[]; reuseAcrossScopes: boolean };
 
@@ -80,8 +80,8 @@ export function permissionReview(args: Record<string, unknown>): PermissionRevie
   const seen = new Set<string>();
   let total = 0;
   const requests = components.map((item: unknown): PermissionRequest => {
-    if (!record(item) || Object.keys(item).some(k => !['componentId', 'runtime', 'httpOrigins', 'secretRead'].includes(k))) throw invalid();
-    const {componentId, runtime = [], httpOrigins = [], secretRead = []} = item;
+    if (!record(item) || Object.keys(item).some(k => !['componentId', 'runtime', 'httpOrigins', 'secretRead','builtinAction'].includes(k))) throw invalid();
+    const {componentId, runtime = [], httpOrigins = [], secretRead = [], builtinAction} = item;
     if (typeof componentId !== 'string' || !componentId || componentId.length > 128 || seen.has(componentId)) throw invalid();
     seen.add(componentId);
     const list = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 64
@@ -92,8 +92,10 @@ export function permissionReview(args: Record<string, unknown>): PermissionRevie
       try { origin = new URL(value); } catch { throw invalid(); }
       if (origin.protocol !== 'http:' || origin.origin !== value || !(origin.hostname === 'localhost' || origin.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(origin.hostname))) throw invalid();
     }
-    total += runtime.length + httpOrigins.length + secretRead.length;
-    return {componentId, runtime, httpOrigins, secretRead};
+    if (builtinAction !== undefined && (reuseAcrossScopes || !runtime.includes('native-action') ||
+        typeof builtinAction !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(builtinAction))) throw invalid();
+    total += runtime.length + httpOrigins.length + secretRead.length + (builtinAction ? 1 : 0);
+    return {componentId, runtime, httpOrigins, secretRead, builtinAction};
   });
   if (total > 64) throw new BridgeError('limit-exceeded', 'not-started');
   return {components: requests, reuseAcrossScopes};
@@ -926,6 +928,8 @@ export class RootBridge {
   async #requestPermissions(binding: FrameBinding, args: Record<string, unknown>): Promise<null> {
     if (!this.#permissionRequest) throw new BridgeError('invalid-request', 'not-started');
     const request = permissionReview(args);
+    if (request.components.some(c=>c.builtinAction) && (binding.view.worldId!==null || !this.#frameVisible(binding)))
+      throw new BridgeError('permission-denied','not-started');
     const view = resolveView(binding.view.restoreKey, await this.list());
     if (binding.closed || !view || view.id !== binding.view.id) throw new BridgeError('unavailable', 'not-started');
     if (!this.#permissionRequest(view, request)) throw new BridgeError('limit-exceeded', 'not-started');

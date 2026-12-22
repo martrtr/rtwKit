@@ -8,7 +8,7 @@ import { BridgeError, RootBridge, resolveView, setActiveLocaleScope, setLocalePr
 import { observeResource, type Observation } from '@rintawa/domain';
 import { FileInput, AssetImage, uploadImage, MAX_PREVIEW_BYTES, Button, Dialog, Icon, Input, Notice, Status, formatError, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
-import logo from '@rintawa/ui/brand-logo.png';
+import { Logo } from '@rintawa/ui/logo';
 import { WorldActions } from './WorldActions';
 import { WorldHome, WorldSettings, type World } from './WorldHome';
 import { Surface, ViewDialog } from './Surface';
@@ -18,7 +18,7 @@ import { creationAccess, type CreationPermission, type TemplateComponent } from 
 import { createWorldOnce, findCreatedWorld } from './world-creation';
 import { inspectUpdate, UpdatePermissions, type UpdateReview } from './UpdatePermissions';
 import { Permissions } from './Permissions';
-import { uploadPackage } from '@rintawa/ui/packages';
+import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
 import { parseThemePreference, readThemePreference, writeThemePreference } from './theme-preference';
 import { MAX_WORKSPACE_PANELS, WORLD_TABS, isWorldTab, readLayout, type SavedPanel, type SavedLayout } from './layout';
 import { cssSnippetIntent } from './css-snippets';
@@ -28,7 +28,7 @@ import { PanelLauncher, type PanelCandidate, type LauncherItem } from './PanelLa
 import { shelfDrop, type ShelfDrop } from './shelf-drop';
 
 type Template = { digest: string; name: string; description: string; invalidReason: string | null };
-type TemplateInfo = { components: TemplateComponent[]; composition: { requestedGrants: { slot: string; componentId: string; permission: string }[] }; hostRequirements: { artifact: string; componentId: string; target: string }[] };
+type TemplateInfo = { components: TemplateComponent[]; requestedGrants: { slot: string; componentId: string; permission: string }[]; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 // RootBridge.connect() replaces the address with / during authentication.
 // Remember the runtime-issued shell ID before that happens.
 const loadedShell = location.pathname.match(/^\/shell\/([^/]+)\//)?.[1];
@@ -464,16 +464,29 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     };
   }),[bridge,entryByWorld,setViewDialog,isPinned]);
   useEffect(() => {
-    if (!createOpen||creationUnconfirmed) return;
-    let cancelled = false; setTemplateInfo(null); setApproved(false);
-    readHost(bridge, 'world-sessions.list-templates').then(rows => { if (!cancelled) { const catalog = rows as Template[]; setTemplates(catalog); setTemplate(previous => catalog.some(row => row.digest === previous && !row.invalidReason) ? previous : catalog.find(row => !row.invalidReason)?.digest ?? ''); } }).catch(error => { if (!cancelled) setError(errorText(error)); });
-    return () => { cancelled = true; };
-  }, [bridge, createOpen, creationUnconfirmed]);
+    if (!createOpen || creationUnconfirmed || uploadBusy || templates.length) return;
+    const controller = new AbortController();
+    templateMetadata<Template[]>(bridge.client, 'catalog', controller.signal).then(catalog => {
+      if (controller.signal.aborted) return;
+      setTemplates(catalog);
+      setTemplate(previous => catalog.some(row => row.digest === previous && !row.invalidReason)
+        ? previous : catalog.find(row => !row.invalidReason)?.digest ?? '');
+    }).catch(error => { if (!controller.signal.aborted) setError(errorText(error)); });
+    return () => controller.abort();
+  }, [bridge, createOpen, creationUnconfirmed, uploadBusy, templates.length]);
   useEffect(() => {
-    let cancelled = false; setTemplateInfo(null); setApproved(false);setCreationPermissions([]);setAccessReady(false);
-    if (createOpen && !creationUnconfirmed && template) readHost(bridge, 'world-sessions.template-info', { digest: template }).then(async value => { const info=value as TemplateInfo;const permissions=await creationAccess(bridge,info.components);if(!cancelled){setTemplateInfo(info);setCreationPermissions(permissions);setAccessReady(true);} }).catch(error => { if (!cancelled) setError(errorText(error)); });
-    return () => { cancelled = true; };
-  }, [bridge, createOpen, template, creationUnconfirmed]);
+    setTemplateInfo(null); setApproved(false); setCreationPermissions([]); setAccessReady(false);
+    if (!createOpen || creationUnconfirmed || uploadBusy || !template || !templates.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    templateMetadata<TemplateInfo>(bridge.client, { digest: template }, signal).then(async info => {
+      if (signal.aborted) return;
+      const permissions = await creationAccess(bridge, info.components);
+      if (signal.aborted) return;
+      setTemplateInfo(info); setCreationPermissions(permissions); setAccessReady(true);
+    }).catch(error => { if (!signal.aborted) setError(errorText(error)); });
+    return () => controller.abort();
+  }, [bridge, createOpen, template, creationUnconfirmed, uploadBusy, templates.length]);
   useEffect(() => {
     if (!selectedWorld) return;
     let cancelled = false; let timer: ReturnType<typeof setTimeout>;
@@ -506,7 +519,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     const abort = new AbortController(); uploadAbort.current = abort; setUploadBusy(true); setError(''); setUploadProgress('Uploading template…');
     try {
       const digest = await uploadPackage(bridge.client, file, abort.signal, percent => setUploadProgress(percent === 100 ? 'Checking package…' : `Uploading template… ${percent}%`));
-      const catalog = await readHost(bridge, 'world-sessions.list-templates') as Template[];
+      const catalog = await templateMetadata<Template[]>(bridge.client, 'catalog', abort.signal);
       const selected = catalog.find(row => row.digest === digest);
       if (!selected || selected.invalidReason) throw new Error(selected?.invalidReason ?? 'This RTW is not a World template.');
       if (!abort.signal.aborted) {
@@ -519,6 +532,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     if (chooserPending.current) return;
     chooserPending.current = true;
     if (!pendingCreation.current) {
+      setTemplates([]);
       setApproved(false); setTemplateInfo(null); setAccessReady(false); setError('');
     }
     setCreateOpen(true);
@@ -533,7 +547,6 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     autoOpenedEntries.current.delete(id);
     await enqueue(client => client.resetLayout(id));
     layouts.current.delete(id); unsavedLayouts.current.delete(id);
-    await refresh();
   };
   const readWorlds = async () => await readHost(bridge,'world-sessions.list-worlds') as World[];
   const completeCreation = async (world: World, attempt: NonNullable<typeof pendingCreation.current>) => {
@@ -666,18 +679,19 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       chooserPending.current=true;
       try{
         if(typeof args.template==='string'){
-          const catalog=await readHost(bridge,'world-sessions.list-templates') as Template[];
+          const catalog=await templateMetadata<Template[]>(bridge.client, 'catalog');
           if(!catalog.some(row=>row.digest===args.template&&!row.invalidReason))throw new BridgeError('invalid-request','not-started');
           if(!homeRenderer&&!toolVisible())throw new BridgeError('unavailable','not-started');
           setTemplates(catalog);setTemplate(args.template);
-        }
+        } else setTemplates([]);
         setApproved(false);setTemplateInfo(null);setAccessReady(false);setCreateOpen(true);return null;
       }catch(error){chooserPending.current=false;throw error;}
     }
     if(source.worldId!==null||!provides('rintawa.ui.home.renderer'))throw new BridgeError('invalid-request','not-started');
     if(method==='ui.open-world'&&Object.keys(args).join(',')==='worldId'&&typeof args.worldId==='string'){
-      const catalog=await readHost(bridge,'world-sessions.list-worlds') as World[];if(!catalog.some(w=>w.worldId===args.worldId))throw new BridgeError('invalid-request','not-started');
-      await refresh();selectWorld(args.worldId);return null;
+      const {worlds}=await refresh();
+      if(!worlds.some(world=>world.worldId===args.worldId))throw new BridgeError('invalid-request','not-started');
+      selectWorld(args.worldId);return null;
     }
     throw new BridgeError('invalid-request','not-started');
   }),[bridge,refresh]);
@@ -753,7 +767,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         }} /></>;
   return <Context.Provider value={{ showingWorldPage:showWorldHome, showTabTitles:theme.design['tab-labels'] === 'title', pinnedPanels, settingsIcon:worldRenderer?.icon ?? selectedView(views, null, SETTINGS_RENDERER)?.icon, launcher, bridge, entries, views, selectedWorld, initialStates, panelMetadata, liveWorlds: new Set(worlds.filter(world => world.active && world.pendingActive !== false).map(world => world.worldId)) }}><main className="shell" data-rtw-view="shell">
     <nav className="world-rail" aria-label={tr('Worlds')}>
-      <button className={`home-button rail-button${home ? ' selected' : ''}`} aria-label={tr('Home')} title={tr('Home')} disabled={!loaded} onClick={() => selectWorld(null)}><img src={logo} alt="Rintawa" /></button>
+      <button className={`home-button rail-button${home ? ' selected' : ''}`} aria-label={tr('Home')} title={tr('Home')} disabled={!loaded} onClick={() => selectWorld(null)}><Logo /></button>
       <div className="rail-divider" />
       <div className="rail-worlds">{worlds.map(world => <button key={world.worldId} title={world.title} aria-label={tr('Open world {name}',{name:world.title})} aria-current={selectedWorld === world.worldId ? 'page' : undefined} disabled={!loaded} className={`world-button rail-button${selectedWorld === world.worldId ? ' selected' : ''}`} onClick={() => selectWorld(world.worldId)}><span><AssetImage viewable={false} client={bridge.client} reference={world.cover} alt="" className="world-cover" fallback={initials(world.title) || <Icon name="world" />} /></span>{world.pendingActive!==null ? <i className="active-dot pending" aria-label={tr(world.pendingActive?'Starting':'Stopping')} /> : world.active && <i className="active-dot" aria-label={tr('Active')} />}</button>)}</div>
       <button className="rail-button add-world" title={tr('New World')} aria-label={tr('New World')} disabled={!loaded || busy} onClick={openCreate}><Icon name="plus" size={24} /></button>
@@ -804,9 +818,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       {uploadProgress && <Status>{uploadProgress.startsWith('Uploading template… ')?tr('Uploading template… {percent}%',{percent:parseInt(uploadProgress.slice('Uploading template… '.length),10)}):tr(uploadProgress)}</Status>}
       <label htmlFor="world-name">{tr('World name')}</label><Input id="world-name" value={worldName} onChange={event => setWorldName(event.target.value)} placeholder={tr('Give your world a name')} autoFocus disabled={busy} />
       <label>{tr('Cover (PNG)')}<FileInput accept="image/png" disabled={busy} onChange={event=>setCoverFile(event.target.files?.[0]??null)} /></label>{coverPreview&&coverFile&&<img className="world-cover-preview" src={coverPreview} alt={tr('World cover')} tabIndex={0} onClick={()=>setViewer({preview:{blob:coverFile,name:coverFile.name}})} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setViewer({preview:{blob:coverFile,name:coverFile.name}});}}}/>}
-      {templateInfo && <details className="template-requirements"><summary>{tr('Included extensions and permissions')}</summary>{templateInfo.components.map(slot => <p key={slot.slot}>{slot.packageId ?? slot.slot} {slot.version}</p>)}<ul>{templateInfo.composition.requestedGrants.map(grant => <li key={`${grant.slot}/${grant.componentId}/${grant.permission}`}>{grant.slot}/{grant.componentId}: {grant.permission}{grant.permission==='published-preference-write'&&tr(' (changes shared settings for all worlds)')}</li>)}{creationPermissions.flatMap(p=>[...p.httpOrigins.map(origin=><li key={`${p.slot}/${p.componentId}/http/${origin}`}>{p.slot}/{p.componentId}: {tr('connect to {origin}',{origin})}</li>),...p.secretRead.map(path=><li key={`${p.slot}/${p.componentId}/secret/${path}`}>{p.slot}/{p.componentId}: {tr('read saved credential {path}',{path})}</li>)])}</ul></details>}
-      {(!!templateInfo?.composition.requestedGrants.length||!!creationPermissions.length) && <label className="template-approval"><input type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} /> {tr('Allow the listed permissions in this World')}</label>}
-      {error && <Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button><Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || !templateInfo || !accessReady || ((!!templateInfo.composition.requestedGrants.length || !!creationPermissions.length) && !approved)}>{tr('Create world')}</Button></footer></form>}</Dialog>
+      {templateInfo && <details className="template-requirements"><summary>{tr('Included extensions and permissions')}</summary>{templateInfo.components.map(slot => <p key={slot.slot}>{slot.packageId ?? slot.slot} {slot.version}</p>)}<ul>{templateInfo.requestedGrants.map(grant => <li key={`${grant.slot}/${grant.componentId}/${grant.permission}`}>{grant.slot}/{grant.componentId}: {grant.permission}{grant.permission==='published-preference-write'&&tr(' (changes shared settings for all worlds)')}</li>)}{creationPermissions.flatMap(p=>[...p.httpOrigins.map(origin=><li key={`${p.slot}/${p.componentId}/http/${origin}`}>{p.slot}/{p.componentId}: {tr('connect to {origin}',{origin})}</li>),...p.secretRead.map(path=><li key={`${p.slot}/${p.componentId}/secret/${path}`}>{p.slot}/{p.componentId}: {tr('read saved credential {path}',{path})}</li>)])}</ul></details>}
+      {(!!templateInfo?.requestedGrants.length||!!creationPermissions.length) && <label className="template-approval"><input type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} /> {tr('Allow the listed permissions in this World')}</label>}
+      {error && <Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button><Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || !templateInfo || !accessReady || ((!!templateInfo.requestedGrants.length || !!creationPermissions.length) && !approved)}>{tr('Create world')}</Button></footer></form>}</Dialog>
     {viewer&&<ImageViewerPopup image={viewer} onClose={()=>setViewer(null)}/>}
   </main></Context.Provider>;
 }

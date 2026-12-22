@@ -1,6 +1,5 @@
 import { BridgeError, decodeBytes, encodeBytes, handle, type Client } from '@rintawa/bridge';
 export type PackageStatus = { status: 'uploading'; written: string } | { status: 'pending' } | { status: 'installed'; digest: string } | { status: 'download'; size: string } | { status: 'failed'; reason: string };
-export const MAX_PACKAGE_BYTES = 1024 * 1024 * 1024;
 export const MAX_BLOB_BYTES = 64 * 1024 * 1024;
 export function checkCancelled(signal?: AbortSignal) { if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError'); }
 export async function pause(signal?: AbortSignal) { checkCancelled(signal); await new Promise(resolve => setTimeout(resolve, 80)); checkCancelled(signal); }
@@ -31,13 +30,16 @@ export async function waitPackage(client: Pick<Client, 'request'>, id: string, s
   }
 }
 export async function uploadPackage(client: Pick<Client, 'request'>, file: File, signal: AbortSignal, progress: (percent: number) => void): Promise<string> {
-  if (!file.size || file.size > MAX_PACKAGE_BYTES || !file.name.toLowerCase().endsWith('.rtw')) throw new Error('Choose a nonempty .rtw file up to 1 GiB.');
+  if (!Number.isSafeInteger(file.size) || file.size < 1 || !file.name.toLowerCase().endsWith('.rtw')) throw new Error('Choose a nonempty .rtw file.');
   checkCancelled(signal);
   const id = handle(await client.request('packages.begin-upload', { size: String(file.size) }));
   try {
     for (let offset = 0; offset < file.size;) {
       checkCancelled(signal);
-      const bytes = new Uint8Array(await file.slice(offset, offset + 32768).arrayBuffer());
+      const end = Math.min(offset + 32768, file.size);
+      const bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+      if (bytes.length !== end - offset) throw new Error('Incomplete package read');
+      checkCancelled(signal);
       const written = handle(await client.request('packages.append-upload', { handle: id, offset: String(offset), bytes: encodeBytes(bytes) }));
       offset += bytes.length; if (written !== String(offset)) throw new Error('Unexpected package upload offset');
       progress(Math.floor(offset * 100 / file.size));
@@ -51,17 +53,44 @@ export async function uploadPackage(client: Pick<Client, 'request'>, file: File,
 }
 export type SaveHandle = { createWritable(): Promise<{ write(bytes: Uint8Array): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> };
 export type SavePicker = (options: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<SaveHandle>;
+async function* packageChunks(client: Pick<Client, 'request'>, id: string, size: number, signal?: AbortSignal) {
+  for (let offset = 0; offset < size;) {
+    const maximumBytes = Math.min(32768, size - offset);
+    const bytes = decodeBytes(await packageRead(client, 'packages.read', { handle: id, offset: String(offset), maximumBytes }, signal));
+    checkCancelled(signal);
+    if (!bytes.length || bytes.length > maximumBytes) throw new Error('Incomplete package download');
+    offset += bytes.length;
+    yield bytes;
+  }
+}
+
+export async function templateMetadata<T>(client: Pick<Client, 'request'>, source: 'catalog' | { digest: string }, signal?: AbortSignal): Promise<T> {
+  checkCancelled(signal);
+  const id = handle(await (source === 'catalog'
+    ? client.request('packages.begin-template-catalog', {})
+    : client.request('packages.begin-template-review', source)));
+  try {
+    const result = await waitPackage(client, id, signal);
+    if (result.status !== 'download') throw new Error('Unexpected template transfer status');
+    const size = Number(handle(result.size));
+    if (!Number.isSafeInteger(size) || !size) throw new Error('Invalid template metadata size');
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let text = '';
+    for await (const bytes of packageChunks(client, id, size, signal)) {
+      text += decoder.decode(bytes, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } finally { await closePackage(client, id).catch(() => {}); }
+}
+
 export async function savePackage(client: Pick<Client, 'request'>, id: string, size: number, filename: string, target: SaveHandle | null, signal: AbortSignal): Promise<void> {
-  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_PACKAGE_BYTES) throw new Error('Invalid export size');
+  if (!Number.isSafeInteger(size) || size < 1) throw new Error('Invalid export size');
   if (!target && size > MAX_BLOB_BYTES) throw new Error('This browser needs a streaming file picker for exports above 64 MiB. Use a supported browser or the CLI.');
   const writer = target ? await target.createWritable() : null;
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   try {
-    for (let offset = 0; offset < size;) {
-      const bytes = decodeBytes(await packageRead(client, 'packages.read', { handle: id, offset: String(offset), maximumBytes: Math.min(32768, size - offset) }, signal));
-      if (!bytes.length || bytes.length > Math.min(32768, size - offset)) throw new Error('Incomplete export download');
+    for await (const bytes of packageChunks(client, id, size, signal)) {
       if (writer) await writer.write(bytes); else chunks.push(bytes);
-      offset += bytes.length;
     }
     checkCancelled(signal);
     if (writer) await writer.close();

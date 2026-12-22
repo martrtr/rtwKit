@@ -4,7 +4,21 @@ Web Runtime is the sandboxed execution target for packaged web components. It
 serves validated bundle assets over loopback HTTP and exposes the current browser
 bridge. It checks the HTTP route, Host and Origin before handing an accepted
 connection to Core's WebSocket transport. Install a Core build providing
-`websocket.upgrade` before updating this package.
+`websocket.upgrade`, `world-sessions.begin-template-metadata` and
+`execution-targets.artifact-source.retain` before updating
+this package. Update Web UI and Web Runtime together.
+
+Bundle files are streamed from the loaded RTW when requested. The runtime
+serves only the entry directory of a live view. Multiple views and Worlds can
+share the same files without preloading their contents into WebAssembly memory.
+
+For World creation, `packages.begin-template-catalog` and
+`packages.begin-template-review` (with the exact `digest`) open read-only JSON
+snapshots. Use `packages.status`, `packages.read` and `packages.close` to read
+them with `world-session-read`. Decode UTF-8 across chunk boundaries. The review
+contains all components, requested grants and Host requirements. The full
+descriptor, including embedded resources, is available through Core’s
+`template-info` CLI command.
 
 The provider is distributed as an RTW package containing a WebAssembly Component
 Model component. Each web component declares its capabilities and runtime

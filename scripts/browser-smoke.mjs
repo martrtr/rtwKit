@@ -13,7 +13,7 @@ const narratorTest = process.env.RTWKIT_TEST_NARRATOR_PIN === '1';
 if (!core || !artifacts) throw new Error('Set RINTAWA_BINARY and RTWKIT_SMOKE_ARTIFACTS (directory with three built RTWs)');
 const root = await mkdtemp(join(tmpdir(), 'rtwkit-browser-'));
 const home = join(root, 'home'); const checks = [];
-const probePath=join(root,'panel-probe.rtw');const probeBuild=spawnSync('node',['scripts/build-panel-probe.mjs',probePath],{encoding:'utf8'});assert.equal(probeBuild.status,0,probeBuild.stderr);
+const probePath=join(root,'panel-probe.rtw');const probeBuild=spawnSync('node',['scripts/build-panel-probe.mjs',probePath,'--large-bundle'],{encoding:'utf8'});assert.equal(probeBuild.status,0,probeBuild.stderr);
 function cli(...args) {
   const result = spawnSync(core, ['--home', home, ...args], { encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`CLI ${args[0]} failed: ${result.stderr}`);
@@ -34,6 +34,7 @@ key = "rintawa.web.port.v1"
 value = "0"
 `);
 const shellInstance=install('web-ui', 'shell', ['background-task', 'world-session-read', 'world-session-write']);
+cli('grant-runtime',shellInstance,'settings','background-task');
 if (narratorTest) cli('grant-runtime', shellInstance, 'shell', 'runtime-policy-write');
 for (const permission of ['background-task','world-session-read','asset-read']) cli('grant-runtime',shellInstance,'home',permission);
 const settingsInstance=install('settings-ui','settings',['background-task']);
@@ -180,6 +181,12 @@ try {
   assert.equal(await cdp.openPanel('Panel Probe'), true);
   const first = await eventually(async () => (await cdp.panelContexts())[0], 'first Panel Probe iframe');
   await cdp.waitText('Contribution ready', first);
+  const probeURL = await cdp.evaluate('location.href', first);
+  const asset = await fetch(new URL('static/large.bin', probeURL));
+  assert.equal(asset.status, 200);
+  assert.ok(Buffer.from(await asset.arrayBuffer()).equals(Buffer.alloc(17 * 1024 * 1024, 16)));
+  assert.equal((await fetch(new URL('manifest.toml', probeURL))).status, 403);
+  checks.push('a 17 MiB bundle serves exact assets and keeps other RTW files private');
   assert.equal(await cdp.evaluate('getComputedStyle(document.body).getPropertyValue("--theme-smoke")', first), '', 'custom CSS stays out of extension panels');
   appearanceSnippets = await openSnippets();
   await cdp.evaluate('window.dispatchEvent(new KeyboardEvent("keydown", {code:"F9",ctrlKey:true,shiftKey:true}))', appearanceSnippets);
@@ -246,8 +253,11 @@ try {
   await cdp.click('Start World'); await cdp.waitText('Stop World'); await cdp.openPanel('Panel Probe');
   const worldB = await eventually(async () => (await cdp.panelContexts())[0], 'World B Panel Probe iframe');
   await cdp.waitText('Contribution ready', worldB); await cdp.click('Ask contributions', worldB); await cdp.waitText('fixture.echo', worldB);
+  const secondURL = await cdp.evaluate('location.href', worldB);
+  assert.notEqual(secondURL, probeURL);
   checks.push('World switch releases old frames and binds new World independently');
   await cdp.click('Stop World'); await cdp.waitText('Start World');
+  await eventually(async () => (await fetch(new URL('static/large.bin', secondURL))).status === 403, 'stopped World assets revoked');
   await cdp.openSettingsSection('Appearance','general');
   const stoppedAppearance = await eventually(async () => (await cdp.panelContexts('#settings-tab-icons'))[0], 'Appearance tab styles');
   await eventually(() => cdp.evaluate(`(() => {

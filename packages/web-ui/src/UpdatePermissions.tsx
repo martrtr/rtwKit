@@ -61,7 +61,9 @@ export async function inspectUpdate(bridge:RootBridge, source:View, args:Record<
       }
       if(scopeId!=='host' || !item.previous?.enabled || item.previous.artifact===item.artifact || !requested.includes('native-action'))continue;
       const current=await snapshot(bridge,item.previous.instanceId,componentId).catch(error=>{
-        if(error instanceof BridgeError && ['not-found','rejected'].includes(error.code))return null;
+        // A new component may have no live predecessor. Never treat an
+        // unreadable existing grant as an empty list of approved actions.
+        if(!granted.includes('native-action') && error instanceof BridgeError && ['not-found','rejected'].includes(error.code))return null;
         throw error;
       });
       if(current && current.target.artifact!==item.previous.artifact)throw new BridgeError('rejected','not-started');
@@ -88,9 +90,17 @@ async function transferActions(bridge:RootBridge, items:ReviewItem[]) {
         await new Promise(resolve=>setTimeout(resolve,250));
       }
       if(!live || live.target.artifact!==artifact)throw Error('stale activation');
-      await bridge.client.request('runtime-policy.apply-live-change',{change:{
-        target:live.target,previousArtifact:previous.artifact,nativeActions:actions,
-      }});
+      try {
+        await bridge.client.request('runtime-policy.apply-live-change',{change:{
+          target:live.target,previousArtifact:previous.artifact,nativeActions:actions,
+        }});
+      } catch (error) {
+        if(!(error instanceof BridgeError) || error.outcome!=='unknown')throw error;
+        // A lost reply must not replay a write against a different activation.
+        const current=await snapshot(bridge,previous.instanceId,componentId);
+        if(current.target.artifact!==artifact || current.target.activation!==live.target.activation ||
+          !Object.keys(actions).every(name=>Object.hasOwn(current.nativeActions??{},name)))throw error;
+      }
     }
   }
 }
@@ -106,9 +116,12 @@ export function UpdatePermissions({bridge,review,failed}:{bridge:RootBridge;revi
   const install=items.some(item=>!item.previous);
   const repair=items.every(i=>i.previous?.artifact===i.artifact);
   const missingTask=items.some(i=>i.previous?.enabled!==false && i.choices.some(c=>c.permission==='background-task' && !selected.has(c.id)));
+  const missingNative=keep && items.some(item=>item.choices.some(choice=>
+    choice.permission==='native-action' && !selected.has(choice.id) &&
+    item.transfers.some(transfer=>transfer.componentId===choice.componentId)));
   const action=install?'Install':repair?'Allow selected':'Switch version';
   const confirm=async()=>{
-    if(saving || missingTask)return;
+    if(saving || missingTask || missingNative)return;
     setSaving(true);
     const selections=items.map(({subject,slot,previous,artifact,choices})=>({
       subject,slot,previous,artifact,
@@ -138,8 +151,8 @@ export function UpdatePermissions({bridge,review,failed}:{bridge:RootBridge;revi
         if(Date.now()>=deadline)throw Error('selection timeout');
         await new Promise(resolve=>setTimeout(resolve,100));
       }
+      if(keep && hasActions)await transferActions(bridge,items);
       decide(true);
-      if(keep && hasActions)void transferActions(bridge,items).catch(failed);
     }catch{failed();decide(false);}
   };
   const cancel=()=>{if(!saving)decide(false);};
@@ -150,6 +163,7 @@ export function UpdatePermissions({bridge,review,failed}:{bridge:RootBridge;revi
       {extras.length>0 && <label className="permission-choice"><input type="checkbox" disabled={saving} checked={selected.size===extras.length}
         onChange={e=>setSelected(new Set(e.target.checked?extras.map(c=>c.id):[]))}/>{t('Allow all additional permissions')}</label>}
       {missingTask && <Status>{t('Allow background work to start these components.')}</Status>}
+      {missingNative && <Status>{t('Select native-action to keep approved actions.')}</Status>}
       {items.map(({subject,slot,version,previous,artifact,components,choices,transfers},index)=><section key={index}>
         <strong>{subject}{slot && ' · '+slot} · {version}</strong>
         <div className="permission-artifact">{previous && previous.artifact!==artifact && <><code title={previous.artifact}>{previous.artifact.slice(7,19)}</code> → </>}<code title={artifact}>{artifact.slice(7,19)}</code></div>
@@ -171,7 +185,7 @@ export function UpdatePermissions({bridge,review,failed}:{bridge:RootBridge;revi
     <footer>
       {hasActions && <label className="permission-choice"><input type="checkbox" disabled={saving} checked={keep} onChange={e=>setKeep(e.target.checked)}/>{t('Keep permissions')}</label>}
       <Button disabled={saving} onClick={cancel}>{t('Cancel')}</Button>
-      <Button className="primary" disabled={saving || missingTask || (repair && !selected.size)} onClick={()=>void confirm()}>{t(action)}</Button>
+      <Button className="primary" disabled={saving || missingTask || missingNative || (repair && !selected.size)} onClick={()=>void confirm()}>{t(action)}</Button>
     </footer>
   </Dialog>;
 }

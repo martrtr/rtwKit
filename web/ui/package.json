@@ -17,6 +17,7 @@
     "./catalogs": "./src/catalogs.ts",
     "./drafts": "./src/drafts.ts",
     "./markdown": "./src/Markdown.tsx",
+    "./logo": "./src/Logo.tsx",
     "./brand-logo.png": "./src/brand-logo.png",
     "./markdown-syntax": "./src/markdown-syntax.ts"
   },

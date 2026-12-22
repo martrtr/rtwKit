@@ -317,3 +317,12 @@ test('one consent review bounds all sibling requests and keeps direct secret pat
     {...group, components:[backend,{componentId:'ui',runtime:Array.from({length:64},(_,i)=>'r'+i)}]},
   ]) assert.throws(() => permissionReview(invalid), BridgeError);
 });
+
+test('built-in actions require an explicit component and cannot be granted across scopes', () => {
+  const request = {componentId:'backend',runtime:['native-action'],builtinAction:'rintawa.application.replace'};
+  assert.equal(permissionReview(request).components[0].builtinAction, request.builtinAction);
+  for (const invalid of [
+    {...request,reuseAcrossScopes:true}, {...request,runtime:[]}, {...request,builtinAction:'../handler'},
+    {...request,builtinAction:42}, {...request,program:'/bin/echo'}, {...request,artifact:'other'},
+  ]) assert.throws(()=>permissionReview(invalid), BridgeError);
+});

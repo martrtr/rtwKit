@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const INTERVAL: u64 = 6 * 60 * 60 * 1000;
+const RETRY_INTERVAL: u64 = 60 * 1000;
 
 enum Phase {
     Idle,
@@ -93,6 +94,9 @@ impl Updates {
     }
 
     pub fn badge(&self) -> Value {
+        if self.release.is_none() && self.error == Some("permission") {
+            return json!({"componentId":"settings","behind":null,"needsAccess":true});
+        }
         self.release
             .as_ref()
             .filter(|r| self.dismissed.as_ref() != Some(&r.identity.commit))
@@ -108,7 +112,8 @@ impl Updates {
             Phase::Restarting => ("restarting", 0),
         };
         json!({"current":self.current,"channel":self.channel,"release":self.release,"phase":phase,
-               "received":received,"error":self.error})
+               "received":received,"error":self.error,
+               "canInstall":runtime_policy::native_action_available(APPLICATION_UPDATE)})
     }
 
     pub fn idle(&self) -> bool {
@@ -121,15 +126,20 @@ impl Updates {
         }
         if let Some(channel) = channel {
             save_channel(&channel)?;
-            self.channel = channel;
+            if self.channel != channel {
+                self.release = None;
+                self.channel = channel;
+            }
         }
-        self.release = None;
         self.error = None;
         self.next_check = now.saturating_add(INTERVAL);
         let url = self.source.index(&self.channel, &self.current.platform);
         match Request::get(url, None) {
             Ok(request) => self.phase = Phase::Checking(request, Vec::new()),
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.error = Some(error);
+                self.next_check = now.saturating_add(RETRY_INTERVAL);
+            }
         }
         super::settings_changed();
         Ok(())
@@ -174,6 +184,11 @@ impl Updates {
             }
             Ok(None) => return,
             Err(code) => {
+                if matches!(self.phase, Phase::Checking(..))
+                    && matches!(code, "network" | "permission")
+                {
+                    self.next_check = now.saturating_add(RETRY_INTERVAL);
+                }
                 self.error = Some(code);
                 self.phase = Phase::Idle;
             }

@@ -1,7 +1,7 @@
 html,body,#root{height:100%;margin:0}*{box-sizing:border-box}body{overflow:auto}
 .home-content { max-width: 1120px; margin: 0 auto; padding: 56px 48px 28px; }
 .home-intro { display: flex; align-items: center; gap: 22px; margin-bottom: 66px; }
-.home-intro > img { width: 66px; height: 66px; object-fit: contain; }
+.home-intro > .rtw-logo { width: 66px; height: 66px; object-fit: contain; }
 
 .home-intro h1 { margin: 0; font-size: clamp(25px, 3vw, 34px); line-height: 1.2; font-weight: 600; letter-spacing: -1.1px; }
 

@@ -28,7 +28,9 @@ const py=spawnSync('python3',['-c',`import json,sys,pathlib,zipfile
 p=pathlib.Path(sys.argv[1]);p.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(p,'w',compression=zipfile.ZIP_DEFLATED) as z:
  for k,v in json.loads(pathlib.Path(sys.argv[2]).read_text()).items():z.writestr(k,v)
-`,output,manifest],{encoding:'utf8'});
+ if '--large-bundle' in sys.argv:
+  z.writestr('web/static/large.bin',bytes([16])*(17*1024*1024))
+`,output,manifest,...process.argv.slice(3)],{encoding:'utf8'});
 await rm(temp,{recursive:true,force:true});
 if(py.status!==0)throw Error(py.stderr);
 console.log(output);

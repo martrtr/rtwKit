@@ -166,10 +166,10 @@ def package_manifest(path):
         return tomllib.loads(archive.read(root['entry']).decode())
 
 
-def build_kit(core, kit, selected=None):
+def build_kit(core, kit, selected=None, *, output=None):
     """Build changed RTWs only. A single-package build never refreshes the template/home."""
     kit = kit.resolve()
-    output = kit / 'target' / 'local-kit'
+    output = output or kit / 'target' / 'local-kit'
     output.mkdir(parents=True, exist_ok=True)
     state = output / 'sources.json'
     saved = json.loads(state.read_text()) if state.exists() else {}

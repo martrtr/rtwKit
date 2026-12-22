@@ -23,6 +23,7 @@ function App() {
   const [error,setError] = useState('');
   const [panel,setPanel] = useState(false);
   const [modal,setModal] = useState(false);
+  const pendingAccess = useRef<'network'|'install'|'hub'>('hub');
   useEffect(() => {
     let closed = false, client:Client | undefined;
     void connectPanel().then(c => {
@@ -31,7 +32,9 @@ function App() {
       setModal(c.initialState.presentation === 'application-update');
       api.current = new DomainClient(c,'rintawa/packages/v1');
       c.onPermissionsChanged(() => {
-        void api.current!.request('retry-hub-sync').finally(() => watch.current?.refresh()).catch(() => {});
+        if (pendingAccess.current==='network') void run('check-application-update');
+        else if (pendingAccess.current==='install') void watch.current?.refresh().catch(()=>{});
+        else void run('retry-hub-sync');
       });
       watch.current = observeResource({
         client:c, points:['rintawa/packages/update-changed/v1'],
@@ -51,12 +54,13 @@ function App() {
     } catch (e) { setError(String(e)); return false; }
     finally { await watch.current?.refresh().catch(()=>{}); setBusy(false); }
   };
-  const allowNetwork = async () => {
+  const allowUpdates = async () => {
+    pendingAccess.current = settings?.updates?.error === 'permission' ? 'network' : 'install';
     try {
       await bridge.current!.request('ui.request-permissions', {
-        componentId:'backend', reuseAcrossScopes:false, runtime:['http-request'], httpOrigins:[], secretRead:[],
+        componentId:'backend', ...(settings?.updates?.canInstall ? {runtime:['http-request']} :
+          {runtime:['http-request','native-action'], builtinAction:'rintawa.application.replace'}),
       });
-      await run('check-application-update');
     } catch (failure) { setError(String(failure)); }
   };
   const updates = settings?.updates;
@@ -67,7 +71,7 @@ function App() {
   };
   const notice = <Notice level="error" message={error}/>;
   if (modal || (panel && updates)) return <>
-    {updates ? <UpdatePanel updates={updates} run={run} busy={busy} embedded={!modal} close={close}/> :
+    {updates ? <UpdatePanel updates={updates} run={run} busy={busy} embedded={!modal} close={close} allow={allowUpdates}/> :
       <Status>{t(settings ? 'Unavailable' : 'Working…')}</Status>}
     {notice}
   </>;
@@ -87,7 +91,7 @@ function App() {
           <option value="main">main</option><option value="dev">dev</option>
         </select></label>
         {updates && <><Button disabled={disabled} onClick={()=>void run('check-application-update')}>{t('Check for updates')}</Button>
-        {updates.error === 'permission' && <Button disabled={busy} onClick={()=>void allowNetwork()}>{t('Allow access')}</Button>}
+        {(updates.error === 'permission'||!updates.canInstall) && <Button disabled={busy} onClick={()=>void allowUpdates()}>{t('Allow access')}</Button>}
         {updates.release && <Button className="primary" onClick={()=>setPanel(true)}>{t('View update')}</Button>}</>}
       </div>
       {updates && !updates.release && <Status error={!!updates.error}>{updates.error ? updateError(updates.error) :
@@ -100,7 +104,7 @@ function App() {
       </label>
       <Status>{t('Hub installs and likes are public under one local pseudonym. Turning this off does not erase previous posts.')}</Status>
       {settings.hubStatistics && !!settings.hubMissingAccess?.length && <Button disabled={busy}
-        onClick={()=>void requestHubAccess(bridge.current!,settings.hubMissingAccess).catch(()=>{})}>{t('Allow access')}</Button>}
+        onClick={()=>{pendingAccess.current='hub';void requestHubAccess(bridge.current!,settings.hubMissingAccess).catch(()=>{});}}>{t('Allow access')}</Button>}
     </>}
     {notice}
   </main>;

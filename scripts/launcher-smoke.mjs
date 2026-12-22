@@ -1,5 +1,6 @@
 // Linux desktop acceptance with a disposable Home, private port and a fake desktop opener.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { stat, appendFile, mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,6 @@ function checkBuild(number) {
 }
 install('settings-ui',{settings:['background-task'],appearance:['background-task']});
 if (release) {
-  cli(...grant);
   cli('grant-runtime',manager,'backend','http-request');
   cli('grant-http-origin',manager,'backend',process.env.RTW_TEST_FEED);
   await appendFile(join(home,'profiles/baseline.toml'), `
@@ -159,12 +159,14 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2],'w',zipfil
   await cdp.click('Switch version',panel);
   await cdp.waitText('Allow all additional permissions');
   await cdp.evaluate('document.querySelector(".update-consent input").click()',undefined,true);
-  assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent input:checked").length'),5);
+  assert(await cdp.evaluate('Array.from(document.querySelectorAll(".update-consent input")).every(input=>input.checked)'));
+  await cdp.waitText('user-resource-read');
   await cdp.click('Switch version');
   await eventually(async()=>{
     const grant=binding();
     const profile=await readFile(join(home,'profiles/baseline.toml'),'utf8');
-    return grant.current && grant.binding.digest===digest && profile.includes('"user-resource-read"') && profile.includes('"http-request"');
+    return grant.current && grant.binding.digest===digest && profile.includes('"user-resource-read"') && profile.includes('"http-request"') &&
+      await cdp.evaluate('!document.querySelector(".update-consent")');
   },'rebind native action and grant selected access after Packages reload',35000);
   console.log('PASS shell reviews Packages update, preserves an action and grants additional permissions');
 }
@@ -175,6 +177,8 @@ for (const args of [['select', windowEntry], ['approve', windowInstance,'window'
 }
 cli('launcher', 'approve', windowInstance,'window', '--trust-native-code','--digest',windowDigest);
 assert.equal(JSON.parse(cli('launcher', 'list')).selected, 'headless');
+assert.equal(JSON.parse(cli("launcher", "list")).approved.terminal, "Terminal");
+assert.equal(JSON.parse(cli("launcher", "list")).approved.headless, "No window");
 const urlFile = join(root, 'urls');
 await writeFile(join(root, 'xdg-open'), '#!/bin/sh\necho "$1" >> "$RTW_TEST_URLS"\n', { mode: 0o700 });
 cli('launcher','select',browser);
@@ -210,14 +214,45 @@ try {
     if (release && index===0) {
       await cdp.click('Rintawa update');
       const overlay=await eventually(async()=>(await cdp.panelContexts('.release-panel'))[0],'first update');
+      const managerBytes = await readFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS, 'package-manager.rtw'));
+      const digest = 'sha256:' + createHash('sha256').update(managerBytes).digest('hex');
+      // The feed must be discoverable before granting installation access.
+      assert.equal(cli('native','list').trim(), '');
+      const count = await cdp.evaluate('document.querySelector(".update-indicator").textContent.trim()');
+      assert.equal(count,'1');
+      await cdp.click('Allow access',overlay);
+      await cdp.waitText('Update Core and the launcher');
+      assert.ok((await cdp.body()).includes(digest));
+      await cdp.click('Cancel');
+      assert.equal(cli('native','list').trim(), '');
+      await cdp.click('Allow access',overlay);
+      await cdp.click('Allow selected');
+      await cdp.waitText('Update Now',overlay);
+      const {current,binding}=JSON.parse(cli('native','list'));
+      assert(current && binding.digest===digest && binding.instance===manager &&
+        binding.component==='backend' && binding.action==='rintawa.application.replace');
       await cdp.click('Dismiss',overlay);
       await eventually(()=>cdp.evaluate("!document.querySelector('.update-indicator, .update-overlay')"),'dismissal by commit');
     }
     if (release && index<=2) {
+      assert.equal(JSON.parse(cli('native','list')).current, true);
+      if (index === 1) {
+        await eventually(()=>cdp.evaluate("document.querySelector('.update-indicator')?.textContent==='27'"),'commit count after restart');
+      } else if (index === 2) {
+        await cdp.openSettingsSection('Package Manager','general');
+        const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'updated settings');
+        await cdp.waitText('Up to date',settings);
+        await cdp.click('Close dialog');
+      }
       await cdp.click('Packages');
       const panel = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'package manager');
       await cdp.waitText('Local library', panel);
       await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",panel,true);
+      await cdp.evaluate(`(() => {
+        const type=document.querySelector('.package-filters select');
+        type.value='Application';
+        type.dispatchEvent(new Event('change',{bubbles:true}));
+      })()`,panel,true);
       checkBuild(index + 1);
       const builds = [['invalid','equal','foreign','mixed','valid'],['equal'],['valid']][index];
       for (const build of builds) {
@@ -243,6 +278,7 @@ try {
           }
         }
         await cdp.click('Update Rintawa',panel);
+        await cdp.waitText(id,panel);
         await cdp.click('Verify and restart',panel);
         if (index < 2 && build==='valid') {
           await cdp.waitText('Verifying build…',panel);
@@ -255,7 +291,6 @@ try {
         }
       }
       if (index === 1) {
-        await eventually(()=>cdp.evaluate("document.querySelector('.update-indicator')?.textContent==='27'"),'commit count');
         const capture = async name => {
           if (!process.env.RTW_UPDATE_SCREENSHOT) return;
           const shot = await cdp.call('Page.captureScreenshot',{format:'png'});

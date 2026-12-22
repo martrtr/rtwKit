@@ -208,3 +208,11 @@ img[data-image-preview] { cursor: zoom-in; }
 .rtw-inference-picker select { flex:1; min-width:0; text-overflow:ellipsis; }
 
 .package-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}.package-icon img{display:block;width:100%;height:100%;object-fit:contain}
+
+:root {
+  --rtw-logo-shadow: color-mix(in srgb, var(--rtw-accent, #c191ca) 23%, #090310);
+  --rtw-logo-low: color-mix(in srgb, var(--rtw-accent, #c191ca) 45%, #10031a);
+  --rtw-logo-middle: color-mix(in srgb, var(--rtw-accent, #c191ca) 72%, #1c0320);
+  --rtw-logo-high: var(--rtw-accent, #c191ca);
+  --rtw-logo-star: color-mix(in srgb, var(--rtw-accent, #c191ca) 22%, white);
+}

@@ -12,13 +12,13 @@ import { connectPanel, BridgeError, type Caller, type Client, type AssetRef, typ
 import { DomainClient, DomainError, selectedDomain, observeResource, type Observation } from '@rintawa/domain';
 import { NotificationProvider, Notice, AssetImage, Button, Dialog, Icon, Status, formatError, useFileDrop } from '@rintawa/ui';
 import { Markdown, type Components } from '@rintawa/ui/markdown';
-import logo from '@rintawa/ui/brand-logo.png';
+import { Logo } from '@rintawa/ui/logo';
 import { ThreePane } from './ThreePane';
 import { PackageIcon } from '@rintawa/ui/package-icon';
 import { readInventory, type Artifact } from './inventory';
 import { readScope, type Selection, type World, type BaselineStatus } from './scope';
 import { domainRead } from './read';
-import { uploadPackage } from '@rintawa/ui/packages';
+import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
 import '@rintawa/ui/style.css';
 import './style.css';
 
@@ -81,6 +81,16 @@ function PackageDetails({domain,client,artifact}:{domain:DomainClient|null;clien
   {data?.readme&&<details className="package-technical" open><summary>{t('README')}</summary><Markdown className="package-readme" text={data.readme} client={client} components={components}/></details>}
  </>;
 }
+function packageClient(api: DomainClient) {
+  return { request: async (method: string, args: Record<string, unknown> = {}) => {
+    if (!method.startsWith('packages.')) throw Error('Invalid transfer request');
+    try { return await api.request(method.slice(9), args); }
+    catch (failure) {
+      if (failure instanceof DomainError) throw new BridgeError(failure.code, failure.outcome === 'not-started' ? 'not-started' : 'unknown');
+      throw failure;
+    }
+  }};
+}
 function Packages({hubView}:{hubView:boolean}){
   useLocale();
  const bridge=useRef<Client|null>(null),domain=useRef<DomainClient|null>(null),mounted=useRef(true),uploadAbort=useRef<AbortController|null>(null),fileInput=useRef<HTMLInputElement>(null);
@@ -100,30 +110,44 @@ function Packages({hubView}:{hubView:boolean}){
  const locked=worldCopy===true||!!selectedWorld&&(selectedWorld.active||selectedWorld.pendingActive!==null);
  const changesBlocked=busy||locked||unknown||!ready;
  const localBuilds=useRef<Record<string,string>>({});
+ const readLocalBuilds=async(signal?:AbortSignal)=>{
+  const client=bridge.current!;
+  if(client.worldId!==null)return;
+  try{
+   const development=await selectedDomain(client,'rintawa.development','rintawa/development/v1');
+   return await development?.request<Record<string,string>>('local-builds',{},signal)??{};
+  }catch{ return localBuilds.current; } // The optional provider may be restarting.
+ };
  const snapshot=async(target:string,signal?:AbortSignal)=>{
   const epoch=generation.current;
   const api=domain.current!;
-  const data=await readScope((method,args)=>domainRead(api,method,args,signal),target);
-  if(!data.worldCopy){
-   try{
-    const development=await selectedDomain(bridge.current!,'rintawa.development','rintawa/development/v1');
-    const builds=await development?.request<Record<string,string>>('local-builds',{},signal);
-    if(!signal?.aborted)localBuilds.current=builds??{};
-   }catch{ /* An optional provider may be restarting. Keep the last known hashes. */ }
-   for(const item of data.installed)item.local=localBuilds.current[item.digest]===item.subject;
-  }
-  return {epoch,...data};
+  const [data,builds]=await Promise.all([
+   readScope((method,args)=>domainRead(api,method,args,signal),target),
+   readLocalBuilds(signal),
+  ]);
+  return {epoch,builds,...data};
  };
+ const inventoryRevision=useRef(0);
  const startInventory=()=>{
   if(inventoryWatch.current||!bridge.current||!domain.current)return;
   const api=domain.current;
   inventoryWatch.current=observeResource({client:bridge.current,interval:30000,
-   read:signal=>readInventory(after=>domainRead(api,'inventory',after?{after}:{},signal),signal),
-   apply:items=>{setArtifacts(items);setLibraryReady(true);setLibraryError('');},
+   read:async signal=>({
+    revision:inventoryRevision.current,
+    items:await readInventory(after=>domainRead(api,'inventory',after?{after}:{},signal),signal),
+   }),
+   apply:({revision,items})=>{
+    if(revision!==inventoryRevision.current)return;
+    setArtifacts(items);setLibraryReady(true);setLibraryError('');
+   },
    failed:failure=>setLibraryError(message(failure))});
  };
  const apply=(data:Awaited<ReturnType<typeof snapshot>>)=>{
   if(!mounted.current||data.target!==scopeRef.current||data.epoch!==generation.current)return;
+  if(!data.worldCopy&&data.builds){
+   localBuilds.current=data.builds;
+   for(const item of data.installed)item.local=data.builds[item.digest]===item.subject;
+  }
   setChannel(data.channel);setWorldCopy(data.worldCopy);setApplicationUpdate(data.applicationUpdate);
   if(data.resolved!==data.target){scopeRef.current=data.resolved;setScope(data.resolved);setSelectedKey(null);setChosenVersion(null);}
   if(hasInstallation(scopeCache.current.get(data.resolved),data.installed)) updates.invalidate();
@@ -167,15 +191,18 @@ function Packages({hubView}:{hubView:boolean}){
  const changeTab=(value:Tab)=>{setTab(value);setSelectedKey(null);setChosenVersion(null);setSearch('');setFilter('all');};
  const catalog=useMemo(()=>{
   const byDigest=new Map<string,Artifact>(),bySubject=new Map<string,Artifact[]>(),grouped=new Map<string,Artifact[]>();
-  const templates:Artifact[]=[];
+  const templates:Artifact[]=[], templateNames=new Set<string>(), duplicateNames=new Set<string>();
   for(const artifact of artifacts){
    byDigest.set(artifact.digest,artifact);
-   if(artifact.content==='rintawa.world-template@1' && !artifact.error){templates.push(artifact);continue;}
+   if(artifact.content==='rintawa.world-template@1' && !artifact.error){
+    if(templateNames.has(artifact.name))duplicateNames.add(artifact.name);
+    templateNames.add(artifact.name);templates.push(artifact);continue;
+   }
    if(isExtension(artifact)&&artifact.subject){const list=bySubject.get(artifact.subject)??[];list.push(artifact);bySubject.set(artifact.subject,list);}
    const key=isExtension(artifact)&&artifact.subject?'package:'+artifact.subject:artifact.digest;
    const list=grouped.get(key)??[];list.push(artifact);grouped.set(key,list);
   }
-  return {byDigest,bySubject,grouped,templates};
+  return {byDigest,bySubject,grouped,templates,duplicateNames};
  },[artifacts]);
  const groups=useMemo(()=>{
   const installed=new Map(selections.filter(item=>item.slot===null).map(item=>[item.digest,item]));
@@ -290,9 +317,14 @@ function Packages({hubView}:{hubView:boolean}){
    try{await domain.current!.request('delete-archive',{digest:item.digest});}
    catch(error){
     if(error instanceof DomainError && error.code==='archive-in-use')throw Error(t('This build is in use. Remove it from General, Worlds or templates first.'));
+    // An unknown outcome needs reconciliation, never a repeated deletion.
+    void inventoryWatch.current?.refresh().catch(()=>{});
     throw error;
-   }finally{await inventoryWatch.current?.refresh();}
-   setChosenVersion(null);
+   }
+   // Only a confirmed deletion can invalidate a concurrent older snapshot.
+   inventoryRevision.current++;
+   setArtifacts(items=>items.filter(artifact=>artifact.digest!==item.digest));
+   setChosenVersion(previous=>previous===item.digest?null:previous);
    setNotice(t('Removed from the library.'));
   });
  };
@@ -301,10 +333,7 @@ function Packages({hubView}:{hubView:boolean}){
   if(worldCopy)return;
   if(operation.current||!files.length||busy||!ready)return;
   const controller=new AbortController();uploadAbort.current=controller;generation.current++;operation.current=true;setBusy(true);setError('');setNotice('');let confirmed:string|null=null;
-  const adapter={request:async(method:string,args:Record<string,unknown>={})=>{
-   if(!method.startsWith('packages.'))throw Error('Invalid transfer request');
-   try{return await domain.current!.request(method.slice(9),args);}catch(failure){if(failure instanceof DomainError)throw new BridgeError(failure.code,failure.outcome === 'not-started' ? 'not-started' : 'unknown');throw failure;}
-  }};
+  const adapter=packageClient(domain.current!);
   try{
    for(const file of files){
     if(!mounted.current||controller.signal.aborted)return;
@@ -327,7 +356,7 @@ function Packages({hubView}:{hubView:boolean}){
  };
  const createWorld=(artifact:Artifact)=>read(async()=>{
   const api=domain.current!;
-  const {hostRequirements}=await domainRead<{hostRequirements:Requirement[]}>(api,'inspect',{digest:artifact.digest,content:artifact.content});
+  const {hostRequirements}=await templateMetadata<{hostRequirements:Requirement[]}>(packageClient(api),{digest:artifact.digest});
   const host=await domainRead<Selection[]>(api,'selections',{scopeId:'host'});
   const required=hostRequirements.filter(r=>!host.some(a=>a.enabled && a.digest===r.artifact));
   if(required.length){setMissing(required);return;}
@@ -363,7 +392,7 @@ function Packages({hubView}:{hubView:boolean}){
   scope, title:scopeTitle, installed:selections, library:catalog.byDigest, locked,
   disabled:busy||unknown||!ready,refresh:async()=>inventoryWatch.current?.refresh(),review,
  });
- const templateTitle=(a:Artifact)=>catalog.templates.some(b=>a!==b && a.name===b.name)?a.name+' · '+fingerprint(a.digest):a.name;
+ const templateTitle=(a:Artifact)=>catalog.duplicateNames.has(a.name)?a.name+' · '+fingerprint(a.digest):a.name;
  const browse=()=>{changeTab('library');setFilter('Extension');};
 
  const baselineMessage=()=>{
@@ -390,7 +419,7 @@ function Packages({hubView}:{hubView:boolean}){
       remove={setDeleting} createWorld={createWorld}
       install={(artifact,target)=>void review([{artifact}],target,undefined,true)}
       library={showInLibrary}/>)
-    :<ThreePane key={worldCopy?'world':'host'} left={worldCopy?null:<aside className="scope-panel" aria-label={t('Installation targets')}><button data-scope="host" className={scope==='host'?'active':''} aria-current={scope==='host'?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('host')}><img className="scope-icon" src={logo} alt=""/><span>{t('General')}</span></button><div className="scope-worlds">{worlds.map(world=><button key={world.worldId} data-scope={'world:'+world.worldId} title={world.title} className={scope==='world:'+world.worldId?'active':''} aria-current={scope==='world:'+world.worldId?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('world:'+world.worldId)}>{bridge.current?<AssetImage client={bridge.current} reference={world.cover} alt="" className="scope-icon" viewable={false} fallback={<Icon name="world" size={20}/>}/>:<Icon name="world" size={20}/>}<span>{world.title}</span></button>)}{!worlds.length&&<p>{t('No Worlds yet')}</p>}</div>
+    :<ThreePane key={worldCopy?'world':'host'} left={worldCopy?null:<aside className="scope-panel" aria-label={t('Installation targets')}><button data-scope="host" className={scope==='host'?'active':''} aria-current={scope==='host'?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('host')}><Logo className="scope-icon" /><span>{t('General')}</span></button><div className="scope-worlds">{worlds.map(world=><button key={world.worldId} data-scope={'world:'+world.worldId} title={world.title} className={scope==='world:'+world.worldId?'active':''} aria-current={scope==='world:'+world.worldId?'page':undefined} disabled={busy||unknown} onClick={()=>chooseScope('world:'+world.worldId)}>{bridge.current?<AssetImage client={bridge.current} reference={world.cover} alt="" className="scope-icon" viewable={false} fallback={<Icon name="world" size={20}/>}/>:<Icon name="world" size={20}/>}<span>{world.title}</span></button>)}{!worlds.length&&<p>{t('No Worlds yet')}</p>}</div>
       {!!catalog.templates.length&&<section className="scope-templates">
        <h3>{t('World templates')}</h3>
        {catalog.templates.map(a=><div key={a.digest}>

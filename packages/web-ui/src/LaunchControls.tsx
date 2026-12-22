@@ -62,10 +62,8 @@ export function LaunchControls({ bridge }: { bridge: RootBridge }) {
       <section className="launch-controls">
         {settings && <label>{t('On next launch')}
           <select value={entry} disabled={busy} onChange={event => setEntry(event.target.value)}>
-            <option value="terminal">{t('Terminal')}</option>
-            <option value="headless">{t('No window')}</option>
             {settings.approved.map(([id, name]) =>
-              <option key={id} value={id}>{name} · {id}</option>)}
+              <option key={id} value={id}>{t(name)}{id.includes('/') && ` · ${id}`}</option>)}
           </select>
         </label>}
         {settings?.stale.map(id => <Status key={id} error>{t('Unavailable or awaiting approval')} · {id}</Status>)}

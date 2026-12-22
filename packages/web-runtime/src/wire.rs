@@ -137,8 +137,7 @@ pub enum Call {
     ClosePackage(Handle),
     ListWorlds,
     CreateWorld,
-    ListTemplates,
-    TemplateInfo(String),
+    BeginTemplateMetadata(Option<String>),
     CreateFromTemplate {
         digest: String,
         title: String,
@@ -630,7 +629,7 @@ impl Request {
                     size: Handle,
                 }
                 let size = args::<Args>(value)?.size.0;
-                if size == 0 || size > 1024 * 1024 * 1024 {
+                if size == 0 {
                     return Err("invalid RTW size");
                 }
                 Call::BeginPackageUpload(size)
@@ -678,17 +677,17 @@ impl Request {
                 empty(value)?;
                 Call::ListWorlds
             }
-            "world-sessions.list-templates" => {
+            "packages.begin-template-catalog" => {
                 empty(value)?;
-                Call::ListTemplates
+                Call::BeginTemplateMetadata(None)
             }
-            "world-sessions.template-info" => {
+            "packages.begin-template-review" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Args {
                     digest: String,
                 }
-                Call::TemplateInfo(args::<Args>(value)?.digest)
+                Call::BeginTemplateMetadata(Some(args::<Args>(value)?.digest))
             }
             "world-sessions.create-from-template" => {
                 #[derive(Deserialize)]
@@ -1199,9 +1198,9 @@ mod tests {
     #[test]
     fn templates_use_own_authority_and_state_cannot_select_preference_owners() {
         for (method, args) in [
-            ("world-sessions.list-templates", json!({})),
+            ("packages.begin-template-catalog", json!({})),
             (
-                "world-sessions.template-info",
+                "packages.begin-template-review",
                 json!({"digest":"sha256:exact"}),
             ),
             ("world-sessions.entry", json!({"worldId":"world"})),
@@ -1253,7 +1252,7 @@ mod tests {
     #[test]
     fn package_transfer_uses_own_authority_and_has_no_path_dispatch() {
         for (method, args) in [
-            ("packages.begin-upload", json!({"size":"1073741824"})),
+            ("packages.begin-upload", json!({"size":"4398046511104"})),
             (
                 "packages.append-upload",
                 json!({"handle":"1","offset":"0","bytes":"AQ=="}),
@@ -1274,7 +1273,12 @@ mod tests {
                     .shell_only()
             );
         }
-        for size in [json!(1), json!("01"), json!("0"), json!("1073741825")] {
+        for size in [
+            json!(1),
+            json!("01"),
+            json!("0"),
+            json!("18446744073709551616"),
+        ] {
             assert!(
                 Request::decode(&request("packages.begin-upload", json!({"size":size}))).is_err()
             );

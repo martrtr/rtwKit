@@ -6,6 +6,7 @@ import { t, useLocale } from './i18n.ts';
 type Rights = { granted: string[]; httpOrigins: string[]; secretRead: string[] };
 export type Snapshot = Rights & {
   nativeActions?: Record<string,string>;
+  builtinActions?: string[];
   target: { scopeId: string; instanceId: string; componentId: string; artifact: string; activation: string };
   requested: string[];
   requestedSecretRead: string[];
@@ -13,7 +14,7 @@ export type Snapshot = Rights & {
   persisted: Rights;
 };
 type Inspection = { request: PermissionRequest; snapshot: Snapshot };
-type Kind = 'runtime' | 'origin' | 'secret';
+type Kind = 'runtime' | 'origin' | 'secret' | 'builtin';
 type Choice = { key: string; kind: Kind; value: string; label: string };
 export const permissionLabels: Record<string, string> = {
   'native-action': 'Use individually approved native actions',
@@ -33,10 +34,13 @@ function missing({request, snapshot}: Inspection, reuse: boolean): Choice[] {
   const addLocalOrigin = !reuse && request.httpOrigins.some(v => !rights.httpOrigins.includes(v));
   const runtimeGranted = (v: string) => addLocalOrigin && v === 'http-request'
     ? snapshot.persisted.granted.includes(v) : rights.granted.includes(v);
+  const action = request.builtinAction;
   return [
     ...request.runtime.filter(v => !runtimeGranted(v)).map(v => choice('runtime', v, t(permissionLabels[v] ?? v))),
     ...request.httpOrigins.filter(v => !rights.httpOrigins.includes(v)).map(v => choice('origin', v, t('Access local server: {origin}',{origin:v}))),
     ...request.secretRead.filter(v => !rights.secretRead.includes(v)).map(v => choice('secret', v, t('Read saved credential: {path}',{path:v}))),
+    ...(action && !Object.hasOwn(snapshot.nativeActions??{},action) ? [choice('builtin',action,
+      action==='rintawa.application.replace' ? t('Update Core and the launcher') : action)] : []),
   ];
 }
 
@@ -45,7 +49,8 @@ async function inspect(bridge: RootBridge, view: View, request: PermissionReques
   for (let attempt = 0; ; attempt++) {
     try {
       const snapshot = await bridge.client.request('runtime-policy.live-component', target) as Snapshot;
-      if (request.runtime.some(r => !snapshot.requested.includes(r)) ||
+      if ((request.builtinAction && (view.worldId!==null || !snapshot.builtinActions?.includes(request.builtinAction))) ||
+          request.runtime.some(r => !snapshot.requested.includes(r)) ||
           request.secretRead.some(path => !snapshot.requestedSecretRead.some(pattern => pattern === path || (pattern.endsWith('.*') && path.startsWith(pattern.slice(0, -1)))))) {
         throw new Error('The component did not declare the requested access.');
       }
@@ -90,6 +95,8 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
   const groups = inspections.map(inspection => ({...inspection, choices: missing(inspection, reuse)}));
   const hasChoices = groups.some(g => g.choices.length > 0);
   const checked = (choice: Choice) => !excluded.has(choice.key);
+  const invalidAction = groups.some(({snapshot,choices}) => choices.some(c=>c.kind==='builtin' && checked(c))
+    && !snapshot.granted.includes('native-action') && !choices.some(c=>c.kind==='runtime' && c.value==='native-action' && checked(c)));
   const invalidOrigin = groups.some(({snapshot, choices}) => choices.some(c => c.kind === 'origin' && checked(c))
     && !(reuse ? snapshot.reusable : snapshot.persisted).granted.includes('http-request')
     && !choices.some(c => c.kind === 'runtime' && c.value === 'http-request' && checked(c)));
@@ -104,10 +111,14 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
         const selected = choices.filter(checked);
         if (!selected.length) continue;
         const values = (kind: Kind) => selected.filter(c => c.kind === kind).map(c => c.value);
-        await bridge.client.request('runtime-policy.apply-live-change', {change: {
+        if (selected.some(c=>c.kind!=='builtin')) await bridge.client.request('runtime-policy.apply-live-change', {change: {
           target: snapshot.target, ...(reuse ? {reuseAcrossScopes: true} : {}),
           delta: {grantRuntime: values('runtime'), allowHttpOrigins: values('origin'), allowSecretRead: values('secret')},
         }});
+        const [approveBuiltin] = values('builtin');
+        if (approveBuiltin) await bridge.client.request('runtime-policy.apply-live-change', {
+          change:{target:snapshot.target,approveBuiltin},
+        });
       }
       if (mounted.current) { bridge.notifyPermissionsChanged(view.id); close(); }
     } catch (failure) {
@@ -125,6 +136,10 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
     {groups.map(({snapshot, choices}) => choices.length > 0 && <div key={snapshot.target.componentId}>
       {groups.length > 1 && <strong>{snapshot.target.componentId}</strong>}
       <ul className="permission-summary">{choices.map(c => <li key={c.key}>{c.label}</li>)}</ul>
+      {choices.some(c=>c.kind==='builtin') && <>
+        <strong>{snapshot.target.instanceId}/{snapshot.target.componentId}</strong>
+        <code className="permission-artifact">{snapshot.target.artifact}</code>
+      </>}
       <details><summary>{t('Choose individual permissions')}</summary><p className="dialog-description">{snapshot.target.instanceId}/{snapshot.target.componentId}</p>
         <code className="permission-artifact">{snapshot.target.artifact}</code>
         {choices.map(c => <label className="permission-choice" key={c.key}><input type="checkbox" disabled={busy || unknown} checked={checked(c)}
@@ -135,6 +150,6 @@ export function Permissions({ bridge, source, scopeTitle, close }: {
     {error && <Status error>{formatError(error, undefined, t)}{unknown && ' ' + t('Check current access before making another decision.')}</Status>}
     <footer><Button disabled={busy} onClick={close}>{t('Cancel')}</Button>{unknown || (!inspections.length && error)
       ? <Button onClick={() => setAttempt(v => v + 1)}>{t('Check current access')}</Button>
-      : <Button className="primary" disabled={busy || invalidOrigin || (hasChoices && !groups.some(g => g.choices.some(checked)))} onClick={() => void apply()}>{t('Allow selected')}</Button>}</footer>
+      : <Button className="primary" disabled={busy || invalidOrigin || invalidAction || (hasChoices && !groups.some(g => g.choices.some(checked)))} onClick={() => void apply()}>{t('Allow selected')}</Button>}</footer>
   </Dialog>;
 }

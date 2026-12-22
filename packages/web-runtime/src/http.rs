@@ -139,7 +139,7 @@ pub fn mime(path: &str) -> &'static str {
     }
 }
 
-pub fn static_response(port: u16, base: &str, path: &str, bytes: &[u8], shell: bool) -> Vec<u8> {
+pub fn static_headers(port: u16, base: &str, path: &str, size: u64, shell: bool) -> Vec<u8> {
     let origin = format!("http://127.0.0.1:{port}");
     let bundle = format!("{origin}{base}");
     let csp = if shell {
@@ -151,9 +151,7 @@ pub fn static_response(port: u16, base: &str, path: &str, bytes: &[u8], shell: b
             "default-src 'none'; sandbox allow-scripts; base-uri 'none'; object-src 'none'; form-action 'none'; connect-src 'none'; script-src {bundle}; style-src {bundle} 'unsafe-inline'; img-src {bundle} blob: data:; font-src {bundle}; media-src {bundle} blob:; worker-src 'none'; frame-src 'none'; frame-ancestors {origin}"
         )
     };
-    let mut result=format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {csp}\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), fullscreen=(), payment=(), usb=(), serial=(), display-capture=()\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",mime(path),bytes.len(),if shell {""}else{"Access-Control-Allow-Origin: *\r\n"}).into_bytes();
-    result.extend_from_slice(bytes);
-    result
+    format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {csp}\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), fullscreen=(), payment=(), usb=(), serial=(), display-capture=()\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",mime(path),size,if shell {""}else{"Access-Control-Allow-Origin: *\r\n"}).into_bytes()
 }
 /// Redirect to inert shell assets, never a bootstrap/session credential.
 pub fn shell_redirect(id: &str, entry: &str) -> Vec<u8> {
@@ -203,14 +201,15 @@ mod tests {
     }
     #[test]
     fn panel_documents_stay_sandboxed_when_opened_directly() {
-        let response = String::from_utf8(static_response(
+        let response = String::from_utf8(static_headers(
             42,
             "/bundle/id/",
             "entry.html",
-            b"panel",
+            1u64 << 40,
             false,
         ))
         .unwrap();
+        assert!(response.contains("Content-Length: 1099511627776\r\n"));
         assert!(response.contains("sandbox allow-scripts"));
         assert!(response.contains("connect-src 'none'"));
         assert!(response.contains("Access-Control-Allow-Origin: *"));
