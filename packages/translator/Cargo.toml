@@ -1,0 +1,18 @@
+[package]
+name = "rintawa-translator"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+[lib]
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+rintawa-guest-sdk = { path = "../../crates/guest-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+form_urlencoded = "1.2"
+rintawa-domain-operations = { path = "../../crates/domain-operations" }
+rintawa-execution-contracts = { path = "../../crates/execution-contracts" }
+rintawa-inference-contracts = { path = "../../crates/inference-contracts" }

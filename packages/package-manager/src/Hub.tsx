@@ -1,0 +1,367 @@
+import {createContext,useContext,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import type {Client} from '@rintawa/bridge';
+import {observeResource,type DomainClient} from '@rintawa/domain';
+import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
+import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
+import {PackageIcon} from '@rintawa/ui/package-icon';
+import {matches,type Entry,type Listing} from './hub';
+import {offerHubAccess} from './hub-access';
+import type {Artifact} from './inventory';
+import type {World} from './scope';
+import type {useHub} from './useHub';
+import {domainRead} from './read';
+import {updateError} from './update-error';
+import {t,useLocale} from './i18n';
+import './hub.css';
+
+type Connection={client:Client;api:DomainClient};
+type Props=Connection & {
+  hub:ReturnType<typeof useHub>;scope:string;worlds:World[];disabled:boolean;
+  remove:(artifact:Artifact)=>void;install:(artifact:Artifact,target:string)=>void;createWorld:(artifact:Artifact)=>void;library:(item:Artifact)=>void;
+};
+type Metrics={enabled:boolean;rows:Record<string,{
+  downloads:number|null;likes:number|null;liked:boolean;
+}>};
+const pageSize=12;
+function kind(type:string){
+  switch(type){
+    case 'rintawa.extension@1':return t('Extensions');
+    case 'rintawa.world-template@1':return t('World templates');
+    case 'rintawa.ui.theme@1':return t('Themes');
+    default:return type;
+  }
+}
+function MediaLoading(){
+  return <div className="hub-media-loading" role="status" aria-label={t('Loading media…')}>
+    <span aria-hidden="true"/>
+  </div>;
+}
+
+const LiveCatalog=createContext(false);
+type Chunk={bytes:string;size:number;mediaType:string};
+const active=new WeakMap<Client,Map<string,Promise<Blob>>>();
+function loadPreview(client:Client,api:DomainClient,id:string,digest:string){
+  const requests=active.get(client)??new Map<string,Promise<Blob>>();
+  active.set(client,requests);
+  const existing=requests.get(digest);
+  if(existing)return existing;
+  const deadline=Date.now()+90000;
+  const read=readChunks(async offset=>{
+    for(;;){
+      const part=await domainRead<Chunk|null|{pending:true}>(api,'hub-preview',{id,digest,offset});
+      if(!part||Date.now()>deadline)throw Error('preview-unavailable');
+      if(!('pending' in part))return part;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+  },8*1024*1024).then(async blob=>{
+    await cacheWrite(client,digest,blob);
+    return blob;
+  }).finally(()=>requests.delete(digest));
+  requests.set(digest,read);
+  return read;
+}
+
+function Preview({client,api,row,position}:Connection & {row:Listing;position?:number}){
+  const ready=useContext(LiveCatalog);
+  const [asset,setAsset]=useState<{blob:Blob;url:string}|null>();
+  const avatar=position===undefined;
+  const media=avatar?row.avatar?.image:row.previews[position];
+  const digest=media?.digest;
+  const video=media && /[.](mp4|webm)$/.test(media.file);
+  const [load,setLoad]=useState(!video);
+  useEffect(()=>{
+    if(!digest || !load)return;
+    let live=true,url='';
+    void (async()=>{
+      let blob=await cacheRead(client,digest);
+      if(!live)return;
+      if(!blob&&ready)blob=await loadPreview(client,api,row.id,digest);
+      if(live&&blob){
+        url=URL.createObjectURL(blob);
+        setAsset({blob,url});
+      }
+    })().catch(()=>{if(live)setAsset(null)});
+    return ()=>{live=false;if(url)URL.revokeObjectURL(url)};
+  },[client,api,row.id,digest,load,ready]);
+  const unavailable=<Status error>{t('Preview unavailable')}</Status>;
+  const loading=<MediaLoading/>;
+  const fallback=avatar?<Icon name={row.subject?'grid':'diamond'} size={32}/>:unavailable;
+  return <div className={avatar?'hub-avatar':'hub-picture'}
+      style={{imageRendering:avatar&&row.avatar?.pixelated?'pixelated':'auto'}}>
+    {!load?<Button onClick={()=>setLoad(true)}>{t('Load video')} · {(media!.bytes/1048576).toFixed(1)} MiB</Button>:
+      video && asset?<video controls playsInline src={asset.url} onError={()=>setAsset(null)}/>:
+      asset===undefined&&!avatar?loading:
+      asset?<img {...avatar?{}:previewImageProps(client,{blob:asset.blob,name:row.card.name})}
+        alt={avatar?'':row.card.name} src={asset.url}
+        onLoad={({currentTarget:img})=>{img.toggleAttribute('data-thumbnail',img.naturalWidth<160)}} onError={()=>setAsset(null)}/>:fallback}
+  </div>;
+}
+
+function Avatar({item,client,api}:Connection & {item:Entry}) {
+  const {row,cached,builds}=item;
+  if(row.avatar)return <Preview key={row.avatar.image.digest} client={client} api={api} row={row}/>;
+  const local=cached??builds[0];
+  return <div className="hub-avatar">{local
+    ?<PackageIcon digest={local.digest} size={50} client={client} domain={api}/>
+    :<Icon name={row.subject?'grid':'diamond'} size={34}/>}</div>;
+}
+
+export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,library,remove}:Props){
+  const locale=useLocale();
+  const [query,setQuery]=useState('');
+  const [filter,setFilter]=useState('');
+  const [compact,setCompact]=useState(false);
+  const [page,setPage]=useState(0);
+  const [feature,selectFeature]=useState('');
+  const [slide,selectSlide]=useState(0);
+  const {detail,setDetail}=hub;
+  const [position,setPosition]=useState(0);
+  const [destination,setDestination]=useState<{artifact:Artifact;scope:string}|null>(null);
+  const destinationWorld=worlds.find(world=>'world:'+world.worldId===destination?.scope);
+  const locked=destination?.scope!=='host' &&
+    (!destinationWorld || destinationWorld.active || destinationWorld.pendingActive!==null);
+  useEffect(()=>{
+    const stop=new AbortController();
+    const detach=client.onPermissionsChanged(()=>void api.request('retry-hub-sync').catch(()=>{}));
+    if (client.initialState?.presentedAs !== 'setup') void offerHubAccess(client,api,stop.signal).catch(()=>{});
+    return ()=>{stop.abort();detach();};
+  },[client,api]);
+  const [metrics,setMetrics]=useState<Metrics>();
+  const [liking,setLiking]=useState(false);
+  const [failure,setFailure]=useState('');
+  const {state,count,error,run}=hub;
+  const busy=disabled || hub.busy;
+  const items=hub.items.filter(item=>item.compatible).sort((a,b)=>Number(b.update)-Number(a.update)||a.row.card.name.localeCompare(b.row.card.name,locale));
+  const types=Array.from(new Set(items.map(item=>item.row.content))).sort();
+  const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query));
+  const offset=Math.min(page,Math.max(0,Math.ceil(filtered.length/pageSize)-1))*pageSize;
+  const visible=filtered.slice(offset,offset+pageSize);
+  const rail=useRef<HTMLDivElement>(null);
+  const gallery=query.trim()?[]:filtered.filter(item=>item.row.previews.length);
+  const index=Math.max(0,gallery.findIndex(item=>item.row.id===feature));
+  const featured=gallery[index];
+  // Restore the selected package when search, filters or list mode rebuild the rail.
+  const reelIds=JSON.stringify(gallery.map(item=>item.row.id));
+  useLayoutEffect(()=>{
+    if(rail.current)rail.current.scrollLeft=index*rail.current.clientWidth;
+  },[compact,reelIds]);
+  function switchFeature(direction:number){
+    const el=rail.current;
+    if(!el)return;
+    const next=(index+direction+gallery.length)%gallery.length;
+    el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }
+  const selected=items.find(item=>item.row.id===detail);
+  const ids=visible.map(item=>item.row.id).join(',');
+  const keys=useMemo(()=>Array.from(new Set([...(ids?ids.split(','):[]),...(detail?[detail]:[])])),[ids,detail]);
+  useEffect(()=>{
+    if(!keys.length)return;
+    const watch=observeResource({client,interval:4000,points:['rintawa/packages/update-changed/v1'],
+      read:signal=>domainRead<Metrics>(api,'hub-metrics',{ids:keys},signal),
+      apply:setMetrics,failed:()=>setMetrics(undefined)});
+    return ()=>watch.close();
+  },[api,client,keys,state?.sequence,state?.outcome?.digest]);
+  const like=async(id:string,enabled:boolean)=>{
+    setLiking(true);setFailure('');
+    try{
+      await api.request('set-hub-like',{id,enabled});
+      setMetrics(await domainRead<Metrics>(api,'hub-metrics',{ids:keys}));
+    }catch{setFailure('Could not save this reaction.');}
+    finally{setLiking(false);}
+  };
+  function stats({row}:Entry){
+    const score=metrics?.rows[row.id];
+    return <div className="hub-stats">
+      <span title={t('GitHub download requests')}><Icon name="download" size={14}/>{score?.downloads?.toLocaleString(locale)??'—'}</span>
+      {metrics?.enabled && <button type="button" aria-label={t('Like {item}',{item:row.card.name})} aria-pressed={!!score?.liked}
+        disabled={liking || !score} onClick={()=>void like(row.id,!score?.liked)}>
+        <Icon name="heart" size={15}/>{score?.likes?.toLocaleString(locale)??'—'}
+      </button>}
+    </div>;
+  }
+  async function download({row}:Entry){
+    if(await run(row)){
+      const artifact={digest:row.file.digest,subject:row.subject,content:row.content,
+        version:row.card.version,name:row.card.name,hubId:row.id};
+      if(row.content==='rintawa.world-template@1'){setDetail(null);createWorld(artifact);}
+      else if(row.subject)setDestination({scope,artifact});
+    }
+  }
+  function action(item:Entry,expanded=false){
+    const {row,cached,active,update}=item;
+
+    if(!cached){
+      const transfer=state?.transfer;
+      const pending=busy && transfer?.id===row.id;
+      return <Button className="primary" disabled={busy} aria-label={t('Download {name}',{name:row.card.name})}
+        onClick={()=>void download(item)}><Icon name="download" size={15}/>
+        {pending?Math.floor(100*transfer.received/row.file.bytes)+'%':t(update && row.subject?'Update Now':'Download')}</Button>;
+    }
+    const template=row.content==='rintawa.world-template@1';
+    return <div className="hub-actions">
+      {(row.subject || template) && <Button className="primary" disabled={busy}
+        onClick={()=>{
+          if(template){setDetail(null);createWorld(cached);}
+          else setDestination({artifact:cached,scope});
+        }}>
+        {t(template?'Create World…':'Install')}</Button>}
+      {expanded ? <>
+        {!template && <Button onClick={()=>library(cached)}>{t('Local library')}</Button>}
+        <Button className="danger" disabled={busy} onClick={()=>{setDetail(null);remove(cached);}}>
+          <Icon name="trash" size={15}/>{t('Remove from library')}
+        </Button>
+      </> : <Button onClick={()=>{setPosition(0);setDetail(row.id);}}>
+        {active && <Icon name="check" size={15}/>}{t('Manage')}
+      </Button>}
+    </div>;
+  }
+  const problem=(failure || error) && <Status error>{failure?t(failure):updateError(error)}</Status>;
+  const ready=!!state&&state.sequence!=='0';
+  if(client.initialState.presentedAs==='setup'){
+    const templates=items.filter(item=>item.row.content==='rintawa.world-template@1'&&!item.cached);
+    return <LiveCatalog.Provider value={ready}><section className="setup-templates orbit-group">
+      {templates.map(item=><button key={item.row.id} className="orbit-row" disabled={busy} onClick={()=>void download(item)}>
+        <Avatar item={item} api={api} client={client}/><span><b>{item.row.card.name}</b><small>{item.row.card.summary}</small></span><Icon name="download"/></button>)}
+      {busy&&<Status>{t('Checking for updates…')}</Status>}
+      {problem}
+      {error&&<Button disabled={busy} onClick={()=>void run(undefined,error==='permission')}>{t(error==='permission'?'Allow access':'Check for updates')}</Button>}
+    </section></LiveCatalog.Provider>;
+  }
+  return <LiveCatalog.Provider value={ready}><section className="package-hub" aria-label="RTW Hub">
+    <div className="hub-body">
+      <div className="hub-filters"><h1>{t('Hub')}</h1>
+        <label className="package-search"><Icon name="search" size={17}/>
+          <input type="search" placeholder={t('Search packages…')} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setPage(0)}}} aria-label={t('Search packages')} value={query} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
+        </label>
+        <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
+          <Icon name={compact?'grid':'list'} size={16}/>
+        </Button>
+        <Button disabled={busy} title={t(error==='permission'?'Allow access':'Check for updates')}
+          aria-label={t(error==='permission'?'Allow access':'Check for updates')} onClick={()=>void run(undefined,error==='permission')}>
+          <Icon name={error==='permission'?'unlock':'refresh'}/>{error==='permission'&&t('Allow access')}
+        </Button>
+      </div>
+      <nav className="hub-types">
+        {['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
+          <button key={type} aria-pressed={type===filter} onClick={()=>{setPage(0);setFilter(type);}}>
+            {type==='updates'?t('Update available'):type?kind(type):t('All types')}
+            <span>{type==='updates'?count:type?items.filter(i=>i.row.content===type).length:items.length}</span>
+          </button>)}
+      </nav>
+      {!selected && problem}
+      {busy && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
+      {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3><p>{t('Try a different name, version or type.')}</p></div>}
+      {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
+        <div className="hub-reels" ref={rail} onScroll={({currentTarget:el})=>{
+          if(!el.clientWidth)return;
+          const next=gallery[Math.round(el.scrollLeft/el.clientWidth)];
+          if(!next||next===featured)return;
+          el.children[index]?.querySelector('video')?.pause();
+          selectFeature(next.row.id);
+          selectSlide(0);
+        }}>
+          {gallery.map((item,i)=>{
+            const current=i===index&&item.row.id===feature&&item.row.previews[slide]?slide:0;
+            return <article className="hub-reel" key={item.row.id} inert={i!==index}>
+              {Math.abs(i-index)<=1&&<>
+                <div className="hub-gallery">
+                  <Preview client={client} api={api} row={item.row} position={current}
+                    key={item.row.id+item.row.previews[current].digest}/>
+                  {item.row.previews.length>1&&<div className="hub-pager">
+                    <Button aria-label={t('Previous')} onClick={()=>{selectFeature(item.row.id);selectSlide((current+item.row.previews.length-1)%item.row.previews.length)}}><Icon name="chevronRight" size={17}/></Button>
+                    {current+1} / {item.row.previews.length}
+                    <Button aria-label={t('Next')} onClick={()=>{selectFeature(item.row.id);selectSlide((current+1)%item.row.previews.length)}}><Icon name="chevronRight" size={17}/></Button>
+                  </div>}
+                </div>
+                <div className="hub-feature-info">
+                  <button className="hub-open" onClick={()=>{setPosition(current);setDetail(item.row.id)}}>
+                    <Avatar item={item} client={client} api={api}/>
+                    <span className="hub-byline">{kind(item.row.content)} · {item.row.id.split('/')[0]}</span>
+                    <span className="hub-title">{item.row.card.name}</span>
+                  </button>
+                  <p>{item.row.card.summary}</p>
+                  {action(item)}
+                </div>
+              </>}
+            </article>;
+          })}
+        </div>
+        {gallery.length>1&&<div className="reel-controls">
+          <Button className="reel-prev" aria-label={t('Previous')} onClick={()=>switchFeature(-1)}><Icon name="arrowLeft"/></Button>
+          <span className="reel-position" aria-live="polite" aria-atomic="true">
+            {index+1} / {gallery.length}
+          </span>
+          <Button className="reel-next" aria-label={t('Next')} onClick={()=>switchFeature(1)}><Icon name="arrow"/></Button>
+        </div>}
+      </section>}
+      <div className={compact?"hub-grid hub-list":"hub-grid"}>
+        {visible.map(item=>{
+          const {row}=item;
+          return <article key={row.id} data-hub-id={row.id}>
+            {!compact&&row.previews.length>0&&<Preview client={client} api={api} row={row} position={Math.max(0,row.previews.findIndex(p=>!/[.](mp4|webm)$/.test(p.file)))} key={row.previews[0].digest}/>}
+            <button className="hub-open" onClick={()=>{setPosition(0);setDetail(row.id);}}>
+              <Avatar item={item} client={client} api={api}/>
+              <div className="hub-description">
+                <h2>{row.card.name}<small>{row.card.version}</small></h2>
+                <small>{row.id.split('/')[0]} · {kind(row.content)}</small>
+                <p>{row.card.summary}</p>
+              </div>
+            </button>
+            <div className="hub-tags">{row.card.tags.map(tag=><button key={tag} onClick={()=>{setPage(0);setQuery(tag);}}>{tag}</button>)}</div>
+            <footer>{stats(item)}{action(item)}</footer>
+          </article>;
+        })}
+      </div>
+      {filtered.length>pageSize && <div className="hub-pager">
+        <Button disabled={!offset} onClick={()=>setPage(offset/pageSize-1)} aria-label={t('Previous')}>←</Button>
+        {offset/pageSize+1} / {Math.ceil(filtered.length/pageSize)}
+        <Button disabled={offset+pageSize>=filtered.length} onClick={()=>setPage(offset/pageSize+1)} aria-label={t('Next')}>→</Button>
+      </div>}
+    </div>
+    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>setDetail(null)}>
+      {selected && !destination && <div className="hub-detail">
+        <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
+          <small>{selected.row.id} · {selected.row.card.version} · {selected.row.card.license} · {selected.row.file.bytes.toLocaleString(locale)} B</small>
+        </div>
+        {selected.row.previews[position] && <Preview client={client} api={api} row={selected.row}
+          position={position} key={selected.row.previews[position].digest}/>}
+        {selected.row.previews.length>1 && <div className="hub-pager">{selected.row.previews.map((media,index)=>
+          <Button key={media.digest+index} aria-pressed={index===position} onClick={()=>setPosition(index)}>
+            {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
+          </Button>)}</div>}
+        <p>{selected.row.card.summary}</p>
+        {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
+          <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
+        <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>
+        {selected.builds.some(b=>b.digest!==selected.row.file.digest) && <div className="hub-local-builds">
+          <strong>{t('Local library')} · {selected.row.subject}</strong>
+          {selected.builds.filter(b=>b.digest!==selected.row.file.digest).map(build=>
+            <Button key={build.digest} title={build.digest} onClick={()=>library(build)}>
+              {build.hubId??'RTW'} · {build.version} · {build.digest.slice(7,19)}
+            </Button>)}
+        </div>}
+        {problem}
+        <footer>{stats(selected)}{action(selected,true)}</footer>
+      </div>}
+    </Dialog>
+    <Dialog open={!!destination} title={t('Install in')} onClose={()=>setDestination(null)}>
+      {destination && <>
+        <p>{destination.artifact.name} · {destination.artifact.version}</p>
+        <select className="rtw-input" aria-label={t('Install in')} value={destination.scope}
+          onChange={event=>setDestination({...destination,scope:event.target.value})}>
+          <option value="host">{t('General')}</option>
+          {worlds.map(world=><option key={world.worldId} value={'world:'+world.worldId}>{world.title}</option>)}
+        </select>
+        {locked && <Status>{t('Stop this World before changing its extensions.')}</Status>}
+        <footer>
+          <Button onClick={()=>setDestination(null)}>{t('Cancel')}</Button>
+          <Button className="primary" disabled={busy||locked} onClick={()=>{
+            setDestination(null);
+            setDetail(null);
+            install(destination.artifact,destination.scope);
+          }}>{t('Continue')}</Button>
+        </footer>
+      </>}
+    </Dialog>
+  </section></LiveCatalog.Provider>;
+}

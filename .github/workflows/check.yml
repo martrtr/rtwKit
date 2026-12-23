@@ -3,7 +3,7 @@ name: Check
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -37,3 +37,122 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check libraries, browser runtime and packages
         run: bash scripts/check.sh
+
+  recommended:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: martrtr/rintawa
+          ref: ${{ github.ref_name }}
+          path: build/core
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: x86_64-pc-windows-gnu
+          cache-workspaces: |
+            . -> target
+            build/core -> target
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: target/local-kit
+          key: recommended-linux-x86_64-${{ github.sha }}
+          restore-keys: recommended-linux-x86_64-
+      - name: Install the Windows browser linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Build changed RTWs and start a disposable Home
+        run: python3 scripts/recommended.py build/core target/recommended
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recommended
+          path: target/recommended
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [check, recommended]
+    runs-on: ubuntu-latest
+    concurrency: recommended-${{ github.ref_name }}
+    environment: recommended-signing
+    env:
+      KIT_PLATFORMS: linux-x86_64 windows-x86_64 android-aarch64 android-x86_64
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: recommended
+      - name: Sign the exact kit manifest
+        env:
+          SIGNING_KEY: ${{ secrets.RTWKIT_SIGNING_KEY }}
+        run: |
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          for platform in $KIT_PLATFORMS; do
+            pushd "$platform"
+            jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" --arg channel "$GITHUB_REF_NAME" '.commit == $sha and .channel == $channel and .platform == $platform' manifest.json
+            hash=$(jq -er '.digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' manifest.json)
+            bundle="../archives/$hash.zip"
+            [[ "$(stat -c %s "$bundle")" == "$(jq -er '.bytes' manifest.json)" ]]
+            echo "$hash  $bundle" | sha256sum --check
+            jq -r '.packages[] | [.digest[7:], .bytes] | @tsv' manifest.json > sizes
+            while read -r hash size; do
+              [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+              archive="../archives/$hash.rtw"
+              [[ "$(stat -c %s "$archive")" == "$size" ]]
+              echo "$hash  $archive" | sha256sum --check
+            done < sizes
+            openssl pkeyutl -sign -rawin -inkey "$key" -in manifest.json -out signature
+            jq -n --arg manifest "$(base64 -w0 manifest.json)" --arg signature "$(base64 -w0 signature)" \
+              '{manifest:$manifest,signature:$signature}' > "$platform.json"
+            popd
+          done
+      - name: Publish the archive before its signed index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || exit 0
+          tag="recommended-$GITHUB_REF_NAME"
+          if ! gh release view "$tag" >/dev/null; then
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Recommended kit · $GITHUB_REF_NAME" --notes 'Signed packages and Text Roleplay for Rintawa on Linux, Windows and Android. Each signed index identifies the exact revision.'
+          fi
+          url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
+          id=$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .id)
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[].name' > assets
+          for path in archives/*; do
+            file=$(basename "$path")
+            if ! grep -Fxq "$file" assets; then gh release upload "$tag" "$path"; fi
+            curl -fsSL --retry 3 "$url/$file" | cmp "$path" -
+          done
+          head=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || exit 0
+          for platform in $KIT_PLATFORMS; do
+            pushd "$platform"
+            index="$platform.json"
+            if grep -Fxq "$index" ../assets; then gh release download "$tag" -p "$index" -D old; fi
+            if ! gh release upload "$tag" --clobber "$index"; then
+              if [[ -e "old/$index" ]]; then gh release upload "$tag" "old/$index"; fi
+              exit 1
+            fi
+            curl -fsSL --retry 3 "$url/$index" | cmp "$index" -
+            popd
+          done

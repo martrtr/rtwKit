@@ -1,0 +1,11 @@
+{
+  "provides": [
+    "rintawa.narrator@1",
+    "rintawa.roleplay.workflow@2"
+  ],
+  "requires": [
+    "rintawa.character@2",
+    "rintawa.chat@1",
+    "rintawa.scenes@2"
+  ]
+}

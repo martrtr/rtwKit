@@ -10,10 +10,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rintawa-guest-sdk = { path = "../../crates/guest-sdk" }
+rintawa-package-manager = { path = "../../crates/package-manager" }
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha1 = "0.10"
 toml.workspace = true
 uuid = "1.26"
 httparse = "1"

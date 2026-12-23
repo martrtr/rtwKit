@@ -93,6 +93,7 @@ pub fn build_package(
         "artifact root '{}' does not exist",
         artifact_root.display()
     );
+    prepare_presentation(repository, slug)?;
     fs::create_dir_all(output_directory)?;
 
     let artifact_name = format!("{slug}.rtw");
@@ -436,6 +437,69 @@ pub fn validate_release_tag(slug: &str, version: &str, tag: &str) -> Result<()> 
     Ok(())
 }
 
+/// Adds optional package presentation to the same directory packed by releases.
+pub fn prepare_presentation(repository: &Path, slug: &str) -> Result<()> {
+    let package = load_package(repository, slug)?;
+    let metadata = &package.manifest.package;
+    let root = package
+        .directory
+        .join(&package.manifest.build.artifact_root);
+    ensure!(
+        root.is_dir(),
+        "package must be built before preparing presentation"
+    );
+    let mut presentation = serde_json::Map::new();
+    presentation.insert("metadata".into(), serde_json::json!({
+        "description": metadata.description, "license": metadata.license,
+        "authors": metadata.authors, "homepage": metadata.homepage, "source": metadata.source_url,
+    }));
+    if let Some(source) = metadata.logo.as_deref() {
+        validate_relative_path(source)?;
+        let source = package.directory.join(source);
+        ensure!(
+            fs::symlink_metadata(&source)?.file_type().is_file(),
+            "package icon must be a regular file"
+        );
+        let bytes = fs::read(source)?;
+        ensure!(
+            bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"),
+            "package icon must be PNG or WebP"
+        );
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= 256 * 1024,
+            "invalid package icon size"
+        );
+        fs::write(root.join("logo.png"), bytes)?;
+        presentation.insert(
+            "icon".into(),
+            serde_json::json!({"path":"logo.png","rendering":"pixelated"}),
+        );
+    }
+    if let Some(source) = metadata.readme.as_deref() {
+        validate_relative_path(source)?;
+        let source = package.directory.join(source);
+        let file = fs::symlink_metadata(&source)?;
+        ensure!(
+            file.file_type().is_file(),
+            "package README must be a regular file"
+        );
+        ensure!(
+            file.len() > 0 && file.len() <= MAX_README_BYTES,
+            "package README must be between 1 and {MAX_README_BYTES} bytes"
+        );
+        let text = fs::read_to_string(source)?;
+        fs::write(root.join("README.md"), text)?;
+        presentation.insert("readme".into(), serde_json::json!({"path":"README.md"}));
+    }
+    fs::write(
+        root.join("package-presentation.json"),
+        serde_json::to_vec(&presentation)?,
+    )?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -445,6 +509,66 @@ mod tests {
 
     use super::*;
     use crate::model::ReleaseMetadata;
+
+    #[test]
+    fn presentation_is_identical_in_build_and_release() -> Result<()> {
+        let root = TempDir::new()?;
+        let package = root.path().join("packages/example");
+        let artifact_root = package.join("build/rtw");
+        fs::create_dir_all(&artifact_root)?;
+        fs::write(
+            package.join("rtwkit.toml"),
+            r#"schema = 2
+[package]
+id = "example.presentation"
+name = "Presentation"
+version = "0.1.0"
+description = "Presentation example"
+license = "GPL-3.0-only"
+logo = "source.png"
+readme = "README-source.md"
+[build]
+artifact-root = "build/rtw"
+"#,
+        )?;
+        let logo = include_bytes!("../../../packages/chat/logo.png");
+        fs::write(package.join("source.png"), logo)?;
+        fs::write(package.join("README-source.md"), "# Presentation")?;
+        fs::write(
+            artifact_root.join("rtw.toml"),
+            r#"format = 1
+content = "example.document@1"
+entry = "custom.txt"
+"#,
+        )?;
+        fs::write(artifact_root.join("custom.txt"), "arbitrary content")?;
+        prepare_presentation(root.path(), "example")?;
+        let ordinary = fs::read(artifact_root.join("package-presentation.json"))?;
+        let (path, _) = build_package(
+            root.path(),
+            "example",
+            &root.path().join("dist"),
+            "example/repo",
+            "pkg-example-v0.1.0",
+            "revision",
+        )?;
+        let mut archive = RtwArchive::open(path, RtwLimits::default())?;
+        assert_eq!(
+            archive.read(&rintawa_artifacts::ArtifactPath::parse(
+                "package-presentation.json"
+            )?)?,
+            ordinary
+        );
+        assert_eq!(
+            archive.read(&rintawa_artifacts::ArtifactPath::parse("logo.png")?)?,
+            logo
+        );
+        assert_eq!(
+            archive.read(&rintawa_artifacts::ArtifactPath::parse("README.md")?)?,
+            b"# Presentation"
+        );
+        Ok(())
+    }
 
     #[test]
     fn test_should_build_release_from_static_rtw_root() -> Result<()> {

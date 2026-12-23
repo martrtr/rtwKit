@@ -1,0 +1,235 @@
+# Packages
+
+Optional Host-scoped local package manager, opened from **Manage → Packages** or in the World workspace controls menu. The latter opens the same Host tool, preselecting that World. New stock Worlds do not embed a separate manager. An explicitly installed World copy shows only that World’s installed extensions. Select a row or press Enter to review versions, permissions and actions. While the World runs its composition is read-only; the Host owns archive browsing and imports. Core must support `artifact-store.list-rtw`; build Core and
+this package from the current sources. You can import local RTWs or fetch
+updates for installed rtwKit extensions.
+
+## RTW Hub
+
+Web UI keeps catalog snapshots and digest-verified previews in its browser cache.
+A saved snapshot can populate the list while the backend refreshes. Package downloads
+still require a live catalog entry with the matching digest. The cache is separate
+from installed artifacts and the Asset Store. Storage opens a Web UI limit editor.
+The initial 5 GB budget is shared with remote Chat embeds. Reducing it evicts the
+least recently accessed entries first, and zero disables persistent caching.
+The browser quota and free disk space still apply.
+
+Open the **Hub** tab in the main menu and search by name, author or tag,
+switch between the grid and list, and open a card for screenshots, changes,
+license and exact digest. The [catalog](https://github.com/martrtr/rtw-hub)
+is authenticated with a pinned Ed25519 key. Packages checks the signed
+sequence, page hashes, file sizes and SHA-256 before trusting a download.
+If a refresh fails, the last verified catalog stays visible for this session.
+
+Local edits and Hub releases with the same extension manifest ID share a
+version picker. Open a Hub card to see other builds in the library. When the
+catalog is loaded, the package details also link back to matching Hub cards.
+Give an independent fork its own ID. A matching ID alone never counts as a
+verified download. When your development provider reports the exact installed
+build as local, Packages hides release update prompts for that build. You can
+still select a release in the version picker. The provider shares manifest IDs
+and hashes with Packages and keeps project paths private.
+
+Cards show the listing avatar or a local package icon. Open a card for screenshots
+and choose **Load video** to fetch a clip. Playback uses the browser's native controls.
+
+**Download** stores a verified RTW locally. World templates appear below the
+Worlds in the installation target picker at the top of Packages. Select a template to create a new World. **Manage** opens the
+target picker, version controls and **Remove from library**. The Host refuses
+to delete builds still referenced by a World, template or profile. **Install** opens the destination picker. Choose **General** or a saved World before reviewing permissions. Stop a running World before installing there.
+If several named copies exist, select the exact copy in **Installed** and
+choose the downloaded version there. **Create World** checks the template's
+exact Host requirements. If a required build is inactive, use **Show in library**
+to enable it or switch to it in General before creating the World.
+Other content stays in the library until a compatible tool uses it. A theme
+download does not change your appearance. **Update available** filters the
+catalog to newer builds from listings you downloaded. Changes to the selected build require confirmation.
+
+Extensions may declare exact versioned contracts in `contracts.json` at the
+archive root. For example, `{"provides":["example.story@1"],"requires":["rintawa.character@2"]}`.
+Packages checks the selected scope and proposed builds first. For missing
+contracts, review the suggested providers from the library and Hub, ranked
+by available GitHub request counts. Choose another provider if desired.
+All additional builds and permissions appear in one confirmation. A disabled
+copy stays disabled. Enable it separately to make its contracts available.
+
+GitHub reports download requests for the current file. Range requests can
+count more than once. A dash means no verified count is available.
+
+Settings → Package Manager → RTW Hub controls Nostr statistics. The default
+is on. Hub installs and likes are public under a persistent local pseudonym.
+Turning this off stops publishing and cannot remove copies on relays.
+You can like any listed item before downloading. The desktop kit grants
+`websocket-connect` and `component-secret` at installation. For an existing
+installation with missing access, review **Packages → General → Packages →
+Permissions**.
+Relay failures are shown separately and retried automatically.
+Local imports, the recommended kit and its updates do not create Hub receipts.
+When sharing is enabled, opening the Hub requests up to 500 recent public
+snapshots from nos.lol. Likes count the latest valid signed snapshot per
+pseudonym in that sample. Reading counts does not create a key. A download
+from the Hub is public once verified in the local library, even if you have
+not activated it. Disable sharing before downloading to keep this private.
+
+Build with `bash packages/package-manager/build.sh`. Initial bootstrap uses the
+existing CLI: install the RTW, grant `background-task` to its `ui`, and grant its
+backend the runtime permissions declared in `manifest.toml` including `http-request`, `websocket-connect` and `component-secret` for online features. The running Host applies
+the saved selection through its baseline lifecycle.
+Select **Allow access** to review the manager’s permissions together. You can
+approve them here or remember them for this build in Home and all Worlds.
+Each extension requires its own approval.
+
+Import stores a validated RTW using disk-backed bounded transfer and does not select
+or execute it. The archive list pages newest local CAS publication first by opaque keys,
+preserving malformed entries as error rows. Identical reimports do not move a build. Names/versions are bounded advisory metadata; selection and explicit
+permission inspection verify exact bytes. Unknown content remains inert. Template archives remain available in Home's New World picker.
+
+## Updating extensions
+
+Packages checks the signed rtwKit release for the selected branch and platform
+when you open the panel and after an extension installation or version switch.
+Select **General** or a saved World. The download arrow counts
+changed selections in that scope. Open it for all changes or use the arrow
+next to a version for one extension. Allow network access to the backend if prompted.
+The signed kit is available for Linux and Windows x86-64 and for Android
+ARM64 and x86-64. On Android this updates extensions inside the installed app.
+The check works independently of application updates. It sends no inventory or reactions.
+Use **Settings → Package Manager → Branch** even when an external package manager
+updates Rintawa. Changing the branch can offer older versions.
+
+Packages compares exact hashes, including builds with the same version number.
+An entry means the published build differs. Switching from a custom or local
+build can replace your changes. Select the size to download a single archive,
+or **Review all updates** to fetch all missing builds for this scope. The
+shell then shows the exact changes. **Cancel** leaves the downloads in the
+library. **Switch version** saves the selection and approved grants together
+before startup. Stop a running World before switching its extensions.
+
+Select extra runtime permissions individually or choose **Allow all additional
+permissions**. They start unchecked. Allow background work for components
+that request it before starting them. To grant missing access for an installed
+build, select **Permissions** in its details. The review requires matching
+versions of Core, Web Runtime and Web UI.
+
+**Keep permissions** is checked by default when a component has approved
+native actions, including the Packages action for updating Rintawa. It rebinds
+the listed actions to the exact new build of that component after activation.
+The confirmation waits for the transfer. If the result is uncertain, check the
+active build and its permissions before trying again.
+Uncheck it to leave them bound to the previous build. Existing runtime grants
+still requested by the component are retained independently. New native actions
+and native launcher components require separate approval.
+
+## Updating Rintawa
+
+Launch through `rintawa-launcher` on an installation with signed updates enabled.
+Packages can check for releases without permission to replace Core and the launcher.
+If network access is missing, a lock appears in the header. Open the indicator
+or **Settings → Package Manager** and select **Allow access**. Review the
+requested permissions, component and exact Packages digest. You can grant
+network access alone. Allowing replacement still requires a separate decision
+to install a release.
+
+If a previous version of Core cannot show the approval dialog, an administrator
+can bind the action using the active Packages instance ID and verified digest.
+
+```sh
+rintawa grant-runtime INSTANCE backend native-action
+rintawa native grant INSTANCE backend rintawa.application.replace --digest sha256:HEX
+```
+
+For offline updates, import a signed `rintawa.application@1` archive
+and select it in **General → Local library**. Check the declared build, platform and digest before
+confirming **Update Rintawa**. Verification happens before shutdown. A
+successful update stops all running Worlds and restarts the application.
+Closing the panel after confirmation does not cancel the update. Verification
+failures leave the Host running. If the binding was not transferred, use
+**Allow access** again or inspect it with `rintawa native list`. The update control is
+hidden for externally managed builds, standalone Hosts and World scopes.
+
+For online checks, also grant `http-request` to the backend. By default Packages
+uses the matching [Rintawa release channel](https://github.com/martrtr/rintawa/releases)
+on GitHub. It follows one redirect to the GitHub asset server for each request.
+A publisher must have released a build for the selected channel and platform.
+Packages checks at startup and every six hours. Network or permission failures
+trigger a retry after one minute. The header shows the number of missing commits
+when the feed includes the installed commit. Open the header indicator in
+Home or a World to review changes and install from the panel. **Dismiss** hides
+the indicator for that commit. Closing the dialog leaves the reminder enabled.
+**Settings → Package Manager** lets you check manually or switch between
+`main` and `dev`. This preference also selects the rtwKit channel. A missing
+release does not switch you back to another branch. Within one application
+channel only higher build numbers are offered. Switching channels can offer
+an older build for explicit confirmation. Back up your Worlds first.
+
+### Custom distribution
+
+To use a static HTTPS mirror, set `RTWKIT_UPDATE_FEED` when building Packages or
+set the Host backend preference `update-source` before startup. An empty value
+disables online checks. Use the signing key and build settings of that distribution.
+See the [Core build guide](https://github.com/martrtr/rintawa/blob/dev/docs/engineering/public-api-guide.md)
+for the feed builder. The mirror must serve `<channel>/<os>-<arch>.json` and
+`archives/<sha256>.rtw` directly with HTTP Range support.
+
+Packages checks the download digest and build identity, and the launcher verifies
+the signed release. The index includes up to 256 first-parent commits within
+128 KiB. Counts include merged commits. If the installed commit is missing from
+that history, the indicator shows only the arrow.
+
+## Managing extensions
+
+Choose a target in the left sidebar: General (Host) or a saved World. New World composition comes from the chosen template, not this manager.
+Installed shows a compact enabled/disabled list. Local library groups cached builds
+by package; the newest locally stored build supplies the name, icon and default
+details independently of installed selection. All inventory pages are read automatically in a separate visibility-aware observation, preserving newest-first order. Scope selection reads do not wait for catalog pages. Previously read scope rows may be shown immediately while actions stay blocked until the selected scope is revalidated. Search and the version picker preserve every exact digest, including
+same-version alternatives. Installed rows still identify the exact activation. The details panel provides Install/Switch version,
+Enable/Disable and Delete (remove from the selected scope). Metadata and a Markdown README are read from the exact archive presentation descriptor when present. Images packaged in the same archive are viewable in the shared image viewer. The two desktop separators resize neighboring panes; the center and details are equally sized initially. Install opens a review of exact bytes and permissions. Selection preserves the existing
+instance on a version switch. Disable/enable/remove change saved configuration;
+World code changes on its next start. The running Host applies General changes
+and shows any pending confirmation or failure. When a provider upgrade requires
+other Host extensions to restart, General lists them and asks for confirmation.
+Choosing another build invalidates that confirmation. Stop dependent Worlds
+before changing their Host provider. Active providers of core UI and management roles are marked Important, with stock fallbacks for known components including the web execution runtime. Disabling/removing them requires confirmation and may immediately interrupt the browser interface. CLI recovery remains available. The local development launcher bootstraps missing stock selections only when there is no saved baseline profile; subsequent launches import builds but do not restore deliberately removed extensions. UI/backend
+refuse changing a World currently observed active or pending. Native configuration
+APIs persist the requested selection before applying it in the running Host. This
+manual view does not promise a transaction with another administrator's concurrent lifecycle operation.
+
+Delete removes the scope selection and retains archive bytes and World data. Missing owners/services can
+remain unavailable until explicitly reconfigured. Automatic
+version/dependency resolution, data migration, third-party repositories and custom-type
+handlers are separate increments. Switching to older code leaves your database unchanged.
+Mutations are never replayed automatically after an unconfirmed result; the view reconciles the saved configuration before allowing another decision.
+
+Service `rintawa.packages@1` / `rintawa/packages/v1` reserves management operations for
+its exact sibling UI. The selected Host shell can query `application-badge`
+with the live provider's `builtinActions` from `runtime-policy.live-component`.
+This reports installation support without authorizing an action. The shell
+receives `null` or `{componentId, behind, needsAccess?}` and can open that instance’s view with
+`{presentation: "application-update"}`. Transfer handles bind to the original
+UI activation. Packages and Hub can read an exact template review with
+`begin-template-review`, `status`, `read` and `close`. This requires a Core with
+`world-sessions.begin-template-metadata`. Only the Packages UI can start an
+upload. At most two handles are retained and abandoned handles expire after
+120 seconds. Nothing persists
+in a second package catalog or a World database.
+
+Real browser acceptance: `RINTAWA_BINARY=<core> RTWKIT_SMOKE_ARTIFACTS=<local-RTWs>
+node scripts/package-manager-smoke.mjs`. The fixture covers independent scopes,
+exact-version switching, instance preservation, caller denial, invalid imports and
+retention after removal. It uses a disposable home and publishes nothing.
+
+Catalog enumeration stops explicitly above 10,000 entries. It does not read whole
+payloads, but a ZIP directory with very many entries can still take longer than
+the current short request deadline. Transient read failures are retried by separate visibility-aware observations; a slow library read does not block switching scopes or modifying a verified selected activation. No hard catalog/large-package latency guarantee is claimed by this slice.
+
+The launcher-style layout follows Prism Launcher's mod-management interaction:
+select a row, see its version/details, apply a contextual action. Drag RTW files to
+import them sequentially; arrow keys move row selection. Narrow views use a target
+selector and stacked details. World templates open the existing Root-owned chooser
+with their digest selected. This action creates nothing and approves nothing until
+the user submits that chooser. Packages keeps its own isolated view and privileges.
+Reference: https://prismlauncher.org/wiki/help-pages/loader-mods/
+
+In General Settings, Package Manager stores the automatic cleanup preference (enabled by default). The Host manager periodically removes older unreferenced extension builds using Core’s exact-digest deletion operation. It retains the newest local build and the newest verified build from each Hub item for that package, plus all builds still in use.
+
+The Host inventory marks packages that provide recovery-critical UI roles using the active role and the installed web bundle declarations. Native providers can advertise their offline advisory role with an optional root-level `recovery-roles.toml` containing a `roles` list. Supported native roles are `rintawa.packages` and `rintawa.runtime.web-bundle@2`.

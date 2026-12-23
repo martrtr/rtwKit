@@ -25,9 +25,9 @@ def main():
     runtime = source / 'packages' / 'web-runtime'
     wasm = runtime / 'src' / 'wasm.rs'
     contents = wasm.read_text(encoding='utf-8')
-    original = 'let admission = now().and_then(|current| {'
-    injected = '''let clock = if request.id == "clock-fault" { Err("unavailable") } else { now() };
-                                let admission = clock.and_then(|current| {'''
+    original = 'now().and_then(|current| self.sessions.admit(request, id, current, text.len()))'
+    injected = '''(if request.id == "clock-fault" { Err("unavailable") } else { now() })
+                .and_then(|current| self.sessions.admit(request, id, current, text.len()))'''
     if contents.count(original) != 1:
         raise RuntimeError('Expected one authenticated clock admission site')
     wasm.write_text(contents.replace(original, injected), encoding='utf-8')
@@ -40,7 +40,7 @@ def main():
         'build-package', str(source), 'web-runtime', str(artifacts),
         'local/test', f'pkg-web-runtime-v{version}', 'clock-unavailable-fixture',
     ], cwd=source, env=build_environment, check=True)
-    for name in ('web-ui.rtw', 'dice.rtw'):
+    for name in ('web-ui.rtw',):
         shutil.copy2(supplied_artifacts / name, artifacts / name)
 
     subprocess.run([

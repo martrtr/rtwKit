@@ -1,3 +1,8 @@
+export { MAX_CSS_SNIPPET_BYTES, MAX_CSS_SNIPPET_NAME, type CssSnippet, type CssSnippetReply, type CssSnippetRequest } from './css-snippets.ts';
+import { applyTheme, isResolvedTheme, resolveTheme, type Theme, type Palette, type ResolvedTheme } from './theme.ts';
+import { clearPresentedLocale, getLocale, getLocalePreference, normalizeLocale, setPresentedLocale, subscribeLocale } from './locale.ts';
+export { applyTheme, resolveTheme, type Theme, type Palette, type DesignTokens, type ResolvedTheme } from './theme.ts';
+export { getLocale, getLocalePreference, normalizeLocale, setActiveLocaleScope, setLocalePreference, setSystemLocaleSource, subscribeLocale, supportedLocales, type Locale } from './locale.ts';
 /** General Rintawa browser transport. A port binds authority; payloads never select it. */
 export type Outcome = 'not-started' | 'unknown';
 export class BridgeError extends Error {
@@ -8,18 +13,93 @@ export class BridgeError extends Error {
   }
 }
 export type RestoreKey = { worldId: string | null; instanceId: string; componentId: string };
-export type View = { id: string; title: string; activation: string; launchable: boolean; provides: { id: string; version: number; selected: boolean }[]; worldId: string | null; restoreKey: RestoreKey };
+/** Live component identity and presentation for one activation. */
+export type View = { title: string; icon?: { media: "image/png" | "image/webp"; bytes: string; rendering: "auto" | "pixelated" } | null; launchable: boolean; worldId: string | null; restoreKey: RestoreKey; navigation?: string | null; id: string; activation: string; provides: { id: string; version: number; selected: boolean }[] };
 export type Caller = { instanceId: string; componentId: string; activation: string };
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
 export type InboundQuery = { handle: string; caller: Caller; payload: Uint8Array };
+export const MAX_ASSET_BYTES = 512 * 1024 * 1024;
+export const ASSET_READ_CHUNK_BYTES = 512 * 1024;
 export type AssetRef = { digest: string; size: string; mediaType: string };
+/** In-memory image preview, transferred directly over the bound frame port. */
+export type ImagePreview = { blob: Blob; name?: string; reference?: AssetRef; url?: string };
+export function imagePreview(value: unknown): ImagePreview {
+  const invalid = () => new BridgeError('invalid-request', 'not-started');
+  if (!record(value) || Object.keys(value).some(key => !['blob','name','reference','url'].includes(key)) ||
+      !(value.blob instanceof Blob) || !['image/png','image/jpeg','image/webp','image/gif','image/avif'].includes(value.blob.type) ||
+      !value.blob.size || value.blob.size > 64 * 1024 * 1024) throw invalid();
+  if (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 255)) throw invalid();
+  if (value.reference !== undefined) {
+    const r = value.reference;
+    if (!record(r) || Object.keys(r).sort().join(',') !== 'digest,mediaType,size' ||
+        typeof r.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(r.digest) ||
+        r.size !== String(value.blob.size) || r.mediaType !== value.blob.type) throw invalid();
+  }
+  if (value.url !== undefined) {
+    if (typeof value.url !== 'string' || value.url.length > 4096) throw invalid();
+    let url: URL; try { url = new URL(value.url); } catch { throw invalid(); }
+    if (!['http:','https:'].includes(url.protocol) || url.username || url.password) throw invalid();
+  }
+  return value as ImagePreview;
+}
+
+/** Value-derived hints are opt-in. Zero or omission reveals no secret characters. */
+export type CredentialDisplay = { suffixChars?: 0 | 1 | 2 | 3 | 4 };
+export type CredentialEntry = { id: string; label: string; revision: number; suffix: string | null; owned?: boolean };
+export type CredentialPage = { items: CredentialEntry[]; nextOffset: number; total: number; selected: string | null; selectedEntry: CredentialEntry | null };
+export type CredentialAction =
+  | { action: 'list'; offset: number }
+  | { action: 'create'; label: string; value: string; automatic?: boolean; display?: CredentialDisplay }
+  | { action: 'edit'; id: string; revision: number; label: string; value?: string | null; display?: CredentialDisplay }
+  | { action: 'delete'; id: string; revision: number }
+  | { action: 'select'; id: string }
+  | { action: 'clear' };
 export type ResourceRef = { id: string; size: string; mediaType: string; name: string | null };
 export type ViewState = Record<string, string>;
+export type ViewPresentation = 'panel' | 'dialog';
+export type ComponentReference = Pick<RestoreKey, 'instanceId' | 'componentId'>;
+export type ViewReference = ComponentReference & { activation?: string };
+export type OpenViewOptions = { presentation?: ViewPresentation; state?: ViewState };
+export type OpenViewRequest = ViewReference & { presentation: ViewPresentation; state: ViewState };
 export function viewState(value: unknown): value is ViewState {
   return record(value) && Object.keys(value).length <= 8 && Object.entries(value).every(([key, value]) => asciiId(key) && typeof value === 'string' && new TextEncoder().encode(value).length <= 256) && new TextEncoder().encode(JSON.stringify(value)).length <= 1024;
 }
-export type PermissionRequest = { componentId: string; runtime: string[]; httpOrigins: string[]; secretRead: string[] };
-export type Theme = { mode: 'light' | 'dark' };
+export type PermissionRequest = { componentId: string; runtime: string[]; httpOrigins: string[]; secretRead: string[]; builtinAction?: string };
+
+export type PermissionReview = { components: PermissionRequest[]; reuseAcrossScopes: boolean };
+
+export function permissionReview(args: Record<string, unknown>): PermissionReview {
+  const invalid = () => new BridgeError('invalid-request', 'not-started');
+  const { reuseAcrossScopes = false, ...body } = args;
+  if (typeof reuseAcrossScopes !== 'boolean') throw invalid();
+  const grouped = 'components' in body;
+  if (grouped && Object.keys(body).length !== 1) throw invalid();
+  const components = grouped ? body.components : [body];
+  if (!Array.isArray(components) || !components.length || components.length > 16) throw invalid();
+  const seen = new Set<string>();
+  let total = 0;
+  const requests = components.map((item: unknown): PermissionRequest => {
+    if (!record(item) || Object.keys(item).some(k => !['componentId', 'runtime', 'httpOrigins', 'secretRead','builtinAction'].includes(k))) throw invalid();
+    const {componentId, runtime = [], httpOrigins = [], secretRead = [], builtinAction} = item;
+    if (typeof componentId !== 'string' || !componentId || componentId.length > 128 || seen.has(componentId)) throw invalid();
+    seen.add(componentId);
+    const list = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 64
+      && v.every(s => typeof s === 'string' && s.length > 0 && s.length <= 2048) && new Set(v).size === v.length;
+    if (!list(runtime) || !list(httpOrigins) || !list(secretRead) || (reuseAcrossScopes && secretRead.length)) throw invalid();
+    for (const value of httpOrigins) {
+      let origin: URL;
+      try { origin = new URL(value); } catch { throw invalid(); }
+      if (origin.protocol !== 'http:' || origin.origin !== value || !(origin.hostname === 'localhost' || origin.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(origin.hostname))) throw invalid();
+    }
+    if (builtinAction !== undefined && (reuseAcrossScopes || !runtime.includes('native-action') ||
+        typeof builtinAction !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(builtinAction))) throw invalid();
+    total += runtime.length + httpOrigins.length + secretRead.length + (builtinAction ? 1 : 0);
+    return {componentId, runtime, httpOrigins, secretRead, builtinAction};
+  });
+  if (total > 64) throw new BridgeError('limit-exceeded', 'not-started');
+  return {components: requests, reuseAcrossScopes};
+}
+
 type Call = (method: string, args: Record<string, unknown>) => Promise<unknown>;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const asciiId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 64 && /^[\x00-\x7f]+$/.test(value);
@@ -41,6 +121,33 @@ export function resolveView(key: RestoreKey, views: View[]): View | null {
   return matches.length === 1 ? matches[0] : null;
 }
 
+/** Presentation is local to the trusted shell; a request cannot supply its own scope. */
+export function openViewRequest(value: unknown): OpenViewRequest {
+  const bounded = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 128;
+  if (!record(value) || Object.keys(value).some(key => !['instanceId','componentId','activation','presentation','state'].includes(key)) ||
+      !bounded(value.instanceId) || !bounded(value.componentId) || (value.activation !== undefined && !bounded(value.activation)) ||
+      (value.presentation !== 'panel' && value.presentation !== 'dialog') || !viewState(value.state)) throw new BridgeError('invalid-request','not-started');
+  return value as OpenViewRequest;
+}
+export function resolveOpenView(source: View, request: OpenViewRequest, catalog: View[]): { source: View; target: View } {
+  const live = resolveView(source.restoreKey, catalog);
+  const target = resolveView({ worldId: source.worldId, instanceId: request.instanceId, componentId: request.componentId }, catalog);
+  if (!live || live.id !== source.id || live.activation !== source.activation || !target ||
+      (request.activation !== undefined && request.activation !== target.activation)) throw new BridgeError('unavailable','not-started');
+  return {source:live,target};
+}
+
+const longRequests = new Set([
+  'asset-store.open-asset',
+  'asset-store.finish-upload',
+  'ui.open-link',
+  'ui.asset-download',
+  'ui.review-update',
+  'ui.profile.edit',
+  // A cold component load can delay the reply even after the selection was accepted.
+  'runtime-policy.begin-selection',
+]);
+
 /** Shared connection correlator; the shell generates IDs independently of panel input IDs. */
 export class Rpc {
   #send: (value: unknown) => void;
@@ -59,7 +166,8 @@ export class Rpc {
     const message = { v: 1, id, ...(channel === undefined ? {} : { channel }), method, args };
     if (new TextEncoder().encode(JSON.stringify(message)).length > 96 * 1024) return Promise.reject(new BridgeError('message-too-large', 'not-started'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); }, this.#timeout);
+      const timer = setTimeout(() => { this.#pending.delete(id); reject(new BridgeError('unavailable')); },
+        longRequests.has(method) ? Math.max(this.#timeout, 120_000) : this.#timeout);
       this.#pending.set(id, { channel, resolve, reject, timer });
       try { this.#send(message); } catch { clearTimeout(timer); this.#pending.delete(id); reject(new BridgeError('channel-closed')); }
     });
@@ -79,7 +187,28 @@ export class Rpc {
   }
 }
 
+export type StagePanel = {id:string; side:'left'|'right'|'popup'; expanded:boolean; hidden:boolean};
+export type StageAction = 'toggle'|'close'|'expand';
+type StageLayout = {left:number; right:number; panels:StagePanel[]};
+type StageBinding = {change:(id:string,action:StageAction)=>void; layout?:StageLayout};
+
 export class Client {
+  #stagePanels:StagePanel[]=[];
+  #stageListeners=new Set<(panels:StagePanel[])=>void>();
+  stagePanel(id:string,action:StageAction='toggle'):Promise<unknown>{
+    return this.request('ui.stage-panel',{id,action});
+  }
+  onStagePanels(listener:(panels:StagePanel[])=>void){
+    this.#stageListeners.add(listener);
+    listener(this.#stagePanels);
+    return ()=>{this.#stageListeners.delete(listener)};
+  }
+  stageLayout({left,right,panels}:StageLayout){
+    document.documentElement.style.setProperty('--rtw-stage-left',left+'px');
+    document.documentElement.style.setProperty('--rtw-stage-right',right+'px');
+    this.#stagePanels=panels;
+    for(const listener of this.#stageListeners)listener(panels);
+  }
   #call: Call;
   #closed = false;
   #urls = new Set<string>();
@@ -89,15 +218,29 @@ export class Client {
   visible = true;
   onVisibilityChanged(handler: () => void): () => void { this.#visibilityListeners.add(handler); return () => { this.#visibilityListeners.delete(handler); }; }
   visibilityChanged(visible: boolean): void { if (this.visible === visible) return; this.visible = visible; for (const handler of this.#visibilityListeners) handler(); }
+  #slotMessages = new Map<string,(value:ViewState)=>void>();
   #slots = new Map<string, () => void>();
   onPermissionsChanged(handler: () => void): () => void { this.#policyListeners.add(handler); return () => { this.#policyListeners.delete(handler); }; }
   permissionsChanged(): void { if (!this.#closed) for (const handler of this.#policyListeners) handler(); }
   readonly initialState: ViewState;
-  constructor(call: Call, initialState: ViewState = {}) { this.#call = call; this.initialState = initialState; }
+  readonly worldId: string | null;
+  constructor(call: Call, initialState: ViewState = {}, worldId: string | null = null) { this.#call = call; this.initialState = initialState; this.worldId = worldId; }
+  /** Web UI grant only. Copy into a draft, never retain a live link to the local identity. */
+  async localProfile(): Promise<{name:string;avatar:File|null}|null> {
+    const value=await this.request('ui.profile.read');
+    if(value===null)return null;
+    if(!record(value)||typeof value.name!=='string'||(value.avatar!==null&&typeof value.avatar!=='string'))throw new BridgeError('protocol-error');
+    const avatar=value.avatar?new File([Uint8Array.from(atob(value.avatar.split(',')[1]),c=>c.charCodeAt(0))],'avatar.png',{type:'image/png'}):null;
+    return {name:value.name,avatar};
+  }
   async getState(): Promise<ViewState> { const state = await this.request('ui.state.get'); if (!viewState(state)) throw new BridgeError('invalid-stored-data'); return state; }
   async setState(state: ViewState): Promise<void> { if (!viewState(state)) throw new BridgeError('invalid-request', 'not-started'); await this.request('ui.state.set', { state }); }
-  async navigate(instanceId: string, componentId: string, state: ViewState = {}): Promise<void> { if (!viewState(state)) throw new BridgeError('invalid-request', 'not-started'); await this.request('ui.navigate', { instanceId, componentId, state }); }
-  navigateView(view: View, state: ViewState = {}): Promise<unknown> { if (!viewState(state)) return Promise.reject(new BridgeError('invalid-request','not-started')); return this.request('ui.navigate', { instanceId:view.restoreKey.instanceId, componentId:view.restoreKey.componentId, activation:view.activation, state }); }
+  async openView(target: View | ViewReference, options: OpenViewOptions = {}): Promise<void> {
+    const reference = 'restoreKey' in target ? {instanceId:target.restoreKey.instanceId,componentId:target.restoreKey.componentId,activation:target.activation} : target;
+    const request = openViewRequest({...reference,presentation:options.presentation??'panel',state:options.state??{}});
+    await this.request('ui.open-view', request);
+  }
+  async closeView(): Promise<void> { await this.request('ui.close-view'); }
   request(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
     return this.#closed ? Promise.reject(new BridgeError('channel-closed', 'not-started')) : this.#call(method, args);
   }
@@ -117,18 +260,65 @@ export class Client {
       return 'unavailable';
     } finally { await this.request('secret-prompt.release', {reference:admitted.reference}).catch(()=>{}); }
   }
-  async beginQuery(point: string, payload: Uint8Array): Promise<string> {
-    if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
-    return handle(await this.request('transport.begin-query', { point, payload: encodeBytes(payload) }));
+  /** Write-only credential management restricted by Host to a sibling's exact slot. */
+  async credential<T = unknown>(componentId: string, slot: string, credential: CredentialAction, signal?: AbortSignal): Promise<T> {
+    const args = {componentId, slot, credential};
+    if (new TextEncoder().encode(JSON.stringify(args)).length > 60 * 1024) throw new BridgeError('message-too-large', 'not-started');
+    if (signal?.aborted) throw new BridgeError('channel-closed', 'not-started');
+    const handle = await this.request('credentials.begin', args) as string;
+    try {
+      const deadline = Date.now() + 120000;
+      while (Date.now() < deadline) {
+        if (signal?.aborted) throw new BridgeError('channel-closed');
+        let status: {status:string;result?:T;code?:string};
+        try { status = await this.request('credentials.status', {handle}) as typeof status; }
+        catch (failure) { if (failure instanceof BridgeError && failure.code === 'unavailable') { await delay(100); continue; } throw failure; }
+        if (status.status === 'completed') return status.result as T;
+        if (status.status === 'failed') {
+          const code = status.code ?? 'unavailable';
+          throw new BridgeError(code, ['invalid-request', 'not-found', 'revision-conflict', 'quota-exceeded', 'stale'].includes(code) ? 'not-started' : 'unknown');
+        }
+        await delay(100);
+      }
+      throw new BridgeError('outcome-unknown');
+    } finally { await this.request('credentials.release', {handle}).catch(()=>{}); }
   }
-  async beginQueryTo(point: string, payload: Uint8Array, expected: Caller): Promise<string> {
+  private async beginQueryAdmission(method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
+      try { return handle(await this.request(method, args)); }
+      catch (error) {
+        // A received host admission rejection is definitely not dispatched.
+        // A lost RPC response (unknown), however, may already have a handle.
+        if (attempt >= 3 || !(error instanceof BridgeError) || error.outcome !== 'not-started' || !['unavailable', 'limit-exceeded'].includes(error.code)) throw error;
+        await delay(50);
+      }
+    }
+  }
+  async beginQuery(point: string, payload: Uint8Array, signal?: AbortSignal): Promise<string> {
+    if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
+    return this.beginQueryAdmission('transport.begin-query', { point, payload: encodeBytes(payload) }, signal);
+  }
+  beginQueryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<string> {
+    return this.beginDirectedQuery('transport.begin-query-to', point, payload, expected, signal);
+  }
+  beginQueryPeer(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<string> {
+    return this.beginDirectedQuery('transport.begin-query-peer', point, payload, expected, signal);
+  }
+  private async beginDirectedQuery(method: string, point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<string> {
     if (payload.length > 65536) throw new BridgeError('message-too-large', 'not-started');
     if (!expected || typeof expected.instanceId !== 'string' || typeof expected.componentId !== 'string' || !expected.instanceId || !expected.componentId || expected.instanceId.length > 256 || expected.componentId.length > 256) throw new BridgeError('invalid-request', 'not-started');
-    return handle(await this.request('transport.begin-query-to', { point, payload: encodeBytes(payload), expected: { instanceId: expected.instanceId, componentId: expected.componentId, activation: handle(expected.activation) } }));
+    return this.beginQueryAdmission(method, { point, payload: encodeBytes(payload), expected: { instanceId: expected.instanceId, componentId: expected.componentId, activation: handle(expected.activation) } }, signal);
   }
-  async queryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
+  queryTo(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
+    return this.directedQuery(false, point, payload, expected, signal);
+  }
+  queryPeer(point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
+    return this.directedQuery(true, point, payload, expected, signal);
+  }
+  private async directedQuery(peer: boolean, point: string, payload: Uint8Array, expected: Caller, signal?: AbortSignal): Promise<Uint8Array[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await this.beginQueryTo(point, payload, expected);
+    const query = await (peer ? this.beginQueryPeer(point, payload, expected, signal) : this.beginQueryTo(point, payload, expected, signal));
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -152,7 +342,7 @@ export class Client {
   closeQuery(query: string): Promise<unknown> { return this.request('transport.close-query', { handle: handle(query) }); }
   async query(point: string, payload: Uint8Array, signal?: AbortSignal): Promise<Uint8Array[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await this.beginQuery(point, payload);
+    const query = await this.beginQuery(point, payload, signal);
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -171,7 +361,7 @@ export class Client {
   }
   async querySourced(point: string, payload: Uint8Array, signal?: AbortSignal): Promise<SourcedReply[]> {
     if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
-    const query = await this.beginQuery(point, payload);
+    const query = await this.beginQuery(point, payload, signal);
     try {
       for (;;) {
         if (signal?.aborted) throw new DOMException('Query observation stopped', 'AbortError');
@@ -190,22 +380,60 @@ export class Client {
     }
   }
   async views(): Promise<View[]> { return await this.request('ui.views') as View[]; }
+  slotMessage(slot:string,value:ViewState):void { this.#slotMessages.get(slot)?.(value); }
   slotClosed(slot: string): void { this.#slots.get(slot)?.(); this.#slots.delete(slot); }
-  async mountView(view: View, element: HTMLElement, state: ViewState = {}, onClosed: () => void = () => {}): Promise<{ close: () => Promise<void> }> {
+  async mountView(view: View, element: HTMLElement, state: ViewState = {}, onClosed: () => void = () => {}, onMessage?: (value:ViewState)=>void): Promise<{ close: () => Promise<void> }> {
     if (!viewState(state)) throw new BridgeError('invalid-request', 'not-started');
     const slot = [...crypto.getRandomValues(new Uint8Array(12))].map(v => v.toString(16).padStart(2, '0')).join('');
-    const rectangle = () => { const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
-    let closed = false, scheduled = false;
-    const update = () => { if (closed || scheduled) return; scheduled = true; requestAnimationFrame(() => { scheduled = false; if (!closed) void this.request('ui.slot.update', { slot, rect: rectangle() }).catch(() => { cleanup(); void this.request('ui.slot.close', { slot }).catch(() => {}); }); }); };
+    const ancestors: HTMLElement[] = [];
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) ancestors.push(parent);
+    const geometry = () => {
+      const r = element.getBoundingClientRect();
+      let left = 0, top = 0, right = innerWidth, bottom = innerHeight;
+      for (const parent of ancestors) {
+        const style = getComputedStyle(parent), bounds = parent.getBoundingClientRect();
+        if (/^(hidden|clip|auto|scroll)$/.test(style.overflowX)) { left = Math.max(left, bounds.left + parent.clientLeft); right = Math.min(right, bounds.left + parent.clientLeft + parent.clientWidth); }
+        if (/^(hidden|clip|auto|scroll)$/.test(style.overflowY)) { top = Math.max(top, bounds.top + parent.clientTop); bottom = Math.min(bottom, bounds.top + parent.clientTop + parent.clientHeight); }
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') right = left;
+      }
+      return { rect: { x: r.x, y: r.y, width: r.width, height: r.height }, clip: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) } };
+    };
+    let closed = false, scheduled = false, updating = false, dirty = false;
+    let closing: Promise<unknown> | undefined;
+    const closeSlot = () => closing ??= (async () => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await this.request('ui.slot.close', { slot }); }
+        catch (error) {
+          if (this.#closed || (error instanceof BridgeError && error.code === 'channel-closed')) return;
+          if (!(error instanceof BridgeError) || !['limit-exceeded', 'unavailable'].includes(error.code) || attempt >= 40) throw error;
+          await delay(25);
+        }
+      }
+    })();
+    const update = () => {
+      if (closed) return;
+      dirty = true;
+      if (scheduled || updating) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        if (closed) return;
+        dirty = false; updating = true;
+        void this.request('ui.slot.update', { slot, ...geometry() }).catch(() => {
+          cleanup(); void closeSlot().catch(() => {});
+        }).finally(() => { updating = false; if (dirty && !closed) update(); });
+      });
+    };
     const observer = new ResizeObserver(update);
-    const cleanup = () => { if (closed) return; closed = true; observer.disconnect(); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); this.#slots.delete(slot); onClosed(); };
+    const cleanup = () => { if (closed) return; closed = true; observer.disconnect(); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); this.#slots.delete(slot); this.#slotMessages.delete(slot); onClosed(); };
     this.#slots.set(slot, cleanup);
+    if(onMessage)this.#slotMessages.set(slot,onMessage);
     try {
-      await this.request('ui.slot.mount', { slot, reference: { instanceId: view.restoreKey.instanceId, componentId: view.restoreKey.componentId, activation: view.activation }, rect: rectangle(), state });
-      if (closed || this.#closed) { void this.request('ui.slot.close', { slot }).catch(() => {}); throw new BridgeError('channel-closed'); }
-      observer.observe(element); window.addEventListener('scroll', update, true); window.addEventListener('resize', update);
-      return { close: async () => { cleanup(); await this.request('ui.slot.close', { slot }); } };
-    } catch (error) { cleanup(); void this.request('ui.slot.close', { slot }).catch(() => {}); throw error; }
+      await this.request('ui.slot.mount', { slot, reference: { instanceId: view.restoreKey.instanceId, componentId: view.restoreKey.componentId, activation: view.activation }, ...geometry(), state });
+      if (closed || this.#closed) { void closeSlot().catch(() => {}); throw new BridgeError('channel-closed'); }
+      observer.observe(element); for (const parent of ancestors) observer.observe(parent); window.addEventListener('scroll', update, true); window.addEventListener('resize', update);
+      return { close: async () => { cleanup(); await closeSlot(); } };
+    } catch (error) { cleanup(); void closeSlot().catch(() => {}); throw error; }
   }
   async declarePolled(point: string): Promise<string> { return handle(await this.request('transport.declare-polled', { point })); }
   async nextQuery(queryable: string): Promise<InboundQuery | null> {
@@ -263,31 +491,38 @@ export class Client {
       return await this.request('user-resources.finish-upload', { handle: upload }) as ResourceRef;
     } catch (error) { void this.request('user-resources.cancel-upload', { handle: upload }).catch(() => {}); throw error; }
   }
-  async image(reference: AssetRef): Promise<{ url: string; revoke: () => void }> {
+  async image(reference: AssetRef): Promise<{ url: string; blob: Blob; revoke: () => void }> {
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'].includes(reference.mediaType)) throw new BridgeError('invalid-asset', 'not-started');
-    const reader = handle(await this.request('asset-store.open-asset', { reference })); const parts: Uint8Array<ArrayBuffer>[] = [];
-    try { for (;;) { const bytes = decodeBytes(await this.request('asset-store.read-asset', { handle: reader, maximumBytes: 32768 })); if (!bytes.length) break; parts.push(bytes); } }
-    finally { await this.request('asset-store.close-asset', { handle: reader }); }
+    return this.media(reference);
+  }
+  /** Read one bounded, immutable raster or video asset into a channel-owned object URL. */
+  async media(reference: AssetRef): Promise<{ url: string; blob: Blob; revoke: () => void }> {
+    const size=Number(reference.size);
+    if (!['image/png','image/jpeg','image/webp','image/gif','image/avif','video/mp4','video/webm'].includes(reference.mediaType) || !Number.isSafeInteger(size) || size<=0 || size>64*1024*1024) throw new BridgeError('invalid-asset','not-started');
+    const reader = handle(await this.request('asset-store.open-asset', { reference }));
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    try {
+      for (let offset=0;offset<size;) {
+        const bytes=decodeBytes(await this.request('asset-store.read-asset',{handle:reader,maximumBytes:Math.min(ASSET_READ_CHUNK_BYTES,size-offset)}));
+        if(!bytes.length||bytes.length>size-offset) throw new BridgeError('invalid-asset');
+        parts.push(bytes);offset+=bytes.length;
+      }
+    } finally { await this.request('asset-store.close-asset', { handle: reader }); }
     if (this.#closed) throw new BridgeError('channel-closed');
-    const url = URL.createObjectURL(new Blob(parts, { type: reference.mediaType })); this.#urls.add(url);
-    return { url, revoke: () => { URL.revokeObjectURL(url); this.#urls.delete(url); } };
+    const blob=new Blob(parts,{type:reference.mediaType}); const url=URL.createObjectURL(blob);this.#urls.add(url);
+    return {url,blob,revoke:()=>{URL.revokeObjectURL(url);this.#urls.delete(url);}};
   }
   dispose(): void { if (this.#slots.size) void this.#call('ui.slot.clear', {}).catch(() => {}); for (const cleanup of this.#slots.values()) cleanup(); this.#slots.clear(); this.#policyListeners.clear(); this.#visibilityListeners.clear(); this.#closed = true; this.#stop.abort(); for (const url of this.#urls) URL.revokeObjectURL(url); this.#urls.clear(); }
 }
 
 function forgetSession(): void { try { sessionStorage.removeItem('rintawa.session'); } catch { /* Server rejects/revokes the credential independently. */ } }
 
-const tokens = {
-  light: { background: '#ffffff', surface: '#f6f6f7', text: '#171719', muted: '#6d6d76', accent: '#765383', border: '#e6e6e9', hover: '#ededf0', raised: '#ffffff', error: '#be4545', positive: '#30724d', 'on-accent': '#ffffff', 'accent-hover': '#674574', 'accent-surface': '#f0eaf4', selected: '#e9dff0', 'selected-text': '#382044', 'border-strong': '#b3acba', placeholder: '#706a77', selection: '#765383', 'selection-text': '#ffffff', 'error-surface': '#fff0f0', overlay: '#0006', shadow: '#0003' },
-  dark: { background: '#000000', surface: '#080808', text: '#eeeeef', muted: '#85858f', accent: '#c9a6db', border: '#1b1b1f', hover: '#131315', raised: '#101012', error: '#e58a8a', positive: '#8cbaa2', 'on-accent': '#170f1c', 'accent-hover': '#dfc1ed', 'accent-surface': '#1b1421', selected: '#211927', 'selected-text': '#eadcf2', 'border-strong': '#514758', placeholder: '#85808e', selection: '#634871', 'selection-text': '#ffffff', 'error-surface': '#190d10', overlay: '#000b', shadow: '#0009' },
-};
-export type Palette = typeof tokens.light;
-export function applyTheme(theme: Theme, element: HTMLElement = document.documentElement): Palette {
-  const palette = tokens[theme.mode]; element.style.colorScheme = theme.mode;
-  for (const [key, value] of Object.entries(palette)) element.style.setProperty(`--rtw-${key}`, value);
-  return palette;
+let panelClient:Client|undefined;
+export async function notifyShell(level:string,message:string) {
+  if(!panelClient)return false;
+  try{await panelClient.request('ui.notice',{level,message:message.slice(0,4096)});return true}catch{return false}
 }
-export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => void = () => {}): Promise<Client> {
+export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Palette) => void = () => {}): Promise<Client> {
   if (window.parent === window) throw new BridgeError('channel-closed', 'not-started');
   const params = new URLSearchParams(location.hash.slice(1)); const nonce = params.get('rtwBridge');
   if (!nonce || !/^[A-Za-z0-9_-]{43}$/.test(nonce)) throw new BridgeError('protocol-error');
@@ -298,30 +533,58 @@ export async function connectPanel(onTheme: (theme: Theme, palette: Palette) => 
       const data = event.data;
       if (event.source !== window.parent || event.origin !== origin || !record(data) || data.v !== 1 || data.type !== 'rtw:init' || data.nonce !== nonce || event.ports.length !== 1) return;
       clearTimeout(timer); window.removeEventListener('message', receive);
-      const port = event.ports[0]; const rpc = new Rpc(value => port.postMessage(value), 2000, () => port.close()); const client = new Client((method, args) => rpc.request(method, args), viewState(data.state) ? data.state : {});
+      const port = event.ports[0]; const rpc = new Rpc(value => port.postMessage(value), 2000, () => port.close());
+      // A panel can start many observers in one render. Wait for a local
+      // channel slot before dispatch. Never retry an admitted RPC.
+      let outstanding=0;
+      const client = new Client(async (method, args) => {
+        // A panel can be updated independently of its shell. Null requests
+        // local confirmation without granting any new access.
+        if (method === 'ui.review-update' && data.updateReview !== true) return Promise.resolve(null);
+        for(let i=0;outstanding>=8&&i<20;i++)await delay(10);
+        outstanding++;
+        try {return await rpc.request(method,args)}
+        finally {outstanding--}
+      }, viewState(data.state) ? data.state : {}, typeof data.worldId === 'string' ? data.worldId : null);
+      panelClient=client;
       client.visibilityChanged(data.visible !== false);
-      const dispose = () => { client.dispose(); rpc.close(); port.close(); };
+      const dispose = () => { client.dispose(); rpc.close(); port.close(); clearPresentedLocale(); };
+      const present = (value: unknown, revision: unknown) => {
+        if (!isResolvedTheme(value)) throw new BridgeError('protocol-error');
+        onTheme(value, applyTheme(value));
+        if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) port.postMessage({ v: 1, type: 'theme-ready', revision });
+      };
+      const presentLocale = (locale: unknown, preference: unknown) => {
+        if (typeof locale !== 'string' || normalizeLocale(locale) !== locale || !(preference === null || typeof preference === 'string' && normalizeLocale(preference) === preference)) throw new BridgeError('protocol-error');
+        setPresentedLocale(locale, preference);
+        document.documentElement.lang = locale;
+      };
       port.onmessage = event => {
         const value = event.data;
-        if (record(value) && value.v === 1 && value.type === 'theme' && record(value.theme) && (value.theme.mode === 'light' || value.theme.mode === 'dark')) {
-          const theme = value.theme as Theme; onTheme(theme, applyTheme(theme));
+        if (record(value) && value.v === 1 && value.type === 'theme') {
+          try { present(value.theme, value.revision); } catch { dispose(); }
+        } else if (record(value) && value.v === 1 && value.type === 'locale') {
+          try { presentLocale(value.locale, value.preference); } catch { dispose(); }
         } else if (record(value) && value.v === 1 && value.type === 'visibility' && typeof value.visible === 'boolean') client.visibilityChanged(value.visible);
+        else if (record(value) && value.v === 1 && value.type === 'stage-layout') client.stageLayout(value.layout as StageLayout);
         else if (record(value) && value.v === 1 && value.type === 'permissions-changed') client.permissionsChanged();
+        else if (record(value) && value.v === 1 && value.type === 'slot-message' && typeof value.slot === 'string' && viewState(value.state)) client.slotMessage(value.slot,value.state);
         else if (record(value) && value.v === 1 && value.type === 'slot-closed' && typeof value.slot === 'string') client.slotClosed(value.slot);
         else if (record(value) && value.v === 1 && value.type === 'close') dispose();
         else rpc.accept(value);
       };
-      port.onmessageerror = dispose; window.addEventListener('pagehide', dispose, { once: true }); port.start(); resolve(client);
+      port.onmessageerror = dispose; window.addEventListener('pagehide', dispose, { once: true }); port.start();
+      try { present(data.theme, data.themeRevision); presentLocale(data.locale, data.localePreference); resolve(client); } catch (error) { dispose(); reject(error); }
     };
     window.addEventListener('message', receive);
-    const hello = () => window.parent.postMessage({ v: 1, type: 'rtw:hello', nonce, visibility: true }, origin);
+    const hello = () => window.parent.postMessage({ v: 1, type: 'rtw:hello', nonce, visibility: true, themeReady: true }, origin);
     if (document.readyState === 'complete') hello(); else window.addEventListener('load', hello, { once: true });
   });
 }
 
 type Rectangle = { x: number; y: number; width: number; height: number };
-type Slot = { rect: Rectangle; box: HTMLDivElement; abort: AbortController; close?: () => Promise<void>; frame?: HTMLIFrameElement };
-type FrameBinding = { view: View; state: ViewState; frame: HTMLIFrameElement; channel: string; nonce: string; parent?: FrameBinding; slots: Map<string, Slot>; bootstrap?: ReturnType<typeof setTimeout>; port?: MessagePort; loaded: boolean; used: boolean; closed: boolean; pending: Set<string>; visible?: boolean; visibilityEvents?: boolean; onClosed: () => void };
+type Slot = { ownerWidth:number; ownerHeight:number; rect: Rectangle; clip?: Rectangle; box: HTMLDivElement; abort: AbortController; close?: () => Promise<void>; frame?: HTMLIFrameElement };
+type FrameBinding = { stage?:StageBinding; permissionLifetime?: AbortController; download?: { status: "pending" | "ready" | "failed" }; view: View; state: ViewState; frame: HTMLIFrameElement; channel: string; nonce: string; parent?: FrameBinding; slots: Map<string, Slot>; bootstrap?: ReturnType<typeof setTimeout>; port?: MessagePort; loaded: boolean; used: boolean; closed: boolean; pending: Set<string>; visible?: boolean; visibilityEvents?: boolean; themePending?: number; onClosed: () => void; onCloseRequest?: () => void };
 export class RootBridge {
   #socket: WebSocket;
   #rpc: Rpc;
@@ -348,18 +611,45 @@ export class RootBridge {
     }
     return !binding.parent || this.#frameVisible(binding.parent);
   }
-  #theme: Theme = { mode: 'dark' };
+  #theme: ResolvedTheme = resolveTheme({ mode: 'dark' });
+  // Only the exact mounted foreground frame may reserve space for local menus.
+  attachStage(frame:HTMLIFrameElement,change:StageBinding['change']){
+    const binding=[...this.#frames].find(b=>b.frame===frame&&!b.parent&&!b.closed);
+    if(!binding)throw new BridgeError('unavailable','not-started');
+    const stage:StageBinding={change};
+    binding.stage=stage;
+    return {
+      update(layout:StageLayout){
+        stage.layout=layout;
+        binding.port?.postMessage({v:1,type:'stage-layout',layout});
+      },
+      close(){delete binding.stage},
+    };
+  }
+  #themeRevision = 0;
+  #localeStop = subscribeLocale(() => this.#updateLocales());
+  #updateLocales(): void {
+    for (const binding of this.#frames) binding.port?.postMessage({ v: 1, type: 'locale', locale: getLocale(binding.view.worldId), preference: getLocalePreference(binding.view.worldId) });
+  }
   #closed = false;
   #reconcileTimer?: ReturnType<typeof setTimeout>;
   #disconnectListeners = new Set<() => void>();
   #receive: (event: MessageEvent) => void;
-  #navigation: ((view: View, state: ViewState, source: View) => void) | null = null;
-  onNavigate(handler: (view: View, state: ViewState, source: View) => void): () => void { this.#navigation = handler; return () => { if (this.#navigation === handler) this.#navigation = null; }; }
-  #permissionRequest: ((view: View, request: PermissionRequest) => boolean) | null = null;
-  onPermissionRequest(handler: (view: View, request: PermissionRequest) => boolean): () => void { this.#permissionRequest = handler; return () => { if (this.#permissionRequest === handler) this.#permissionRequest = null; }; }
+  #presentation: ((view: View, request: OpenViewRequest, source: View) => () => void) | null = null;
+  onOpenView(handler: (view: View, request: OpenViewRequest, source: View) => () => void): () => void {
+    this.#presentation = handler;
+    return () => { if (this.#presentation === handler) this.#presentation = null; };
+  }
+  #imagePreview: ((preview: ImagePreview, source: Client, view: View) => void) | null = null;
+  onImagePreview(handler: (preview: ImagePreview, source: Client, view: View) => void): () => void {
+    this.#imagePreview = handler;
+    return () => { if (this.#imagePreview === handler) this.#imagePreview = null; };
+  }
+  #permissionRequest: ((view: View, request: PermissionReview, lifetime: AbortSignal) => boolean) | null = null;
+  onPermissionRequest(handler: (view: View, request: PermissionReview, lifetime: AbortSignal) => boolean): () => void { this.#permissionRequest = handler; return () => { if (this.#permissionRequest === handler) this.#permissionRequest = null; }; }
   notifyPermissionsChanged(viewId: string): void { for (const b of this.#frames) if (!b.closed && b.view.id === viewId) b.port?.postMessage({ v: 1, type: 'permissions-changed' }); }
-  #intent: ((method: string, args: Record<string, unknown>, source: View) => Promise<unknown>) | null = null;
-  onIntent(handler: (method: string, args: Record<string, unknown>, source: View) => Promise<unknown>): () => void { this.#intent = handler; return () => { if (this.#intent === handler) this.#intent = null; }; }
+  #intent: ((method: string, args: Record<string, unknown>, source: View, visible: () => boolean) => Promise<unknown>) | null = null;
+  onIntent(handler: (method: string, args: Record<string, unknown>, source: View, visible: () => boolean) => Promise<unknown>): () => void { this.#intent = handler; return () => { if (this.#intent === handler) this.#intent = null; }; }
   #secretEnded: ((reference:string)=>void) | null = null;
   onSecretPromptEnded(handler:(reference:string)=>void):()=>void {this.#secretEnded=handler;return()=>{if(this.#secretEnded===handler)this.#secretEnded=null;};}
   #secretHandler: ((reference: string) => boolean) | null = null;
@@ -399,12 +689,15 @@ export class RootBridge {
     } finally { await this.client.request('secret-administration.release', {handle}).catch(()=>{}); }
   }
   readonly client: Client;
-  private constructor(socket: WebSocket, rpc: Rpc, channel: string) {
+  readonly access: 'local'|'private';
+  private constructor(socket: WebSocket, rpc: Rpc, channel: string, access: 'local'|'private' = 'private') {
+    this.access = access;
     this.#socket = socket; this.#rpc = rpc; this.#channel = channel;
     this.client = new Client((method, args) => rpc.request(method, args, channel));
     this.#receive = event => this.#hello(event); window.addEventListener('message', this.#receive);
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.#visibilityWatch);
     socket.addEventListener('close', () => {
+      this.#localeStop();
       window.removeEventListener('message', this.#receive); rpc.close(); this.client.dispose();
       for (const binding of this.#frames) this.#detach(binding); this.#frames.clear();
       this.#closed = true; clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch);
@@ -418,23 +711,30 @@ export class RootBridge {
   }
   static async connect(): Promise<RootBridge> {
     if (window.top !== window || location.protocol !== 'http:' || location.hostname !== '127.0.0.1') throw new BridgeError('channel-closed', 'not-started');
-    const bootstrap = location.hash.slice(1); history.replaceState(null, '', location.pathname + location.search);
+    const bootstrap = location.hash.slice(1); history.replaceState(null, '', '/');
     let token: string | null;
-    try { token = bootstrap || sessionStorage.getItem('rintawa.session'); } catch { throw new BridgeError('unavailable', 'not-started'); }
-    if (!token) throw new BridgeError('channel-closed', 'not-started');
+    try { token = bootstrap || sessionStorage.getItem('rintawa.session') || ''; } catch { throw new BridgeError('unavailable', 'not-started'); }
     const socket = new WebSocket(`ws://${location.host}/bridge`); const rpc = new Rpc(value => socket.send(JSON.stringify(value)), 2000, () => socket.close());
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { forgetSession(); socket.close(); reject(new BridgeError('unavailable')); }, 5000);
-      const fail = () => { clearTimeout(timer); forgetSession(); rpc.close(); socket.close(); reject(new BridgeError('channel-closed')); };
+      // A transport failure is not proof the server revoked a saved session.
+      // Keep it available for reconnect; explicit logout still clears it.
+      const timer = setTimeout(() => { socket.close(); reject(new BridgeError('unavailable')); }, 5000);
+      const fail = () => { clearTimeout(timer); rpc.close(); socket.close(); reject(new BridgeError('channel-closed')); };
+      const invalidReply = () => { forgetSession(); fail(); };
       socket.addEventListener('open', () => socket.send(JSON.stringify({ v: 1, type: 'auth', token })), { once: true });
       socket.addEventListener('error', fail, { once: true });
       const closed = () => fail(); socket.addEventListener('close', closed, { once: true });
       const ready = (event: MessageEvent) => {
-        let value: unknown; try { value = JSON.parse(event.data); } catch { fail(); return; }
-        if (!record(value) || value.v !== 1 || value.type !== 'ready' || typeof value.token !== 'string' || !asciiId(value.channel)) { fail(); return; }
+        let value: unknown; try { value = JSON.parse(event.data); } catch { invalidReply(); return; }
+        if (record(value) && value.v === 1 && value.type === 'denied' && (value.code === 'authentication-required' || value.code === 'session-unavailable')) {
+          clearTimeout(timer); socket.removeEventListener('close', closed); socket.removeEventListener('error', fail);
+          if (value.code === 'authentication-required') forgetSession();
+          rpc.close(); socket.close(); reject(new BridgeError(value.code, 'not-started')); return;
+        }
+        if (!record(value) || value.v !== 1 || value.type !== 'ready' || typeof value.token !== 'string' || !asciiId(value.channel) || (value.access !== 'local' && value.access !== 'private')) { invalidReply(); return; }
         clearTimeout(timer); socket.removeEventListener('message', ready); socket.removeEventListener('close', closed); socket.removeEventListener('error', fail);
         try { sessionStorage.setItem('rintawa.session', value.token); } catch { rpc.close(); socket.close(); reject(new BridgeError('unavailable')); return; }
-        const bridge = new RootBridge(socket, rpc, value.channel);
+        const bridge = new RootBridge(socket, rpc, value.channel, value.access);
         socket.addEventListener('message', event => { try {
           const message = JSON.parse(event.data);
           if (record(message) && message.v === 1 && message.type === 'secret-prompt' && message.channel === bridge.#channel && asciiId(message.reference)) bridge.#secretNotification(message.reference);
@@ -446,28 +746,66 @@ export class RootBridge {
       socket.addEventListener('message', ready);
     });
   }
-  async list(): Promise<View[]> {
-    const views = await this.client.request('ui.list') as View[];
+  #catalogIdle = Promise.resolve();
+  #queuedCatalog?: Promise<View[]>;
+  list(): Promise<View[]> {
+    // Nested panels check their activation for every request. Batch callers
+    // waiting for a fresh read, without reusing a snapshot taken before a call.
+    if (!this.#queuedCatalog) {
+      this.#queuedCatalog = this.#catalogIdle.then(() => {
+        this.#queuedCatalog = undefined;
+        return this.#readCatalog();
+      });
+      this.#catalogIdle = this.#queuedCatalog.then(() => {}, () => {});
+    }
+    return this.#queuedCatalog;
+  }
+  async #readCatalog(): Promise<View[]> {
+    let views: View[];
+    for (let attempt = 0; ; attempt++) {
+      if (this.#closed) throw new BridgeError('channel-closed', 'not-started');
+      try { views = await this.client.request('ui.list') as View[]; break; }
+      catch (error) {
+        if (attempt || !(error instanceof BridgeError) || !['unavailable','limit-exceeded','queue-full'].includes(error.code)) throw error;
+        await delay(120);
+      }
+    }
     for (const binding of this.#frames) if (!views.some(v => v.id === binding.view.id && v.activation === binding.view.activation)) void this.#release(binding).catch(() => this.disconnect());
     return views;
   }
-  async mount(id: string, container: HTMLElement, onClosed: () => void = () => {}, state: ViewState = {}, signal?: AbortSignal): Promise<{ frame: HTMLIFrameElement; close: () => Promise<void> }> {
-    const candidates = (await this.list()).filter(view => view.id === id);
-    if (candidates.length !== 1 || !viewState(state)) throw new BridgeError('unavailable', 'not-started');
-    const view = candidates[0];
-    if (signal?.aborted) throw new DOMException('View mount cancelled', 'AbortError');
-    let mounted: { channel: string; url: string };
-    try { mounted = await this.client.request('ui.mount', { id }) as { channel: string; url: string }; }
-    catch (error) { if (!(error instanceof BridgeError) || error.outcome === 'unknown') this.disconnect(); throw error; }
+  async mount(targetView: View, container: HTMLElement, {onClosed=()=>{},state={},signal,onCloseRequest}:{
+    onClosed?:()=>void;state?:ViewState;signal?:AbortSignal;onCloseRequest?:()=>void;
+  } = {}): Promise<{ frame: HTMLIFrameElement; close: () => Promise<void> }> {
+    let view: View, mounted: { channel: string; url: string };
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw new DOMException('View mount cancelled', 'AbortError');
+      const catalog = await this.list();
+      if (signal?.aborted) throw new DOMException('View mount cancelled', 'AbortError');
+      const candidates = catalog.filter(v => v.id === targetView.id && v.activation === targetView.activation);
+      if (candidates.length !== 1 || !viewState(state)) throw new BridgeError('unavailable', 'not-started');
+      view = candidates[0];
+      try {
+        mounted = await this.client.request('ui.mount', { id:view.id }) as { channel: string; url: string };
+        break;
+      } catch (error) {
+        // Only an explicit admission rejection guarantees no channel exists.
+        if (!(error instanceof BridgeError) || error.outcome !== 'not-started') {
+          this.disconnect();
+          throw error;
+        }
+        if (attempt >= 2 || !['unavailable','limit-exceeded','queue-full'].includes(error.code)) throw error;
+        await delay(80 * (attempt + 1));
+      }
+    }
     try {
       if (signal?.aborted) throw new DOMException('View mount cancelled', 'AbortError');
       const target = new URL(mounted.url, location.origin);
       if (target.origin !== location.origin || !target.pathname.startsWith('/bundle/') || !asciiId(mounted.channel)) throw new BridgeError('protocol-error');
       const bytes = crypto.getRandomValues(new Uint8Array(32)); const nonce = encodeBytes(bytes).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
       target.hash = new URLSearchParams({ rtwBridge: nonce }).toString();
-      const frame = document.createElement('iframe'); frame.sandbox.add('allow-scripts'); frame.referrerPolicy = 'no-referrer'; frame.src = target.href;
-      const binding: FrameBinding = { view, state, frame, channel: mounted.channel, nonce, slots: new Map(), loaded: false, used: false, closed: false, pending: new Set(), onClosed };
-      binding.bootstrap = setTimeout(() => { if (!binding.used) void this.#release(binding).catch(() => this.disconnect()); }, 5000);
+      const frame = document.createElement('iframe'); frame.sandbox.add('allow-scripts'); frame.referrerPolicy = 'no-referrer'; frame.style.visibility = 'hidden'; frame.style.colorScheme = this.#theme.mode; frame.src = target.href;
+      const binding: FrameBinding = { view, state, frame, channel: mounted.channel, nonce, slots: new Map(), loaded: false, used: false, closed: false, pending: new Set(), onClosed, onCloseRequest };
+      binding.bootstrap = setTimeout(() => { if (!binding.used || binding.themePending !== undefined) void this.#release(binding).catch(() => this.disconnect()); }, 5000);
       this.#frames.add(binding); this.#visibilityWatch(); frame.addEventListener('load', () => { if (binding.loaded) void this.#release(binding).catch(() => this.disconnect()); else binding.loaded = true; });
       container.append(frame);
       return { frame, close: () => this.#release(binding) };
@@ -481,10 +819,20 @@ export class RootBridge {
     if (event.origin !== 'null' || !record(data) || data.v !== 1 || data.type !== 'rtw:hello' || typeof data.nonce !== 'string') return;
     const binding = [...this.#frames].find(binding => binding.loaded && !binding.used && !binding.closed && binding.frame.contentWindow === event.source && binding.nonce === data.nonce);
     if (!binding || !binding.frame.contentWindow) return;
-    binding.used = true; binding.visibilityEvents = data.visibility === true; clearTimeout(binding.bootstrap); const ports = new MessageChannel(); binding.port = ports.port1;
+    binding.used = true; binding.visibilityEvents = data.visibility === true;
+    if (data.themeReady === true) binding.themePending = this.#themeRevision;
+    else { clearTimeout(binding.bootstrap); binding.frame.style.visibility = ''; }
+    const ports = new MessageChannel(); binding.port = ports.port1;
     ports.port1.onmessage = event => {
       const value = event.data;
       if (binding.closed) return;
+      if (record(value) && value.v === 1 && value.type === 'theme-ready' && typeof value.revision === 'number' && Number.isSafeInteger(value.revision)) {
+        if (binding.themePending === value.revision) {
+          binding.themePending = undefined; clearTimeout(binding.bootstrap);
+          binding.frame.style.visibility = ''; this.#visibilityWatch();
+        }
+        return;
+      }
       if (!record(value) || value.v !== 1 || !asciiId(value.id) || typeof value.method !== 'string' || !record(value.args) || Object.keys(value).some(key => !['v', 'id', 'method', 'args'].includes(key)) || binding.pending.has(value.id)) { void this.#release(binding).catch(() => this.disconnect()); return; }
       const id = value.id;
       if (binding.pending.size >= 8) { ports.port1.postMessage({ v: 1, id, ok: false, error: { code: 'limit-exceeded', outcome: 'not-started' } }); return; }
@@ -496,54 +844,162 @@ export class RootBridge {
       ).finally(() => binding.pending.delete(id));
     };
     ports.port1.onmessageerror = () => { void this.#release(binding).catch(() => this.disconnect()); }; ports.port1.start();
-    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding) }, '*', [ports.port2]);
-    ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#theme });
+    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), updateReview: !!this.#intent, theme: this.#theme, themeRevision: this.#themeRevision, worldId: binding.view.worldId, locale: getLocale(binding.view.worldId), localePreference: getLocalePreference(binding.view.worldId) }, '*', [ports.port2]);
+    if(binding.stage?.layout)ports.port1.postMessage({v:1,type:'stage-layout',layout:binding.stage.layout});
+    if (data.themeReady !== true) ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#theme });
+  }
+  // Downloads remain bound to the requesting frame's asset-read authority.
+  // The root owns the file save operation; no iframe gains download/navigation permissions.
+  async #downloadAsset(binding: FrameBinding, reference: AssetRef, name: string): Promise<void> {
+    const request = (method: string, args: Record<string, unknown>) => this.#rpc.request(method, args, binding.channel);
+    const size = Number(reference.size);
+    const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{ createWritable(): Promise<{ write(bytes: Uint8Array): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> }> }).showSaveFilePicker;
+    let writer: Awaited<ReturnType<Awaited<ReturnType<NonNullable<typeof picker>>>['createWritable']>> | undefined;
+    let reader: string | undefined;
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    try {
+      if (picker && navigator.userActivation?.isActive) {
+        try { writer = await (await picker.call(window, { suggestedName: name })).createWritable(); }
+        catch (error) {
+          // Some browser versions disallow native pickers from relayed gestures.
+          // Cancellation is not a request for an automatic fallback download.
+          if (!(error instanceof DOMException) || error.name !== 'SecurityError') throw error;
+        }
+      }
+      if (binding.closed) throw new BridgeError('channel-closed');
+      reader = handle(await request('asset-store.open-asset', { reference }));
+      for (let offset = 0; offset < size;) {
+        if (binding.closed) throw new BridgeError('channel-closed');
+        const bytes = decodeBytes(await request('asset-store.read-asset', { handle: reader, maximumBytes: Math.min(ASSET_READ_CHUNK_BYTES, size - offset) }));
+        if (!bytes.length || bytes.length > size - offset) throw new BridgeError('protocol-error');
+        if (writer) await writer.write(bytes); else chunks.push(bytes);
+        offset += bytes.length;
+      }
+      if (binding.closed) throw new BridgeError('channel-closed');
+      if (writer) await writer.close();
+      else {
+        const url = URL.createObjectURL(new Blob(chunks, { type: 'application/octet-stream' }));
+        const link = document.createElement('a'); link.href = url; link.download = name; document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+    } catch (error) {
+      await writer?.abort().catch(() => {});
+      throw error;
+    } finally {
+      if (reader) await request('asset-store.close-asset', { handle: reader }).catch(() => {});
+    }
   }
   async #callFrame(binding: FrameBinding, method: string, args: Record<string, unknown>): Promise<unknown> {
+    if(method==='ui.stage-panel'){
+      const {id,action}=args;
+      if(!binding.stage||binding.closed||!this.#frameVisible(binding)||typeof id!=='string'||!id||id.length>256
+        ||(action!=='toggle'&&action!=='close'&&action!=='expand'))throw new BridgeError('invalid-request','not-started');
+      binding.stage.change(id,action);
+      return null;
+    }
+    if (method==='ui.notice'||method.startsWith('ui.cache.')){
+      if(binding.closed||!this.#intent)throw new BridgeError('unavailable','not-started');
+      return this.#intent(method,args,binding.view,()=>!binding.closed&&this.#frameVisible(binding));
+    }
+    if (method === 'ui.image-preview') {
+      if (binding.closed || !this.#frameVisible(binding) || !this.#imagePreview) throw new BridgeError('unavailable','not-started');
+      const preview = imagePreview(args);
+      const source = new Client((method, args) => binding.closed
+        ? Promise.reject(new BridgeError('channel-closed','not-started')) : this.#callFrame(binding, method, args));
+      this.#imagePreview(preview, source, binding.view);
+      return null;
+    }
+    if (method === 'ui.open-link') {
+      if (binding.closed || !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
+      if (Object.keys(args).join(',') !== 'url' || typeof args.url !== 'string' || args.url.length > 4096) throw new BridgeError('invalid-request','not-started');
+      let url: URL;
+      try { url = new URL(args.url); } catch { throw new BridgeError('invalid-request','not-started'); }
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new BridgeError('invalid-request','not-started');
+      if (window.confirm(`Open external link?\n${url.href}`)) window.open(url.href, '_blank', 'noopener,noreferrer');
+      return null;
+    }
+    if (method === 'ui.asset-download') {
+      if (binding.closed || !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
+      if (Object.keys(args).sort().join(',') !== 'name,reference' || typeof args.name !== 'string' || !args.name.trim() || args.name.length > 255 || !record(args.reference)) throw new BridgeError('invalid-request','not-started');
+      const r = args.reference;
+      if (Object.keys(r).sort().join(',') !== 'digest,mediaType,size' || typeof r.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(r.digest) || typeof r.size !== 'string' || !/^[1-9][0-9]{0,9}$/.test(r.size) || Number(r.size)>MAX_ASSET_BYTES || typeof r.mediaType !== 'string' || r.mediaType.length>127) throw new BridgeError('invalid-request','not-started');
+      const name = args.name.replace(/[\\/:*?"<>|\p{Cc}]/gu, '_');
+      if (binding.download) throw new BridgeError('limit-exceeded','not-started');
+      if (!window.confirm(`Download ${name} (${(Number(r.size)/1024/1024).toFixed(2)} MiB)?`)) return null;
+      binding.download = { status: 'pending' };
+      void this.#downloadAsset(binding, r as AssetRef, name).then(() => { binding.download = { status: 'ready' }; }, () => { binding.download = { status: 'failed' }; });
+      return null;
+    }
+    if (method === 'ui.asset-download-status') {
+      if (Object.keys(args).length) throw new BridgeError('invalid-request','not-started');
+      const value = binding.download;
+      if (value?.status !== 'pending') binding.download = undefined;
+      return value ?? { status: 'idle' };
+    }
     // Releasing a bound child is idempotent and needs no fresh catalog authority.
     if (method === 'ui.slot.close' || method === 'ui.slot.clear') return this.#slot(binding, method, args, []);
     if (binding.parent) { await this.list(); if (binding.closed) throw new BridgeError('channel-closed', 'not-started'); }
-    if (method === 'ui.navigate') return this.#navigate(binding, args);
+    if(method==='ui.slot.notify'){
+      if(!binding.parent || Object.keys(args).length!==1 || !viewState(args.state))throw new BridgeError('invalid-request','not-started');
+      const owner=binding.parent;
+      const entry=[...owner.slots].find(([,s])=>s.frame===binding.frame);
+      if(!entry||owner.closed||!owner.port)throw new BridgeError('channel-closed','not-started');
+      owner.port.postMessage({v:1,type:'slot-message',slot:entry[0],state:args.state});
+      return null;
+    }
+    if (method === 'ui.open-view') return this.#openView(binding, args);
+    if (method === 'ui.close-view') {
+      if (Object.keys(args).length || binding.parent || !binding.onCloseRequest) throw new BridgeError('invalid-request','not-started');
+      setTimeout(()=>{if(!binding.closed)binding.onCloseRequest?.();},0);
+      return null;
+    }
     if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.open-world', 'ui.create-world', 'ui.theme.set'].includes(method)) {
+    // Geometry updates can only move an existing slot belonging to this binding.
+    // Activation checks still run on mount and during catalog reconciliation.
+    if (method === 'ui.slot.update' && !binding.closed) return this.#slot(binding, method, args, []);
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.world-power', 'ui.configure-world', 'ui.review-delete-world', 'ui.profile.read', 'ui.profile.edit', 'ui.profile.snapshot', 'ui.profile.setup', 'ui.settings.scope', 'ui.theme.list', 'ui.theme.preset', 'ui.theme.select', 'ui.review-update', 'ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set', 'ui.web-runtime.settings', 'ui.web-runtime.apply'].includes(method)) {
       const catalog = await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');
+      if ((method === 'ui.review-update' || method === 'ui.theme.preset' || method === 'ui.web-runtime.apply') && !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
       if (method === 'ui.views') {
         if (Object.keys(args).length) throw new BridgeError('invalid-request', 'not-started');
         return catalog.filter(v => v.worldId === source.worldId);
       }
       if (method.startsWith('ui.slot.')) return this.#slot(binding, method, args, catalog);
       if (!this.#intent) throw new BridgeError('unavailable', 'not-started');
-      return this.#intent(method, args, source);
+      return this.#intent(method, args, source, () => !binding.closed && this.#frameVisible(binding));
     }
     return this.#rpc.request(method, args, binding.channel);
   }
   async #slot(binding: FrameBinding, method: string, args: Record<string, unknown>, catalog: View[]): Promise<null> {
     if (method === 'ui.slot.clear' && !Object.keys(args).length) { await Promise.all([...binding.slots.keys()].map(id => this.#closeSlot(binding, id))); return null; }
-    const allowed = method === 'ui.slot.mount' ? ['slot', 'reference', 'rect', 'state'] : method === 'ui.slot.update' ? ['slot', 'rect'] : method === 'ui.slot.close' ? ['slot'] : [];
+    const allowed = method === 'ui.slot.mount' ? ['slot', 'reference', 'rect', 'clip', 'state'] : method === 'ui.slot.update' ? ['slot', 'rect', 'clip'] : method === 'ui.slot.close' ? ['slot'] : [];
     if (!allowed.length || Object.keys(args).some(key => !allowed.includes(key)) || !asciiId(args.slot)) throw new BridgeError('invalid-request', 'not-started');
     const id = args.slot;
     if (method === 'ui.slot.close') { await this.#closeSlot(binding, id); return null; }
-    const rect = args.rect;
-    if (!record(rect) || Object.keys(rect).sort().join(',') !== 'height,width,x,y' || !Object.values(rect).every(v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 65536) || (rect.width as number) < 0 || (rect.height as number) < 0) throw new BridgeError('invalid-request', 'not-started');
-    const geometry = rect as Rectangle;
+    const validRectangle = (value: unknown): value is Rectangle => record(value) && Object.keys(value).sort().join(',') === 'height,width,x,y' && Object.values(value).every(v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 65536) && (value.width as number) >= 0 && (value.height as number) >= 0;
+    if (!validRectangle(args.rect) || ('clip' in args && !validRectangle(args.clip))) throw new BridgeError('invalid-request', 'not-started');
+    const geometry = args.rect, innerClip = args.clip as Rectangle | undefined;
     if (method === 'ui.slot.update') {
       const slot = binding.slots.get(id); if (!slot) throw new BridgeError('invalid-request', 'not-started');
-      slot.rect = geometry; this.#positionSlot(binding, slot); return null;
+      slot.ownerWidth=binding.frame.clientWidth;slot.ownerHeight=binding.frame.clientHeight;
+      slot.rect = geometry; slot.clip = innerClip; this.#positionSlot(binding, slot); return null;
     }
     if (binding.slots.has(id) || !record(args.reference) || Object.keys(args.reference).sort().join(',') !== 'activation,componentId,instanceId' || !viewState(args.state)) throw new BridgeError('invalid-request', 'not-started');
     const target = catalog.filter(v => v.worldId === binding.view.worldId && v.restoreKey.instanceId === (args.reference as Record<string, unknown>).instanceId && v.restoreKey.componentId === (args.reference as Record<string, unknown>).componentId && v.activation === (args.reference as Record<string, unknown>).activation);
     if (target.length !== 1) throw new BridgeError('unavailable', 'not-started');
-    const box = document.createElement('div'); box.className = 'rtw-view-slot'; box.style.cssText = 'position:fixed;overflow:hidden;display:none;isolation:isolate;';
-    // A Root-owned sibling keeps the consuming extension away from the child's
-    // bootstrap nonce, native channel and MessagePort. Consent stays in its own
-    // later top-layer dialog; the slot is clipped to its parent's viewport.
-    (binding.frame.closest('dialog') ?? document.body).append(box);
-    const slot: Slot = { rect: geometry, box, abort: new AbortController() }; binding.slots.set(id, slot);
+    const host=binding.frame.parentElement;
+    if(!host)throw new BridgeError('unavailable','not-started');
+    // Root owns both siblings. Keeping the slot inside the originating surface
+    // makes its stacking, clipping and visibility identical in every presentation.
+    if(getComputedStyle(host).position==='static')host.style.position='relative';
+    const box=document.createElement('div');box.className='rtw-view-slot';box.style.cssText='position:absolute;z-index:1;overflow:hidden;display:none;isolation:isolate;';
+    host.append(box);
+    const slot: Slot = { ownerWidth:binding.frame.clientWidth,ownerHeight:binding.frame.clientHeight,rect: geometry, clip: innerClip, box, abort: new AbortController() }; binding.slots.set(id, slot);
     this.#scheduleReconcile();
     try {
-      const mounted = await this.mount(target[0].id, box, () => { if (binding.slots.get(id) === slot) { binding.slots.delete(id); box.remove(); binding.port?.postMessage({ v: 1, type: 'slot-closed', slot: id }); } }, args.state, slot.abort.signal);
+      const mounted = await this.mount(target[0],box,{onClosed:()=>{if(binding.slots.get(id)===slot){binding.slots.delete(id);box.remove();binding.port?.postMessage({v:1,type:'slot-closed',slot:id});}},state:args.state,signal:slot.abort.signal});
       if (binding.closed || binding.slots.get(id) !== slot) { await mounted.close(); throw new BridgeError('channel-closed'); }
       slot.close = mounted.close; slot.frame = mounted.frame;
       const child = [...this.#frames].find(b => b.frame === mounted.frame)!; child.parent = binding;
@@ -557,6 +1013,10 @@ export class RootBridge {
     const clip = binding.parent ? binding.frame.parentElement!.getBoundingClientRect() : parent;
     let left = Math.max(0, parent.left, clip.left, intended.left), top = Math.max(0, parent.top, clip.top, intended.top);
     let right = Math.min(innerWidth, parent.right, clip.right, intended.left + rect.width), bottom = Math.min(innerHeight, parent.bottom, clip.bottom, intended.top + rect.height), visible = !!binding.frame.getClientRects().length;
+    if (slot.clip) {
+      left = Math.max(left, parent.left + slot.clip.x); top = Math.max(top, parent.top + slot.clip.y);
+      right = Math.min(right, parent.left + slot.clip.x + slot.clip.width); bottom = Math.min(bottom, parent.top + slot.clip.y + slot.clip.height);
+    }
     for (let element: HTMLElement | null = binding.frame; element; element = element.parentElement) {
       const style = getComputedStyle(element);
       if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') visible = false;
@@ -565,7 +1025,13 @@ export class RootBridge {
       if (/^(hidden|clip|auto|scroll)$/.test(style.overflowY)) { top = Math.max(top, bounds.top + element.clientTop); bottom = Math.min(bottom, bounds.top + element.clientTop + element.clientHeight); }
     }
     const width = Math.max(0, right - left), height = Math.max(0, bottom - top);
-    Object.assign(slot.box.style, { display: width && height && visible ? 'block' : 'none', left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+    const host=slot.box.parentElement;
+    if(!host)return;
+    const anchor=host.getBoundingClientRect();
+    // A pre-resize box can otherwise intercept clicks on newly exposed controls.
+    const resized=slot.ownerWidth!==binding.frame.clientWidth||slot.ownerHeight!==binding.frame.clientHeight;
+    Object.assign(slot.box.style,{display:width&&height&&visible?'block':'none',pointerEvents:resized?'none':'',
+      left:`${left-anchor.left-host.clientLeft+host.scrollLeft}px`,top:`${top-anchor.top-host.clientTop+host.scrollTop}px`,width:`${width}px`,height:`${height}px`});
     if (slot.frame) Object.assign(slot.frame.style, { position: 'absolute', border: '0', left: `${intended.left - left}px`, top: `${intended.top - top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   }
   async #closeSlot(binding: FrameBinding, id: string): Promise<void> {
@@ -581,33 +1047,30 @@ export class RootBridge {
     }, 500);
   }
   async #requestPermissions(binding: FrameBinding, args: Record<string, unknown>): Promise<null> {
-    if (!this.#permissionRequest || Object.keys(args).some(key => !['componentId', 'runtime', 'httpOrigins', 'secretRead'].includes(key)) || typeof args.componentId !== 'string' || !args.componentId || args.componentId.length > 128) throw new BridgeError('invalid-request', 'not-started');
-    const runtime = args.runtime ?? [], httpOrigins = args.httpOrigins ?? [], secretRead = args.secretRead ?? [];
-    for (const list of [runtime, httpOrigins, secretRead]) if (!Array.isArray(list) || list.length > 64 || list.some(v => typeof v !== 'string' || !v || v.length > 2048) || new Set(list).size !== list.length) throw new BridgeError('invalid-request', 'not-started');
-    const request = { componentId: args.componentId, runtime, httpOrigins, secretRead } as PermissionRequest;
-    if (request.runtime.length + request.httpOrigins.length + request.secretRead.length > 64) throw new BridgeError('limit-exceeded', 'not-started');
-    for (const value of request.httpOrigins) {
-      let origin: URL; try { origin = new URL(value); } catch { throw new BridgeError('invalid-request', 'not-started'); }
-      if (origin.protocol !== 'http:' || origin.origin !== value || !(origin.hostname === 'localhost' || origin.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(origin.hostname))) throw new BridgeError('invalid-request', 'not-started');
-    }
+    if (!this.#permissionRequest) throw new BridgeError('invalid-request', 'not-started');
+    const request = permissionReview(args);
+    if (request.components.some(c=>c.builtinAction) && (binding.view.worldId!==null || !this.#frameVisible(binding)))
+      throw new BridgeError('permission-denied','not-started');
     const view = resolveView(binding.view.restoreKey, await this.list());
     if (binding.closed || !view || view.id !== binding.view.id) throw new BridgeError('unavailable', 'not-started');
-    if (!this.#permissionRequest(view, request)) throw new BridgeError('limit-exceeded', 'not-started');
+    binding.permissionLifetime ??= new AbortController();
+    if (!this.#permissionRequest(view, request, binding.permissionLifetime.signal)) throw new BridgeError('limit-exceeded', 'not-started');
     return null;
   }
-  async #navigate(binding: FrameBinding, args: Record<string, unknown>): Promise<null> {
-    if (Object.keys(args).some(key => !['instanceId', 'componentId', 'activation', 'state'].includes(key)) || typeof args.instanceId !== 'string' || typeof args.componentId !== 'string' || !viewState(args.state) || !binding.view.worldId || !this.#navigation) throw new BridgeError('invalid-request', 'not-started');
+  async #openView(binding: FrameBinding, args: Record<string, unknown>): Promise<null> {
+    const request = openViewRequest(args);
     const catalog = await this.list();
-    const source = resolveView(binding.view.restoreKey, catalog);
-    const target = resolveView({ worldId: binding.view.worldId, instanceId: args.instanceId, componentId: args.componentId }, catalog);
-    if (binding.closed || !source || source.id !== binding.view.id || !target || (args.activation !== undefined && args.activation !== target.activation)) throw new BridgeError('unavailable', 'not-started');
-    const handler = this.#navigation; const state = args.state;
-    // Reply before navigation retires the source port. Never transfer its authority.
-    setTimeout(() => { if (!binding.closed && this.#navigation === handler) handler(target, state, source); }, 0);
+    const handler = this.#presentation;
+    if (binding.closed || !handler || (request.presentation === 'dialog' && !this.#frameVisible(binding))) throw new BridgeError('unavailable','not-started');
+    const {source,target} = resolveOpenView(binding.view, request, catalog);
+    const present = handler(target, request, source);
+    // Reply before opening a presentation can retire/remount the source port.
+    setTimeout(() => { if (!binding.closed && this.#presentation === handler) present(); }, 0);
     return null;
   }
   #detach(binding: FrameBinding): void {
     binding.closed = true;
+    binding.permissionLifetime?.abort();
     clearTimeout(binding.bootstrap);
     for (const id of [...binding.slots.keys()]) void this.#closeSlot(binding, id).catch(() => this.disconnect());
     for (const child of this.#frames) if (child.parent === binding) void this.#release(child).catch(() => this.disconnect());
@@ -628,10 +1091,57 @@ export class RootBridge {
       }
     }
   }
-  theme(theme: Theme): void { this.#theme = theme; applyTheme(theme); for (const binding of this.#frames) binding.port?.postMessage({ v: 1, type: 'theme', theme }); }
-  async getLayout(): Promise<unknown> { return this.client.request('ui.layout.get'); }
-  async setLayout(layout: unknown): Promise<unknown> { return this.client.request('ui.layout.set', { layout }); }
-  async resetLayout(): Promise<unknown> { return this.client.request('ui.layout.reset'); }
+  theme(theme: Theme | ResolvedTheme): void {
+    this.#theme = isResolvedTheme(theme) ? theme : resolveTheme(theme);
+    applyTheme(this.#theme); this.#themeRevision++;
+    for (const binding of this.#frames) {
+      binding.frame.style.colorScheme = this.#theme.mode;
+      if (binding.themePending !== undefined) binding.themePending = this.#themeRevision;
+      binding.port?.postMessage({ v: 1, type: 'theme', theme: this.#theme, revision: this.#themeRevision });
+    }
+  }
   async logout(): Promise<void> { try { await this.client.request('session.close'); } finally { forgetSession(); this.disconnect(); } }
-  disconnect(): void { this.#closed = true; clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch); clearTimeout(this.#reconcileTimer); window.removeEventListener('message', this.#receive); for (const binding of this.#frames) this.#detach(binding); this.#socket.close(); this.#rpc.close(); this.client.dispose(); }
+  disconnect(): void { this.#closed = true; this.#localeStop(); clearTimeout(this.#visibilityTimer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#visibilityWatch); clearTimeout(this.#reconcileTimer); window.removeEventListener('message', this.#receive); for (const binding of this.#frames) this.#detach(binding); this.#socket.close(); this.#rpc.close(); this.client.dispose(); }
+}
+
+/** Strict decoding of bounded application JSON, including opaque nested data. */
+export function parseUniqueJson(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  let offset = 0;
+  const space = () => { while (/\s/.test(text[offset] ?? '') && offset < text.length) offset++; };
+  const string = (): string => {
+    const start = offset++;
+    while (offset < text.length) {
+      const ch = text[offset++];
+      if (ch === '\\') offset++;
+      else if (ch === '"') return JSON.parse(text.slice(start, offset)) as string;
+    }
+    throw SyntaxError('invalid JSON string');
+  };
+  const scan = (depth: number): void => {
+    if (depth > 128) throw SyntaxError('JSON nesting limit');
+    space();
+    const ch = text[offset];
+    if (ch === '"') { string(); return; }
+    if (ch === '{') {
+      offset++; space(); const keys = new Set<string>();
+      while (text[offset] !== '}') {
+        space(); const key = string();
+        if (keys.has(key)) throw SyntaxError('duplicate JSON key');
+        keys.add(key); space(); offset++; scan(depth + 1); space();
+        if (text[offset] !== ',') break;
+        offset++;
+      }
+      offset++; return;
+    }
+    if (ch === '[') {
+      offset++; space();
+      while (text[offset] !== ']') {
+        scan(depth + 1); space(); if (text[offset] !== ',') break; offset++;
+      }
+      offset++; return;
+    }
+    while (offset < text.length && !/[\s,\]}]/.test(text[offset])) offset++;
+  };
+  scan(0); return value;
 }

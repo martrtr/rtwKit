@@ -1,0 +1,342 @@
+// Run only with disposable installation files and no relay permissions.
+import { browserSdk } from '../web/bridge/build.mjs';
+import { once } from 'node:events';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawn, execFileSync } from 'node:child_process';
+import { access, appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { installDesktop, openBrowser } from './launcher-fixture.mjs';
+import { eventually, redact } from './browser-driver.mjs';
+
+const root = await mkdtemp(join(tmpdir(), 'rtw-studio-test-'));
+const { core, home, cli, install, runtime, manager } = await installDesktop(root);
+install('settings-ui',{settings:['background-task'],appearance:['background-task']});
+const worlds = Array.from({ length: 2 }, () => /^world = (.+)$/m.exec(cli('world-create'))[1]);
+const checkWorlds = async (digest) => {
+  for (const id of worlds)
+    await eventually(
+      async () => (await readFile(join(home, 'worlds', id, 'composition.toml'), 'utf8')).includes(digest),
+      'World ' + id + ' at ' + digest,
+    );
+};
+const instance = install('studio', {
+  backend: [
+    'background-task',
+    'native-action',
+    'composition-read',
+    'composition-write',
+    'runtime-policy-read',
+    'world-session-read',
+  ],
+  ui: ['background-task', 'asset-read'],
+});
+cli(
+  'native',
+  'grant',
+  instance,
+  'backend',
+  'rtw.project',
+  '--program',
+  process.env.RTW_BINARY,
+  '--timeout-seconds',
+  '120',
+);
+const profile = join(home, 'profiles/baseline.toml');
+await appendFile(
+  profile,
+  '\n[[preferences]]\nscope-id = "host"\ninstance-id = "' +
+    runtime +
+    '"\ncomponent-id = "runtime"\nkey = "rintawa.web.port.v1"\nvalue = "0"\n',
+);
+// This scenario compares and reinstalls old builds from the library.
+await appendFile(profile, `\n[[preferences]]\nscope-id = "host"\ninstance-id = "${manager}"\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n`);
+const project = join(root, 'working-copy-' + 'long-directory-name-'.repeat(8), 'test-project');
+await mkdir(join(project, 'web'), { recursive: true });
+await writeFile(join(project, 'rtw.toml'), 'format=1\ncontent="rintawa.extension@1"\nentry="manifest.toml"\n');
+const manifest =
+  'id="example.probe"\nname="Probe"\nsdk="^0.0"\nversion="0.1.0"\n[[components]]\nid="ui"\nkind="ui"\ntarget="rintawa.runtime.web-bundle@2"\nentry="web-bundle.toml"\n[components.permissions]\nruntime=["background-task"]\n';
+await writeFile(join(project, 'manifest.toml'), manifest);
+await writeFile(join(project, 'package-presentation.json'), JSON.stringify({icon:{path:'icon.png',rendering:'pixelated'}}));
+await writeFile(join(project, 'icon.png'), await readFile('web/ui/src/brand-logo.png'));
+await writeFile(join(project, 'web-bundle.toml'), 'entry="web/index.html"\ntitle="Probe"\nlaunchable=true\n');
+await writeFile(join(project, 'web/bridge.js'), await browserSdk());
+await writeFile(
+  join(project, 'web/main.js'),
+  "import {connectPanel} from './bridge.js';window.client=await connectPanel();",
+);
+const entry = join(project, 'web/index.html');
+await writeFile(entry, '<div class="probe">first</div><script type="module" src="./main.js"></script>');
+const start = () =>
+  spawn(core, ['--home', home, 'run'], {
+    env: { ...process.env, RUST_LOG: 'info' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+let host = start();
+let chrome,
+  cdp,
+  panel,
+  log = '';
+for (const stream of [host.stdout, host.stderr]) stream.on('data', (part) => (log += part));
+try {
+  const url = await eventually(
+    () => /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(log)?.[1],
+    'Host launch',
+    60000,
+  );
+  ({ chrome, cdp } = await openBrowser(root));
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1360,
+    height: 860,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  cdp.rootFrame = (await cdp.call('Page.navigate', { url })).frameId;
+  await cdp.waitShell();
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio');
+  // Replacing a live extension can recreate the Manage frame and invalidate
+  // the old Chromium execution context. Read the currently visible panel.
+  const waitSelected = () => eventually(async () => {
+    const current = (await cdp.panelContexts('.studio'))[0];
+    if (!current || !(await cdp.body(current).catch(() => '')).includes('Build selected')) return false;
+    panel = current;
+    return true;
+  }, 'selected Studio build');
+  const click = (text) => cdp.click(text, panel);
+  const openProbe = async () => {
+    await cdp.click('Workspace controls');
+    await cdp.click('Probe');
+  };
+  await click('Add project');
+  await cdp.setInput('.folder', project, panel);
+  await click('Find packages');
+  await cdp.waitText('Trust and build', panel);
+  await eventually(
+    () => cdp.evaluate('document.querySelectorAll("dialog [data-scope]:enabled").length===3', panel),
+    'available scopes',
+  );
+  await cdp.evaluate(`document.querySelector('dialog [data-scope="host"]').click()`, panel);
+  assert.equal(await cdp.evaluate('document.querySelectorAll("dialog [data-scope]:checked").length', panel), 0);
+  await click('Trust and build');
+  await cdp.waitText('Saved to the library', panel);
+  assert.doesNotMatch(cli('list'), /example\.probe/);
+  const destinations = ['host', ...worlds.map((id) => 'world:' + id)];
+  for (const scope of destinations) {
+    const checkbox = `.studio main [data-scope="${scope}"]`;
+    await eventually(
+      () => cdp.evaluate(`!document.querySelector('${checkbox}')?.disabled && !!document.querySelector('${checkbox}')`, panel),
+      'destination enabled',
+    );
+    await cdp.evaluate(`document.querySelector('${checkbox}').click()`, panel, true);
+    await eventually(
+      () => cdp.evaluate(`document.querySelector('${checkbox}').checked`, panel),
+      'destination selected',
+    );
+  }
+  for (let i = 0; i <= worlds.length; i++) {
+    await click('Apply and follow');
+    await cdp.waitText('Allow all additional permissions');
+    await cdp.evaluate('document.querySelector(".update-consent input").click()');
+    await cdp.click('Install');
+    await eventually(
+      async () => await cdp.evaluate(`document.querySelectorAll('.apply').length===${worlds.length - i}`, panel),
+      'confirmed destination',
+    );
+  }
+  await waitSelected();
+  const selected = async () =>
+    /subject = "example.probe"[\s\S]*?artifact = "(sha256:\w+)"/.exec(await readFile(profile, 'utf8'))?.[1];
+  const first = await selected();
+  assert.ok(first);
+  await checkWorlds(first);
+  await eventually(
+    () => cdp.evaluate('document.querySelectorAll(".studio .package-icon img[style*=pixelated]").length===2',panel),
+    'package icon in Studio sidebar and heading',
+  );
+  await openProbe();
+  const firstView = await eventually(async () => (await cdp.panelContexts('.probe'))[0], 'running first build');
+  await cdp.waitText('first', firstView);
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after opening the first build');
+  await writeFile(entry, '<div class="probe">second</div><script type="module" src="./main.js"></script>');
+  // Batch builds must leave even followed instances untouched until approval.
+  await click('Rebuild all and restart');
+  await cdp.waitText('Review updates');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".selection-group").length'), 3);
+  await cdp.click('Cancel');
+  await cdp.waitText('Review builds', panel);
+  assert.equal(await selected(), first);
+  await checkWorlds(first);
+  await click('Rebuild');
+  const changed = async (before) =>
+    eventually(
+      async () => {
+        const digest = await selected();
+        return digest !== before && digest;
+      },
+      'updated selection',
+      10000,
+    );
+  const second = await changed(first);
+  await checkWorlds(second);
+  await waitSelected();
+  await openProbe();
+  const secondView = await eventually(async () => (await cdp.panelContexts('.probe')).find(
+    (candidate) => candidate.id !== firstView.id || candidate.sessionId !== firstView.sessionId,
+  ), 'replacement view');
+  await cdp.waitText('second', secondView);
+  assert.equal(host.exitCode, null);
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after opening the rebuilt view');
+  await eventually(() => cdp.evaluate(`(() => {
+    const watch = document.querySelector(".watch:enabled");
+    if (!watch) return false;
+    watch.click();
+    return true;
+  })()`, panel), 'watch control ready');
+  await eventually(async () => (await readFile(profile, 'utf8')).includes('"watch":true'), 'watch');
+  await writeFile(join(project, 'manifest.toml'), 'invalid');
+  await cdp.waitText('Check build', panel);
+  await eventually(() => cdp.evaluate('document.querySelector(".build-details pre")?.textContent.includes("manifest")', panel), 'compiler details');
+  assert.equal(await selected(), second);
+  await writeFile(join(project, 'manifest.toml'), manifest);
+  await writeFile(entry, '<div class="probe">third</div><script type="module" src="./main.js"></script>');
+  const third = await changed(second);
+  await checkWorlds(third);
+  await waitSelected();
+  console.log('Studio rebuilt and selected three builds across General and two Worlds');
+  // Check reflow as the effective viewport width decreases.
+  for (const width of [1360, 900, 520, 360, 280]) {
+    await cdp.call('Emulation.setDeviceMetricsOverride', {
+      width, height: 860, deviceScaleFactor: 1, mobile: false,
+    });
+    await eventually(async () => {
+      const current = (await cdp.panelContexts('.studio'))[0];
+      if (!current) return false;
+      return cdp.evaluate(`(() => {
+      const studio = document.querySelector('.studio');
+      if (!studio || studio.clientWidth > ${width}) return false;
+      const nodes = [document.documentElement, studio, ...studio.querySelectorAll('aside, nav, main, .destinations')];
+      return nodes.every(node => node.scrollWidth <= node.clientWidth + 1);
+    })()`, current).catch(() => false);
+    }, 'Studio fits ' + width);
+  }
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1360, height: 860, deviceScaleFactor: 1, mobile: false,
+  });
+  await waitSelected();
+  console.log('Studio fits viewports from 280px to 1360px');
+  if (process.env.STUDIO_SCREENSHOT)
+    await writeFile(
+      process.env.STUDIO_SCREENSHOT,
+      Buffer.from((await cdp.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+  await click('Hub');
+  await cdp.setInput('.hub-root', root, panel);
+  await cdp.setInput('.hub-id', 'example/probe', panel);
+  await click('Open or create');
+  await cdp.waitText('Display name', panel);
+  await cdp.setInput('[name=summary]', 'Test build', panel);
+  await cdp.setInput('[name=license]', 'MIT', panel);
+  await click('Check and save locally');
+  await cdp.waitText('Card verified', panel);
+  assert.equal(JSON.parse(await readFile(join(root, 'items/example/probe/hub.json'), 'utf8')).package.digest, third);
+  await cdp.setInput('[name=summary]', 'Updated summary', panel);
+  await click('Check and save locally');
+  await eventually(
+    async () =>
+      JSON.parse(await readFile(join(root, 'items/example/probe/hub.json'), 'utf8')).summary === 'Updated summary',
+    'edit listing',
+  );
+  await cdp.manageSection('Packages');
+  const pm = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'Packages');
+  await cdp.waitText('Probe', pm);
+  await eventually(
+    () =>
+      cdp.evaluate(
+        `(()=>{
+    const rows=[...document.querySelectorAll('[data-package-key="package:example.probe"]')];
+    const digests=rows[0]?.dataset.archiveDigests.split(' ')??[];
+    return rows.length===1&&digests.includes('${third}')&&digests.includes('${second}');
+  })()`,
+        pm,
+      ),
+    'same-ID builds grouped in Packages',
+  );
+  await cdp.evaluate(`document.querySelector('[data-package-key="package:example.probe"]').click()`, pm);
+  await eventually(() => cdp.evaluate(`(() => {
+    const details = document.querySelector('.package-details > details');
+    if (!details) return false;
+    details.open = true;
+    return true;
+  })()`, pm), 'package details open');
+  await cdp.waitText('Local build', pm);
+  await cdp.click('Close dialog', pm);
+  await openProbe();
+  const probe = await eventually(async () => (await cdp.panelContexts('.probe'))[0], 'Probe');
+  await cdp.waitText('third', probe);
+  // Startup applies a build without opening the development panel.
+  chrome.kill();
+  chrome = null;
+  const stop = once(host, 'exit');
+  host.kill('SIGINT');
+  await stop;
+  await writeFile(entry, 'fourth');
+  host = start();
+  cdp = null;
+  const fourth = await changed(third);
+  await checkWorlds(fourth);
+  await writeFile(
+    join(project, 'manifest.toml'),
+    manifest.replace('"background-task"', '"background-task","asset-read"'),
+  );
+  const expected = join(root, 'additional.rtw');
+  execFileSync(process.env.RTW_BINARY, ['build', project, '--out', expected]);
+  const hash = createHash('sha256')
+    .update(await readFile(expected))
+    .digest('hex');
+  await eventually(
+    () =>
+      access(join(home, 'artifacts/sha256', hash + '.rtw')).then(
+        () => true,
+        () => false,
+      ),
+    'new permissions reached the library',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(await selected(), fourth);
+  // Simulate an external selection. A subsequent startup must not take it back.
+  const stopAgain = once(host, 'exit');
+  host.kill('SIGINT');
+  await stopAgain;
+  cli('install', join(root, 'items/example/probe/package.rtw'));
+  assert.equal(await selected(), third);
+  await writeFile(join(project, 'manifest.toml'), manifest);
+  await writeFile(entry, 'another version');
+  const other = join(root, 'other.rtw');
+  execFileSync(process.env.RTW_BINARY, ['build', project, '--out', other]);
+  const otherHash = createHash('sha256')
+    .update(await readFile(other))
+    .digest('hex');
+  host = start();
+  await eventually(
+    () =>
+      access(join(home, 'artifacts/sha256', otherHash + '.rtw')).then(
+        () => true,
+        () => false,
+      ),
+    'build after external selection',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(await selected(), third);
+  await checkWorlds('sha256:' + otherHash);
+  console.log('Studio smoke passed');
+} catch (error) {
+  console.error(root, redact(log.slice(-1800)), await cdp?.body(), await cdp?.body(panel).catch(() => ''));
+  throw error;
+} finally {
+  chrome?.kill();
+  host.kill('SIGINT');
+}

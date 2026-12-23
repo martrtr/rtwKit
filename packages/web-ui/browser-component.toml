@@ -1,0 +1,7 @@
+
+[[components]]
+id = "browser"
+kind = "runtime"
+target = "rintawa.runtime.native@1"
+entry = "browser.toml"
+required = false

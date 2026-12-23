@@ -1,0 +1,6 @@
+entry = "web/index.html"
+title = "Translator"
+launchable = false
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"keywords":["translation","перевод","язык"],"id":"translator","title":"Translator","order":25,"translations":{"ru":"Переводчик","de":"Übersetzer","fr":"Traducteur","es":"Traductor","pt-BR":"Tradutor","zh-Hans":"翻译","ja":"翻訳"},"icon":"globe","profileLink":true,"summary":{"label":"Languages and services","translations":{"ru":"Языки и сервисы"}}}'

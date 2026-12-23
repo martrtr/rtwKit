@@ -7,20 +7,43 @@
 #![warn(missing_docs, rustdoc::broken_intra_doc_links)]
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 /// Service contract ID consumed by Narrator-like ordinary packages.
 pub const INFERENCE_CONTRACT_ID: &str = "rintawa.inference.text";
 /// Major version of the text inference service.
-pub const INFERENCE_CONTRACT_VERSION: u32 = 1;
-/// Maximum encoded request or response across one service call.
-pub const MAX_INFERENCE_MESSAGE_BYTES: usize = 256 * 1024;
+pub const INFERENCE_CONTRACT_VERSION: u32 = 2;
+/// Maximum encoded prompt messages carried by an ephemeral resource reference.
+/// This is separate from the small execution wire envelope and host broker quotas.
+pub const MAX_PROMPT_RESOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum number of user-visible model input messages.
-pub const MAX_INFERENCE_MESSAGES: usize = 64;
+pub const MAX_INFERENCE_MESSAGES: usize = 32768;
 /// Maximum UTF-8 bytes in one message.
-pub const MAX_INFERENCE_CONTENT_BYTES: usize = 32 * 1024;
+pub const MAX_INFERENCE_CONTENT_BYTES: usize = MAX_PROMPT_RESOURCE_BYTES;
+/// Maximum encoded consumer-owned structured response schema.
+pub const MAX_RESPONSE_SCHEMA_BYTES: usize = 8 * 1024;
 /// Maximum streamed text bytes per request.
 pub const MAX_INFERENCE_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Heuristic prompt token estimate (not a provider tokenizer). ASCII
+/// alphanumeric/space runs average four bytes per token; punctuation and
+/// non-ASCII Unicode scalars each cost one estimated token.
+pub fn estimated_tokens(text: &str) -> usize {
+    let mut total = 0usize;
+    let mut ascii = 0usize;
+    // UTF-8 is valid; continuation bytes don't introduce another scalar.
+    // Keep the common ASCII path independent of Unicode decoding.
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || b == b' ' || b == b'\t' {
+            ascii += 1;
+        } else if b & 0xc0 != 0x80 {
+            total += ascii.div_ceil(4) + 1;
+            ascii = 0;
+        }
+    }
+    total + ascii.div_ceil(4)
+}
 
 /// A role understood by the neutral text generation contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,32 +85,16 @@ pub enum InferenceRequest {
         max_output_tokens: Option<u32>,
         /// Optional sampling temperature (0.0 to 2.0).
         temperature: Option<f32>,
+        /// Consumer-owned JSON Schema object requiring structured output; null means text.
+        #[serde(deserialize_with = "required_response_schema")]
+        response_schema: Option<Value>,
     },
 }
 
-/// Provider's description or immediate status of a request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum InferenceResponse {
-    /// Provider capabilities for negotiation before text generation.
-    Capabilities {
-        /// Provider implementation key.
-        backend: String,
-        /// Whether model selection is supported.
-        selectable_model: bool,
-        /// Whether text is delivered incrementally through an async operation.
-        streaming: bool,
-    },
-    /// Request accepted. Only the authenticated service caller may poll this token.
-    Accepted {
-        /// Opaque Host-issued caller-bound observer token.
-        observer_token: String,
-    },
-    /// Invalid/unavailable configuration or request.
-    Rejected {
-        /// Bounded, redacted user-facing reason.
-        reason: String,
-    },
+fn required_response_schema<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 /// Typed provisional data chunks inside ordered async-operation events.
@@ -109,6 +116,8 @@ pub struct InferenceUsage {
     pub input_tokens: u64,
     /// Generated tokens counted by the provider.
     pub output_tokens: u64,
+    /// Prompt tokens covered by provider-reported cache; absent means unknown.
+    pub cached_input_tokens: Option<u64>,
 }
 
 /// Small final summary used as async-operation terminal bytes.
@@ -134,49 +143,20 @@ pub enum InferenceCodecError {
     Invalid,
 }
 
-/// Encodes one service message under the protocol size limit.
-pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, InferenceCodecError> {
-    let bytes = serde_json::to_vec(message).map_err(|_| InferenceCodecError::Invalid)?;
-    if bytes.len() > MAX_INFERENCE_MESSAGE_BYTES {
-        return Err(InferenceCodecError::TooLarge);
-    }
-    Ok(bytes)
-}
-
-/// Decodes and validates one request.
-pub fn decode_request(payload: &[u8]) -> Result<InferenceRequest, InferenceCodecError> {
-    if payload.len() > MAX_INFERENCE_MESSAGE_BYTES {
-        return Err(InferenceCodecError::TooLarge);
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|_| InferenceCodecError::Invalid)?;
-    let fields = value.as_object().ok_or(InferenceCodecError::Invalid)?;
-    let allowed: &[&str] = match fields.get("action").and_then(serde_json::Value::as_str) {
-        Some("describe") => &["action"],
-        Some("generate") => &[
-            "action",
-            "model",
-            "messages",
-            "max_output_tokens",
-            "temperature",
-        ],
-        _ => return Err(InferenceCodecError::Invalid),
-    };
-    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
+/// Validate transport bounds and the root schema kind, not JSON Schema semantics.
+/// Unsupported schema dialects are rejected by the provider, never retried as prose.
+pub fn validate_response_schema(schema: &Value) -> Result<(), InferenceCodecError> {
+    if !schema.is_object() || schema["type"] != "object" {
         return Err(InferenceCodecError::Invalid);
     }
-    let request: InferenceRequest =
-        serde_json::from_value(value).map_err(|_| InferenceCodecError::Invalid)?;
-    request.validate()?;
-    Ok(request)
-}
-
-/// Decodes one provider service response.
-pub fn decode_response(payload: &[u8]) -> Result<InferenceResponse, InferenceCodecError> {
-    if payload.len() > MAX_INFERENCE_MESSAGE_BYTES {
+    if serde_json::to_vec(schema)
+        .map_err(|_| InferenceCodecError::Invalid)?
+        .len()
+        > MAX_RESPONSE_SCHEMA_BYTES
+    {
         return Err(InferenceCodecError::TooLarge);
     }
-    serde_json::from_slice(payload).map_err(|_| InferenceCodecError::Invalid)
+    Ok(())
 }
 
 impl InferenceRequest {
@@ -187,6 +167,7 @@ impl InferenceRequest {
             messages,
             max_output_tokens,
             temperature,
+            response_schema,
         } = self
         else {
             return Ok(());
@@ -196,10 +177,13 @@ impl InferenceRequest {
             || model
                 .as_ref()
                 .is_some_and(|name| name.trim().is_empty() || name.len() > 160)
-            || max_output_tokens.is_some_and(|limit| limit == 0 || limit > 8192)
+            || max_output_tokens.is_some_and(|limit| limit == 0 || limit > 2_147_483_647)
             || temperature.is_some_and(|value| !value.is_finite() || !(0.0..=2.0).contains(&value))
         {
             return Err(InferenceCodecError::Invalid);
+        }
+        if let Some(schema) = response_schema {
+            validate_response_schema(schema)?;
         }
         let mut total = 0usize;
         for message in messages {
@@ -207,7 +191,7 @@ impl InferenceRequest {
                 return Err(InferenceCodecError::Invalid);
             }
             total = total.saturating_add(message.content.len());
-            if total > MAX_INFERENCE_MESSAGE_BYTES {
+            if total > MAX_PROMPT_RESOURCE_BYTES {
                 return Err(InferenceCodecError::TooLarge);
             }
         }
@@ -219,6 +203,26 @@ impl InferenceRequest {
 mod tests {
     use super::*;
 
+    #[test]
+    fn byte_estimator_matches_scalar_reference() {
+        let source = "ASCII 123\t words. punctuation!!! 中文 русский 🦀 é e\u{301}\n\u{0}";
+        fn reference(text: &str) -> usize {
+            let (mut count, mut ascii) = (0usize, 0usize);
+            for c in text.chars() {
+                if c.is_ascii_alphanumeric() || matches!(c, ' ' | '\t') {
+                    ascii += 1;
+                } else {
+                    count += ascii.div_ceil(4) + 1;
+                    ascii = 0;
+                }
+            }
+            count + ascii.div_ceil(4)
+        }
+        for end in source.char_indices().map(|(i, _)| i).chain([source.len()]) {
+            assert_eq!(estimated_tokens(&source[..end]), reference(&source[..end]));
+        }
+    }
+
     fn valid() -> InferenceRequest {
         InferenceRequest::Generate {
             model: Some(String::from("test-model")),
@@ -228,24 +232,37 @@ mod tests {
             }],
             max_output_tokens: Some(64),
             temperature: Some(0.7),
+            response_schema: None,
         }
     }
 
     #[test]
-    fn should_roundtrip_bounded_generate_request() {
-        let encoded = encode(&valid()).unwrap();
-        assert_eq!(decode_request(&encoded).unwrap(), valid());
-    }
-
-    #[test]
-    fn should_reject_unbounded_or_unrecognized_input() {
-        for bad in [
-            br#"{"action":"generate","model":null,"messages":[],"max_output_tokens":null,"temperature":null}"#.as_slice(),
-            br#"{"action":"describe","ignored":true}"#.as_slice(),
-            br#"{"action":"generate","model":null,"messages":[{"role":"user","content":"x","extra":"y"}],"max_output_tokens":0,"temperature":null}"#.as_slice(),
+    fn response_schema_requires_bounded_object_root() {
+        use serde_json::json;
+        assert!(validate_response_schema(&json!({"type":"object","properties":{}})).is_ok());
+        for schema in [
+            json!(null),
+            json!([]),
+            json!({"type":"array"}),
+            json!({"type":"object","description":"x".repeat(MAX_RESPONSE_SCHEMA_BYTES)}),
         ] {
-            assert!(decode_request(bad).is_err());
+            assert!(validate_response_schema(&schema).is_err());
         }
+        let mut wire = serde_json::to_value(valid()).unwrap();
+        wire.as_object_mut().unwrap().remove("response_schema");
+        assert!(serde_json::from_value::<InferenceRequest>(wire).is_err());
+        let mut request = valid();
+        if let InferenceRequest::Generate {
+            response_schema, ..
+        } = &mut request
+        {
+            *response_schema = Some(json!({"type":"array"}));
+        }
+        assert_eq!(request.validate(), Err(InferenceCodecError::Invalid));
+    }
+
+    #[test]
+    fn should_reject_unbounded_input() {
         let mut wrong = valid();
         if let InferenceRequest::Generate { messages, .. } = &mut wrong {
             messages[0].content = "z".repeat(MAX_INFERENCE_CONTENT_BYTES + 1);
@@ -261,4 +278,43 @@ mod tests {
         }
         assert_eq!(request.validate(), Err(InferenceCodecError::Invalid));
     }
+}
+
+/// Cooperative client for a selected text inference provider.
+#[cfg(target_arch = "wasm32")]
+pub mod guest_operation;
+
+/// Text inference operations over the generic execution-call protocol.
+pub mod execution;
+
+use uuid::Uuid;
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Per-request overrides. Omitted fields follow the selected provider.
+pub struct ModelChoice {
+    #[serde(default, deserialize_with = "canonical_optional_uuid")]
+    /// Stable connection identifier.
+    pub connection_id: Option<Uuid>,
+    /// Optional explicit model identifier.
+    pub model: Option<String>,
+}
+impl ModelChoice {
+    /// Whether the model identifier fits the inference wire contract.
+    pub fn valid(&self) -> bool {
+        self.model.as_ref().is_none_or(|model| {
+            !model.trim().is_empty() && model.len() <= 160 && !model.chars().any(char::is_control)
+        })
+    }
+}
+fn canonical_optional_uuid<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Uuid>, D::Error> {
+    let s = Option::<String>::deserialize(d)?;
+    s.map(|s| {
+        s.parse::<Uuid>()
+            .ok()
+            .filter(|u| u.to_string() == s)
+            .ok_or_else(|| serde::de::Error::custom("canonical UUID required"))
+    })
+    .transpose()
 }

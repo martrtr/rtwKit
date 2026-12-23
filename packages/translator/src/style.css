@@ -1,0 +1,17 @@
+.translator>header,.translator footer,.connection,.option,output {
+  display:flex;align-items:center;gap:10px;min-width:0;
+}
+.translator>header,.translator footer,.translator article {flex-wrap:wrap}
+.translator>header>div,.translator footer .icon-button {margin-inline-end:auto}
+.translator article[data-primary=true] {background:var(--rtw-selected)}
+.connection {flex:1 1 220px;text-align:start}
+.connection>span+span {flex:1;min-width:0;overflow-wrap:anywhere}
+.connection>svg {flex:none}
+output,.translator em {color:var(--rtw-accent);overflow-wrap:anywhere}
+.translator em {font-style:normal;font-size:14px;margin-inline-start:8px}
+.mark img {width:28px;height:28px;object-fit:contain}
+.mark[data-provider=libre] {background:#29384c}
+.picker>div {display:grid;gap:5px}
+.picker .rtw-button {justify-content:start;padding:12px}
+.editor label:not(.option) {display:grid;gap:6px;font-size:14px;font-weight:610}
+.translator footer {justify-content:end}

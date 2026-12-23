@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Check native World composition and seed bindings without a running Core."""
+
+from pathlib import Path
+import importlib.util
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from roleplay_seed import ROOT, execution_properties
+
+source = Path(__file__).with_name("build-roleplay-template.py")
+spec = importlib.util.spec_from_file_location("build_roleplay_template", source)
+template = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(template)
+
+
+class RoleplayTemplateTest(unittest.TestCase):
+    def test_atlas_does_not_add_automatic_introductions(self):
+        for slots in (set(), {"world-atlas"}):
+            data = {key: value for _, _, key, value in execution_properties(slots)}
+            self.assertNotIn("introductions", data["rintawa.chat.execution@1"]["config"])
+
+    def test_expression_binding_and_acl_with_initiative(self):
+        for opts, operation, schema in [
+            ({}, "finalize", "rintawa.output.request@1"),
+            ({"character_expressions": True}, "publish-expression", "rintawa.output.expression@1"),
+            ({"custom_expressions": ["wave", "wave"]}, "publish-expression", "rintawa.output.expression@1"),
+        ]:
+            rows = execution_properties({"events","initiative"}, ("chat","ui"), **opts)
+            data = {key:value for _, _, key, value in rows}
+            config = data["rintawa.chat.execution@1"]["config"]
+            self.assertEqual(config.get("characterExpressions", False), bool(opts))
+            self.assertEqual(config.get("customExpressions"), ["wave"] if "custom_expressions" in opts else None)
+            output = next(b for b in data["rintawa.execution.profile@2"]["bindings"] if b["key"] == "output")
+            self.assertEqual(output["operations"], [operation])
+            self.assertEqual(output["inputSchema"], schema)
+            acl = data["rintawa.chat.admission@1"]["entries"]
+            self.assertEqual(next(r for r in acl if r["subject"]["instanceId"] == "execution")["operations"],
+                             ["capture","page","revalidate",operation])
+            self.assertTrue(any(b["binding"] == "events" for b in config["context"]))
+        with self.assertRaises(ValueError):
+            execution_properties(set(), custom_expressions=["bad tag"])
+
+    def test_optional_autonomous_turns(self):
+        def properties(extra, adapter=None):
+            return {key: data for _, _, key, data in execution_properties({"chat", "scenes"} | extra, adapter)}
+        stock = properties(set())
+        self.assertNotIn("rintawa.events.admission@1", stock)
+        events = properties({"events"})
+        self.assertNotIn("rintawa.initiative.admission@1", events)
+        self.assertEqual(events["rintawa.events.admission@1"]["entries"], [
+            {"subject": {"instanceId": "execution", "componentId": "backend"}, "operations": ["collect", "revalidate"]}])
+        both = {"events", "initiative"}
+        self.assertEqual(properties(both)["rintawa.initiative.admission@1"]["entries"], [])
+        configured = properties(both, ("chat", "ui"))
+        self.assertEqual(configured["rintawa.initiative.admission@1"]["entries"], [
+            {"subject": {"instanceId": "chat", "componentId": "ui"}, "operations": ["arm", "status", "disarm"]}])
+        self.assertIn({"subject":{"instanceId":"initiative","componentId":"backend"},"operations":["begin"]},
+                      configured["rintawa.execution.admission@1"]["entries"])
+        facts = next(x for x in configured["rintawa.chat.execution@1"]["config"]["context"] if x["binding"] == "events")
+        self.assertEqual(facts["phase"], "output")
+        self.assertFalse(facts["required"])
+        self.assertTrue(facts["projection"]["subjects"])
+
+    def test_translation_without_atlas(self):
+        values = {key: data for _, _, key, data in execution_properties({"chat", "scenes", "translator", "narrator"})}
+        self.assertEqual(values["rintawa.translation.admission@1"]["entries"], [
+            {"subject": {"instanceId": "narrator", "componentId": "ui"}, "operations": ["begin-translate"]}])
+
+    def test_native_composition_and_seed(self):
+        names = template.SOURCES + tuple(
+            (slug, f"rintawa.rtwkit.{slug}")
+            for slug in ("world-atlas", "memory", "scenes")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            for slug, package_id in names:
+                components = ["backend"] if slug != "settings-ui" else ["settings", "appearance"]
+                if slug in ("chat", "character", "narrator", "world-atlas", "memory", "scenes"):
+                    components.append("ui")
+                if slug in ("ai-provider", "execution", "translator"):
+                    components.append("settings")
+                if slug == "web-runtime":
+                    components = ["runtime"]
+                body = [f'id = "{package_id}"', 'version = "0.1.0"']
+                for component in components:
+                    target = "rintawa.runtime.wasm-component@1" if component in ("backend", "runtime") else "rintawa.runtime.web-bundle@2"
+                    body.extend(("[[components]]", f'id = "{component}"', f'target = "{target}"', '[components.permissions]', 'runtime = ["background-task"]'))
+                with zipfile.ZipFile(artifacts / f"{slug}.rtw", "w") as archive:
+                    archive.writestr("rtw.toml", 'format = 1\ncontent = "rintawa.extension@1"\nentry = "manifest.toml"\n')
+                    archive.writestr("manifest.toml", "\n".join(body) + "\n")
+
+            with patch.object(template, "make_seed", return_value=b"seed"):
+                document, files = template.descriptor(artifacts, True, True, True)
+
+        self.assertEqual(document["entry"], {"slot": "narrator", "componentId": "ui"})
+        self.assertEqual(files["seed.sqlite"], b"seed")
+        slots = {row["slot"] for row in document["components"]}
+        self.assertIn("execution", slots)
+        self.assertIn("tavern", slots)
+        self.assertEqual(slots, {slug for slug, _ in names} - {"web-runtime"})
+        self.assertNotIn("extensions/dice.rtw", files)
+        self.assertNotIn("extensions/package-manager.rtw", files)
+        composition = document["composition"]
+        self.assertIn({"slot":"execution","componentId":"settings","permission":"background-task"},composition["requestedGrants"])
+        self.assertNotIn({"slot": "package-manager", "componentId": "ui", "permission": "background-task"}, composition["requestedGrants"])
+        for key in ("preferredProviders", "authoritativeProviders"):
+            self.assertFalse(any(row["provider"]["slot"] in {"package-manager"} for row in composition[key]))
+        selected = {row["contractId"]: row for row in composition["preferredProviders"]}
+        self.assertEqual(selected["rintawa.roleplay.workflow"], {
+            "contractId": "rintawa.roleplay.workflow", "contractVersion": 2,
+            "provider": {"slot": "narrator", "componentId": "backend"}})
+        self.assertEqual(selected["rintawa.character"]["contractVersion"], 2)
+        self.assertEqual(selected["rintawa.execution"]["contractVersion"], 3)
+        self.assertEqual(selected["rintawa.inference.text"]["contractVersion"], 2)
+        self.assertNotIn("rintawa.world-setup.source", selected)  # Multiple source adapters.
+        points = {row["point"]: row["provider"]["slot"] for row in composition["authoritativeProviders"]}
+        self.assertEqual(points["rintawa/roleplay/v2"], "narrator")
+        self.assertEqual(points["rintawa/character/v2"], "character")
+        self.assertNotIn("rintawa/character/v1", points)
+
+        values = {(slot, item, key): data for slot, item, key, data in execution_properties(slots)}
+        setup = values["narrator", ROOT, "rintawa.narrator.setup@1"]
+        self.assertEqual((setup["phase"], setup["revision"]), ("draft", "0"))
+        self.assertEqual(setup["assets"], [])
+        profile = next(data for (slot, _, key), data in values.items() if key == "rintawa.execution.profile@2")
+        inference = next(row for row in profile["bindings"] if row["key"] == "inference")
+        self.assertEqual(inference["target"]["contract"], {"id":"rintawa.inference.text","version":2})
+        self.assertEqual(inference["inputSchema"], "rintawa.inference.request@3")
+        self.assertEqual(inference["outputSchema"], "rintawa.inference.result@1")
+        candidates = next(row for row in profile["bindings"] if row["key"] == "character-candidates")
+        self.assertEqual(candidates["target"]["contract"], {"id": "rintawa.character", "version": 2})
+        config = values["chat", ROOT, "rintawa.chat.execution@1"]["config"]
+        preset = next(row for row in profile["bindings"] if row["key"] == config["preset"])
+        self.assertEqual(preset["target"], inference["target"])
+        self.assertEqual(preset["operations"], ["active-preset"])
+        self.assertEqual(preset["effect"], "read")
+        self.assertEqual(preset["outputSchema"], "rintawa.inference.preset@1")
+        direction = next(row for row in profile["bindings"] if row["key"] == "character-direction")
+        self.assertEqual(direction["target"], candidates["target"])
+        direction_context = next(row for row in config["context"] if row["binding"] == "character-direction")
+        self.assertEqual(direction_context["minEligibleSubjects"], 2)
+        self.assertNotIn("minEligibleSubjects", next(row for row in config["context"] if row["binding"] == "character-output"))
+        self.assertGreaterEqual(profile["limits"]["steps"], 128)
+        self.assertEqual(profile["limits"]["deadlineMillis"], 900000)
+        self.assertEqual(values["chat", ROOT, "rintawa.chat.execution@1"]["config"]["maxOutputs"], 3)
+        self.assertEqual(values["memory", ROOT, "rintawa.memory.enrollment-policy@2"], {"revision":"1","enabled":True})
+        provider_acl = values["ai-provider", ROOT, "rintawa.ai-provider.admission@2"]["entries"]
+        self.assertEqual(points["rintawa/translation/v1"], "translator")
+        self.assertEqual(values["translator", ROOT, "rintawa.translation.admission@1"]["entries"],
+                         [{"subject": {"instanceId": slot, "componentId": "ui"}, "operations": ["begin-translate"]}
+                          for slot in ("narrator", "world-atlas")])
+        self.assertIn({"target": {"instanceId": "ai-provider", "componentId": "backend"},
+                       "subject": {"instanceId": "translator", "componentId": "backend"},
+                       "operations": ["generate"]}, provider_acl)
+        self.assertIn({"target": {"instanceId": "ai-provider", "componentId": "backend"},
+                       "subject": {"instanceId": "translator", "componentId": "settings"},
+                       "operations": ["model-options"]}, provider_acl)
+        ui_access = {row["subject"]["instanceId"]: row["operations"] for row in provider_acl
+                     if row["subject"]["componentId"] == "ui"}
+        self.assertEqual(ui_access, {slot: ["generate"] for slot in ("character", "world-atlas", "narrator")})
+        memory_acl=values["memory", ROOT, "rintawa.memory.admission@1"]["entries"]
+        self.assertIn({"subject": {"instanceId": "narrator", "componentId": "backend"},
+                       "operations": ["begin-ensure-enrichment"]}, memory_acl)
+        self.assertTrue(any("get-enrollment-policy" in row["operations"] and "begin-set-enrollment-policy" in row["operations"] for row in memory_acl))
+        atlas_acl = values["world-atlas", ROOT, "rintawa.world-atlas.admission@1"]["entries"]
+        self.assertEqual([row["subject"] for row in atlas_acl if "begin-remove-lore" in row["operations"]],
+                         [{"instanceId":"world-atlas","componentId":"ui"}])
+        self.assertFalse(any("scene" in op for row in atlas_acl for op in row["operations"]))
+        chat_acl = values["chat", ROOT, "rintawa.chat.admission@1"]["entries"]
+        narrator = next(row for row in chat_acl if row["subject"]["instanceId"] == "narrator")
+        self.assertIn("begin-ensure-fork", narrator["operations"])
+        narrator_acl = values["narrator", ROOT, "rintawa.narrator.admission@1"]["entries"]
+        runner = next(row for row in narrator_acl if row["subject"]["instanceId"] == "execution")
+        self.assertEqual(set(runner["operations"]), {"collect", "revalidate"})
+
+
+if __name__ == "__main__":
+    unittest.main()

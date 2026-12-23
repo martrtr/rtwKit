@@ -1,0 +1,6 @@
+entry = "web/index.html"
+title = "Psychology"
+launchable = false
+[[contributions]]
+point = "rintawa/character/detail-views/v1"
+payload = '{"id":"psychology","label":"Psychology","order":20,"scope":"world","translations":{"ru":"Психология","de":"Psychologie","fr":"Psychologie","es":"Psicología","pt-BR":"Psicologia","zh-Hans":"心理","ja":"心理"},"tabs":[{"id":"emotions","label":"Emotions","order":20,"characterRoles":["npc"],"translations":{"ru":"Эмоции","de":"Emotionen","fr":"Émotions","es":"Emociones","pt-BR":"Emoções","zh-Hans":"情绪","ja":"感情"}},{"id":"psychology","label":"Psychology","order":21,"characterRoles":["npc"],"translations":{"ru":"Психология","de":"Psychologie","fr":"Psychologie","es":"Psicología","pt-BR":"Psicologia","zh-Hans":"心理","ja":"心理"}},{"id":"relationships","label":"Links","order":22,"characterRoles":["npc","player"],"translations":{"ru":"Связи","de":"Beziehungen","fr":"Relations","es":"Relaciones","pt-BR":"Relações","zh-Hans":"关系","ja":"関係"}},{"id":"memory","label":"Memory","order":23,"characterRoles":["npc"],"translations":{"ru":"Память","de":"Gedächtnis","fr":"Mémoire","es":"Memoria","pt-BR":"Memória","zh-Hans":"记忆","ja":"記憶"}}]}'

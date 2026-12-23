@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Client } from '@rintawa/bridge';
 import { observeResource } from '@rintawa/domain';
-import { messageActions, invokeMessageAction, type MessageAction, type MessageContext } from '../../../web/ui/src/actions';
+import { messageActions, invokeMessageAction, type MessageAction, type MessageContext } from '@rintawa/ui/actions';
 export function useMessageActions(client: Client | null, conversation: string | null) {
   const [discoveryError,setDiscoveryError]=useState('');
   const [items,setItems]=useState<MessageAction[]>([]),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);

@@ -1,3 +1,4 @@
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 
 // Local layout only. The owning extension persists its ratio through its own preferences.
@@ -6,6 +7,7 @@ export function SplitPane({ sidebar, children, className = '', open, ratio, onRe
   ratio: number; onResize: (ratio: number) => void; onCollapse: () => void;
   sidebarId: string; label: string;
 }) {
+  const locale = useLocale();
   const root = useRef<HTMLElement>(null), handle = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; offset: number; value: number } | null>(null);
   const [width, setWidth] = useState(0), [draft, setDraft] = useState<number | null>(null);
@@ -41,7 +43,7 @@ export function SplitPane({ sidebar, children, className = '', open, ratio, onRe
   };
   return <main ref={root} className={`rtw-split ${className}`} data-open={open} style={{ '--rtw-pane-size': `${size}px` } as CSSProperties}>
     {sidebar}
-    {open && <div ref={handle} className="rtw-pane-handle" role="separator" aria-label={label} aria-controls={sidebarId} aria-orientation="vertical" aria-valuemin={Math.round(minimum)} aria-valuemax={Math.round(maximum)} aria-valuenow={Math.round(size)} aria-valuetext={`${Math.round(size)} pixels`} aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter" tabIndex={0}
+    {open && <div ref={handle} className="rtw-pane-handle" role="separator" aria-label={t(label)} aria-controls={sidebarId} aria-orientation="vertical" aria-valuemin={Math.round(minimum)} aria-valuemax={Math.round(maximum)} aria-valuenow={Math.round(size)} aria-valuetext={t('{size} px', { size: Math.round(size) }, locale)} aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter" tabIndex={0}
       onKeyDown={key} onDoubleClick={() => { cancel(); onResize(.25); }}
       onPointerDown={event => { if (event.button !== 0 || drag.current) return; event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { pointer: event.pointerId, offset: event.clientX - root.current!.getBoundingClientRect().left - size, value: size / Math.max(1, available) }; }}
       onPointerMove={move} onPointerUp={event => { if (drag.current?.pointer !== event.pointerId) return; move(event); const value = drag.current.value; cancel(); commit(value * available); }}

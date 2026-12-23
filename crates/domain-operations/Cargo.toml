@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 serde.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rintawa-guest-sdk = { path = "../guest-sdk" }

@@ -1,167 +1,186 @@
+import { t, useLocale } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { connectPanel, BridgeError, type AssetRef, type Client, type ResourceRef } from '@rintawa/bridge';
-import { DomainClient, DomainError, observeResource, type Observation, type Operation } from '@rintawa/domain';
-import { Button, Status } from '@rintawa/ui';
+import { connectPanel, type Client } from '@rintawa/bridge';
+import { DomainClient, observeResource, readRoleplayRoles, type Observation, type RoleplayRoles } from '@rintawa/domain';
+import { NotificationProvider, Notice, AssetImage, Button, Icon, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
-import { Story } from './Story';
+import { contributionLabel, isCustomCharacterRole, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { ProfileEditor, type Character } from './ProfileEditor';
 
-type Character = { id: string; card: { name: string; source: AssetRef; portrait: AssetRef | null } };
-type List = { items: Character[]; next: string | null };
-const message = (error: unknown) => error instanceof Error ? error.message : 'Request unavailable';
-
-let portraitQueue: Promise<void> = Promise.resolve();
-function Portrait({ client, item, large = false }: { client: Client | null; item: Character; large?: boolean }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const reference = item.card.portrait;
+import { readCharacterRoles } from './detail-roles';
+type Page = { items: Character[]; next: string | null };
+function DetailView({ client, item, characterId, select }: { client: Client; item: ViewContribution; characterId: string; select:(id:string,isLive:()=>boolean)=>Promise<void> }) {
+  const selection=useRef(select); selection.current=select;
+  const slot = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState('');
   useEffect(() => {
-    let cancelled = false; let revoke: (() => void) | undefined;
-    setUrl(null);
-    if (client && reference) portraitQueue = portraitQueue.then(async () => {
-      if (cancelled) return;
-      const image = await client.image(reference);
-      if (cancelled) image.revoke(); else { revoke = image.revoke; setUrl(image.url); }
-    }).catch(() => {});
-    return () => { cancelled = true; revoke?.(); };
-  }, [client, reference?.digest, reference?.size, reference?.mediaType]);
-  return <span className={large ? 'character-avatar large' : 'character-avatar'} aria-hidden="true">{url ? <img src={url} alt="" onError={() => setUrl(null)} /> : <span>{(Array.from(item.card.name.trim())[0] ?? '').toUpperCase() || '?'}</span>}</span>;
+    let disposed = false;
+    let binding: { close: () => Promise<void> } | undefined;
+    void client.mountView(item.view, slot.current!, item.tabId ? { characterId, tabId:item.tabId } : { characterId }, () => {
+      if (!disposed) setError('Extension view closed.');
+    }, message=>{
+      const id=message.characterId;
+      if(disposed||message.action!=='select-character'||typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id))return;
+      void selection.current(id,()=>!disposed).catch(e=>{if(!disposed)setError(String(e));});
+    }).then(value => {
+      if (disposed) void value.close().catch(() => {});
+      else binding = value;
+    }).catch(e => { if (!disposed) setError(String(e)); });
+    return () => { disposed = true; void binding?.close().catch(() => {}); };
+  }, [client, item.tabId, item.view.id, item.view.activation, characterId]);
+  return <div className="character-detail-view">{error && <Notice level="error" message={t(error)} />}<div ref={slot} className="character-detail-slot" /></div>;
 }
-function sourceFormat(reference: AssetRef) {
-  if (reference.mediaType === 'image/png') return 'PNG';
-  if (reference.mediaType === 'application/json') return 'JSON';
-  return reference.mediaType;
-}
-function sourceSize(size: string) {
-  try {
-    const bytes = BigInt(size);
-    if (bytes < 1024n) return `${bytes} B`;
-    if (bytes < 1024n * 1024n) return `${Number(bytes * 10n / 1024n) / 10} KiB`;
-    return `${Number(bytes * 10n / (1024n * 1024n)) / 10} MiB`;
-  } catch { return size; }
-}
-
 function App() {
-  const bridge = useRef<Client | null>(null); const domain = useRef<DomainClient | null>(null);
-  const observation = useRef<Observation | null>(null); const pages = useRef(1);
-  const mounted = useRef(true); const resource = useRef<ResourceRef | null>(null);
-  const active = useRef<Operation | null>(null); const abort = useRef<AbortController | null>(null);
-  const [workflow, setWorkflow] = useState(false);
-  const [ready, setReady] = useState(false); const [busy, setBusy] = useState(false);
-  const [catalogError, setCatalogError] = useState('');
-  const [error, setError] = useState(''); const [notice, setNotice] = useState('');
-  const [unknown, setUnknown] = useState<string | null>(null); const [items, setItems] = useState<Character[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null); const [selected, setSelected] = useState<Character | null>(null);
-  const releaseActive = () => { if (active.current) { void domain.current?.release(active.current).catch(() => {}); active.current = null; } };
-  const discard = (ref: ResourceRef) => { void domain.current?.request('discard-resource', { resource: ref }).catch(() => {}); };
+  useLocale();
+  const [client, setClient] = useState<Client | null>(null);
+  const [items, setItems] = useState<Character[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [editorBusy, setEditorBusy] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState('');
+  const [editorReset, setEditorReset] = useState(0);
+  const [tab, setTab] = useState('profile');
+  const [views, setViews] = useState<ViewContribution[]>([]);
+  const [viewError, setViewError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const observer = useRef<Observation | null>(null);
+  const pages = useRef(1);
+  const [roles, setRoles] = useState<RoleplayRoles | null>();
+  const [customRoles, setCustomRoles] = useState<{characterId: string; roles: Set<string>} | null>(null);
   useEffect(() => {
-    mounted.current = true;
-    connectPanel().then(async client => {
-      if (!mounted.current) { client.dispose(); return; }
-      bridge.current = client; domain.current = new DomainClient(client, 'rintawa/character/v1');
-      try {
-        const selected = await domain.current.request<boolean>('workflow');
-        if (!mounted.current) return;
-        setWorkflow(selected);
-        if (!selected) {
-          const source = domain.current;
-          observation.current = observeResource<List>({
-            client, points: ['rintawa/character/changed/v1'],
-            read: async signal => {
-              const items: Character[] = []; let next: string | null = null;
-              for (let page = 0; page < pages.current; page++) {
-                const result: List = await source.request<List>('list', next ? { after: next } : {}, signal);
-                items.push(...result.items); next = result.next;
-                if (!next) break;
-              }
-              return { items, next };
-            },
-            apply: result => {
-              setItems(result.items); setCursor(result.next); setCatalogError('');
-              setSelected(previous => previous ? result.items.find(item => item.id === previous.id) ?? previous : null);
-            },
-            failed: failure => setCatalogError(`Characters may be stale: ${message(failure)}`),
-          });
-          await observation.current.refresh();
-        }
-      } catch (failure) { if (mounted.current && !observation.current) setError(message(failure)); }
-      finally { if (mounted.current) setReady(true); }
-    }).catch(failure => { if (mounted.current) setError(message(failure)); });
-    return () => {
-      mounted.current = false; observation.current?.close(); abort.current?.abort();
-      if (active.current) void domain.current?.release(active.current).catch(() => {});
-      if (resource.current) discard(resource.current);
-      // Story owns child subscriptions; let its effect cleanup close them before disposal.
-      const client = bridge.current; queueMicrotask(() => client?.dispose());
-    };
+    if (!client) return;
+    return observeResource({
+      client,
+      read: signal => readRoleplayRoles(client, signal),
+      apply: setRoles,
+      failed: () => {},
+    }).close;
+  }, [client]);
+  useEffect(() => {
+    let mounted = true; let connected: Client | null = null;
+    void connectPanel().then(async bridge => {
+      if (!mounted) { bridge.dispose(); return; }
+      connected = bridge; setClient(bridge);
+      const domain = new DomainClient(bridge, 'rintawa/character/v2');
+      observer.current = observeResource<Page>({
+        client: bridge, points: ['rintawa/character/changed/v2'],
+        read: async signal => {
+          const rows: Character[] = []; let next: string | null = null;
+          for (let page = 0; page < pages.current; page++) {
+            const result: Page = await domain.request<Page>('list', next ? { after: next } : {}, signal);
+            rows.push(...result.items); next = result.next; if (!next) break;
+          }
+          return { items: rows, next };
+        },
+        apply: value => { setItems(value.items); setCursor(value.next); setError(''); },
+        failed: e => setError(e instanceof Error ? e.message : String(e)),
+      });
+      await observer.current.refresh();
+    }).catch(e => { if (mounted) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { mounted = false; observer.current?.close(); connected?.dispose(); };
   }, []);
-  const read = async (action: () => Promise<void>) => {
-    setBusy(true); setError('');
-    try { await action(); } catch (failure) { if (mounted.current) setError(message(failure)); }
-    finally { if (mounted.current) setBusy(false); }
+  useEffect(() => {
+    if (!client) return;
+    const watch = observeResource({ client,
+      read: signal => viewContributions(client, 'rintawa/character/detail-views/v1', 'label', signal),
+      apply: result => { setViews(result.items); setViewError(result.rejected ? 'Some character views were rejected.' : ''); },
+      failed: e => setViewError(String(e)),
+    });
+    return () => watch.close();
+  }, [client]);
+  const refresh = async () => {
+    setBusy(true);
+    try { await observer.current?.refresh(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
   };
-  const importFile = async (file: File) => {
-    const extension = file.name.toLowerCase().split('.').pop();
-    const limit = extension === 'json' ? 4 * 1024 * 1024 : extension === 'png' ? 16 * 1024 * 1024 : 0;
-    if (!limit || file.size > limit || !file.size) { setError('Choose a nonempty JSON file up to 4 MiB or PNG up to 16 MiB.'); return; }
-    if (!bridge.current || !domain.current) return;
-    setBusy(true); setError(''); setNotice('Uploading…'); setUnknown(null);
-    const controller = new AbortController(); abort.current = controller;
-    let id: string | null = null; let beginSent = false; let committed = false;
-    try {
-      const ref = await bridge.current.upload(file, file.name); resource.current = ref;
-      if (!mounted.current || controller.signal.aborted) { discard(ref); resource.current = null; return; }
-      [id] = await domain.current.allocate(1);
-      if (!mounted.current || controller.signal.aborted) return;
-      beginSent = true; setNotice('Importing…');
-      const operation = await domain.current.begin('begin-import', { itemId: id, resource: ref });
-      if (!mounted.current || controller.signal.aborted) { void domain.current.release(operation).catch(() => {}); return; }
-      active.current = operation;
-      const result = await domain.current.wait(operation, controller.signal); active.current = null;
-      if (!mounted.current) return;
-      if (result.status === 'failed') { setError(result.reason); setNotice(''); }
-      else if (result.status === 'unknown') { setUnknown(id); setNotice('Import outcome unknown. Reread this ID before trying again.'); }
-      else {
-        committed = true; setNotice('Character imported.');
-        const card = await domain.current.request<Character>('get', { itemId: id });
-        if (mounted.current) setSelected(card);
-        await observation.current?.refresh().catch(() => {});
+  const saved = (character: Character) => {
+    setCreating(false); setDetail(true); setSelectedId(character.id);
+    setItems(rows=>rows.some(item=>item.id===character.id)?rows.map(item=>item.id===character.id?character:item):[...rows,character]);
+    void refresh();
+  };
+  const deleted = (id: string) => {setDetail(false);setSelectedId(null);setItems(rows=>rows.filter(item=>item.id!==id));void refresh();};
+  const startCreate = () => {setSelectedId(null);setTab('profile');setCreating(true);};
+  const selected = items.find(item => item.id === selectedId) ;
+  const navigation=useRef(0);
+  const selectFromDetail=async(id:string,isLive:()=>boolean)=>{
+    const token=++navigation.current;
+    if(!client||!isLive())return;
+    if(!items.some(row=>row.id===id)){
+      const domain=new DomainClient(client,'rintawa/character/v2');
+      let after=cursor, count=pages.current;
+      const extra:Character[]=[];
+      while(after && isLive() && navigation.current===token){
+        const page:Page=await domain.request('list',{after});
+        if(page.next && page.next<=after)throw Error('Invalid character catalog cursor.');
+        extra.push(...page.items);count++;after=page.next;
+        if(page.items.some(row=>row.id===id))break;
       }
-    } catch (failure) {
-      if (mounted.current) {
-        const notStarted = (failure instanceof DomainError || failure instanceof BridgeError) && failure.outcome === 'not-started';
-        if (id && beginSent && !committed && (active.current || !notStarted)) { setUnknown(id); setNotice('Import outcome unknown. Reread this ID before trying again.'); }
-        else setNotice('');
-        setError(message(failure));
-      }
-    } finally {
-      if (resource.current) { discard(resource.current); resource.current = null; }
-      abort.current = null; if (mounted.current) setBusy(false);
+      if(!isLive()||navigation.current!==token)return;
+      if(!extra.some(row=>row.id===id))throw Error('Character is no longer available.');
+      pages.current=count;setCursor(after);setItems(rows=>[...new Map([...rows,...extra].map(row=>[row.id,row])).values()]);
     }
+    setFilter('');setSelectedId(id);
   };
-  if (workflow && bridge.current) return <Story client={bridge.current} />;
-  const importDisabled = !ready || busy || !!unknown;
-  return <main className="character characters">
-    <header className="character-header">
-      <div className="character-heading"><h1>Characters</h1><span className="character-count">{items.length}{cursor ? '+' : ''}</span><span className="character-subtitle">Tavern V2 / V3 · PNG or JSON</span></div>
-      <div className="character-actions">
-        <label htmlFor="character-file" className={`import-button${importDisabled ? ' disabled' : ''}`} aria-disabled={importDisabled}>Import character</label>
-        <input id="character-file" className="file-input" type="file" accept=".png,.json" disabled={importDisabled} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importFile(file); }} />
-      </div>
-    </header>
-    <div className="character-body">
-      {!ready && !error && <Status>Connecting…</Status>}{busy && <Status>Working…</Status>}{error && <Status error>{error}</Status>}{notice && <Status>{notice}</Status>}
-      {catalogError && <><Status error>{catalogError}</Status><Button disabled={busy} onClick={() => void read(async () => { await observation.current?.refresh().catch(() => {}); })}>Retry</Button></>}
-      {unknown && <div className="character-unknown"><p>Known character ID: {unknown}</p><div><Button disabled={busy} onClick={() => void read(async () => { const card = await domain.current!.request<Character>('get', { itemId: unknown }); if (mounted.current) { setSelected(card); releaseActive(); setUnknown(null); setNotice('Character found.'); } await observation.current?.refresh().catch(() => {}); })}>Reread character</Button><Button disabled={busy} onClick={() => { releaseActive(); setUnknown(null); setNotice('An absent item does not prove rollback. Retry only by an explicit decision.'); }}>Allow another import</Button></div></div>}
-      {ready && !items.length && !error && !catalogError && !busy && !unknown && <div className="character-empty">
-        <svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="10" y="8" width="44" height="48" rx="6" /><circle cx="32" cy="26" r="7" /><path d="M20 47c1.8-6.2 6-9 12-9s10.2 2.8 12 9" /></svg>
-        <h2>No characters yet</h2><p>Import a character card to add it to this World.</p><label htmlFor="character-file" className={`import-button${importDisabled ? ' disabled' : ''}`} aria-disabled={importDisabled}>Import character</label>
-      </div>}
-      <div className="character-content">
-        {!!items.length && <><div className="collection-label">YOUR CHARACTERS <span>{items.length}{cursor ? '+' : ''}</span></div><nav className="character-grid" aria-label="Characters">{items.map(item => <button className={selected?.id === item.id ? 'character-card selected' : 'character-card'} key={item.id} disabled={busy} onClick={() => setSelected(item)}><Portrait client={bridge.current} item={item} /><span className="character-card-text"><strong>{item.card.name}</strong></span><span className="character-arrow" aria-hidden="true" /></button>)}</nav>{cursor && <Button disabled={busy || !!catalogError} onClick={() => void read(async () => { pages.current++; await observation.current?.refresh().catch(() => {}); })}>More characters</Button>}</>}
-        <section className={selected ? 'character-detail' : 'character-detail empty'} aria-label="Character details">{selected && <><Portrait client={bridge.current} item={selected} large /><div className="character-detail-copy"><span className="detail-label">CHARACTER</span><h2>{selected.card.name}</h2><p>{sourceFormat(selected.card.source)} · {sourceSize(selected.card.source.size)}</p></div><button className="close-detail" aria-label="Close character details" onClick={() => setSelected(null)}>×</button></>}</section>
-      </div>
-    </div>
+  const characterId = selected?.id;
+  const hasCustomRoles = views.some(item => item.characterRoles?.some(isCustomCharacterRole));
+  useEffect(() => {
+    setCustomRoles(null);
+    if (!client || !characterId || !hasCustomRoles) return;
+    return observeResource({
+      client,
+      read: signal => readCharacterRoles(client, characterId, signal),
+      apply: roles => setCustomRoles({characterId, roles}),
+      failed: () => setCustomRoles(null),
+    }).close;
+  }, [client, characterId, hasCustomRoles]);
+  const role = characterId === undefined || roles === undefined ? undefined
+    : roles?.narratorId === characterId ? 'narrator'
+    : roles?.playerId === characterId ? 'player' : 'npc';
+  const visibleViews = views.filter(item => !item.characterRoles || item.characterRoles.some(candidate =>
+    candidate === role || (customRoles?.characterId === characterId && customRoles?.roles.has(candidate))));
+  const activeView = visibleViews.find(item => item.id === tab);
+  const [detail,setDetail]=useState(false);
+  const priority=(item:Character)=>roles?.narratorId===item.id?0:roles?.playerId===item.id?1:2;
+  const visible=items.filter(item=>item.profile.name.toLowerCase().includes(filter.toLowerCase())).sort((a,b)=>priority(a)-priority(b));
+  return <main className="characters" data-detail={detail||creating}>
+    <aside id="character-catalog" className="character-sidebar">
+      <header className="character-header">
+      <label className="manage-search"><Icon name="search"/><input className="character-search" aria-label={t('Search characters')} placeholder={t('Search characters…')} value={filter} onChange={e => setFilter(e.target.value)}/></label>
+      <Button className="primary" disabled={busy||editorBusy||!client} onClick={startCreate} aria-label={t('Add Character')} title={t('Add Character')}><Icon name="plus"/></Button>
+      </header>
+      {error&&<Notice level="error" message={t(error)}/>}
+      <nav aria-label={t('Characters')} className="character-list orbit-group">{client && visible.map(item =>
+        <button key={item.id} type="button" className="character-card-toggle orbit-row" disabled={editorBusy} onClick={()=>{setCreating(false);setSelectedId(item.id);setDetail(true);setTab('profile')}}>
+          <span className="character-avatar"><AssetImage client={client} reference={item.profile.portrait} alt="" viewable={false} className="character-portrait" fallback={roles?.narratorId===item.id?<Icon name="feather" size={25}/>:roles?.playerId===item.id?<Icon name="user" size={25}/>:item.profile.name.slice(0,1).toUpperCase()} /></span><strong className="character-card-text">{item.profile.name}</strong>
+          {roles?.playerId === item.id && <span className="character-role" data-role="player"><Icon name="user" size={16}/>{t('Player')}</span>}
+          {roles?.narratorId === item.id && <span className="character-role" data-role="narrator"><Icon name="feather" size={16}/>{t('Narrator')}</span>}
+        </button>)}
+        {cursor && <Button disabled={busy || editorBusy} onClick={() => { pages.current++; void refresh(); }}>{t('More characters')}</Button>}
+      </nav>
+    </aside>
+    {(creating||detail)&&<div className="character-body">
+      {(creating||!selected)&&<button className="back-catalog" disabled={editorBusy} onClick={()=>{setDetail(false);setCreating(false);setSelectedId(null)}}><Icon name="arrow" size={18}/>{t('Characters')}</button>}
+      {error && <Notice level="error" message={t(error)} />}
+      {!client && !error && <Status>{t('Connecting…')}</Status>}
+      {client && creating && <ProfileEditor client={client} selected={null} onBusyChange={setEditorBusy} onCancel={() => setCreating(false)} onSaved={saved} onDeleted={deleted} />}
+      {client && !creating && !selected && <div className="character-empty"><h2>{t('No characters yet')}</h2><p>{t('Create a Character to use in a scene.')}</p><Button onClick={startCreate}>{t('Create Character')}</Button></div>}
+      {client && !creating && selected && <>
+        <header className="character-identity" data-role={role}>
+          <button className="back-catalog" title={t('Characters')} aria-label={t('Characters')} disabled={editorBusy} onClick={()=>{setDetail(false);setSelectedId(null)}}><Icon name="arrow"/></button>
+          <span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><h2>{selected.profile.name}</h2><small><Icon name={role==='narrator'?'feather':role==='player'?'user':'drama'} size={16}/>{role==='narrator'?t('Narrator'):role==='player'?t('Player'):t('Character')}</small></div></header>
+        <nav className="character-tabs" aria-label={t('Character details')}>
+          <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>{t('Profile')}</button>
+          {visibleViews.map(item => <button key={item.id} disabled={editorBusy} aria-current={activeView?.id === item.id ? 'page' : undefined} onClick={event => {setTab(item.id);event.currentTarget.scrollIntoView({inline:"nearest",block:"nearest"})}}>{contributionLabel(item)}</button>)}
+        </nav>
+        {viewError && <Status error>{t(viewError)}</Status>}
+        {activeView ? <DetailView select={selectFromDetail} key={JSON.stringify([selected.id,activeView.id,activeView.view.activation])} client={client} item={activeView} characterId={selected.id}/> :
+          <div className="character-profile"><ProfileEditor key={selected.id + ":" + editorReset} client={client} selected={selected} player={role==='player'} onBusyChange={setEditorBusy} onCancel={()=>setEditorReset(v=>v+1)} onSaved={saved} onDeleted={deleted}/></div>}
+      </>}
+    </div>}
   </main>;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<NotificationProvider translate={t}><App/></NotificationProvider>);

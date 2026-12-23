@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "revision": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "observerId": {"type": "string", "format": "uuid"},
+    "conversationId": {"type": "string", "format": "uuid"},
+    "enabled": {"type": "boolean"},
+    "privateNote": {"type": "string", "minLength": 1, "maxLength": 256},
+    "baseline": {"type": "integer", "minimum": 0, "maximum": 10}
+  },
+  "required": ["revision", "observerId", "conversationId", "enabled", "privateNote", "baseline"],
+  "additionalProperties": false
+}

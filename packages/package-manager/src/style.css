@@ -1,0 +1,72 @@
+.packages {height:100%;min-width:0;position:relative;display:flex;flex-direction:column}
+.packages-error,.scope-lock,.packages-status {
+ display:flex;gap:10px;align-items:center;padding:13px 16px;border-radius:22px;
+ overflow-wrap:anywhere;background:var(--rtw-surface);font-size:14px;
+}
+.packages-error {color:var(--rtw-error);background:var(--rtw-error-surface)}
+.scope-lock {flex-wrap:wrap}
+.packages-status:has(p:empty):not(:has(button)){display:none}
+.packages-status>p,.packages-error>span {min-width:0;flex:1}
+.packages-status>span.working {width:8px;height:8px;flex:none;border-radius:50%;background:var(--rtw-accent)}
+.package-drop-hint {
+ position:absolute;inset:12px;display:grid;place-content:center;z-index:4;
+ border-radius:32px;color:var(--rtw-accent);background:var(--orbit-soft);pointer-events:none;
+ animation:rtw-arrive .32s var(--ease);
+}
+.packages-empty {margin:auto;padding:24px;display:grid;justify-items:center;gap:14px;text-align:center}
+.package-readme,.package-technical {overflow-wrap:anywhere}
+.package-technical {background:var(--orbit-soft);padding:14px;border-radius:18px}
+.package-technical summary {font-weight:620;cursor:pointer}
+.rtw-dialog:has(.kit-updates) { width:min(540px,calc(100vw - 24px)); }
+.kit-updates { font-size:14px; margin-top:16px; }
+.kit-source,.kit-build,.kit-updates li { display:flex; align-items:center; gap:8px; }
+.kit-source { justify-content:space-between; flex-wrap:wrap; margin-bottom:14px; }
+.kit-source span,.kit-build { font-size:14px; color:var(--orbit-secondary); }
+.kit-updates ul { list-style:none; margin:0; padding:0 12px; background:var(--rtw-background); border-radius:18px; max-height:48vh; overflow:auto; }
+.kit-updates li { padding:12px 0; gap:12px; }
+.kit-updates li>div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.kit-build { flex-wrap:wrap; margin-top:4px; gap:5px; }
+.kit-build code:last-child,.kit-source code { color:var(--rtw-accent); }
+.kit-updates progress { width:100%; accent-color:var(--rtw-accent); display:block; margin:6px 0; }
+@media(max-width:520px) {
+  .rtw-dialog:has(.kit-updates) { padding:16px; }
+  .kit-updates li { gap:6px; flex-wrap:wrap; }
+  .kit-updates li>div { flex-basis:140px; }
+}
+
+.rtw-button.extension-update-button {
+  flex:none; gap:5px; padding:4px 10px; font-weight:620; font-variant-numeric:tabular-nums;
+  background:var(--rtw-selected); color:var(--rtw-accent);
+}
+.extension-update-button:hover:enabled { background:var(--rtw-selected); color:var(--rtw-selected-text); }
+
+.dependency-choice {display:grid;gap:6px;min-width:0;margin:14px 0}
+.dependency-choice code {overflow-wrap:anywhere;color:var(--orbit-secondary)}
+.dependency-choice select {width:100%;min-width:0}
+
+.current-target{min-width:0;overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;background:var(--rtw-selected);color:var(--rtw-selected-text);border-radius:22px;padding:10px 16px}
+
+.rtw-dialog:has(.package-details){width:min(620px,calc(100vw - 24px))}
+
+.packages.manage-page{overflow:auto;gap:25px;padding:0 0 58px}
+.packages .manage-scope .orbit-tile,.scope-panel .orbit-tile{overflow:hidden}
+.scope-panel .orbit-tile img{width:100%;height:100%;object-fit:cover}
+.library-line{background:var(--rtw-surface);border-radius:16px;gap:4px;padding-right:10px}
+.library-line .orbit-row>.package-icon{flex:none}
+.library-line .orbit-row svg:last-child{flex:none}
+.library-line .orbit-row:hover{border-radius:16px}
+.package-details{padding:0;overflow:visible;background:transparent}
+.package-details .manage-scope{position:static}
+.package-details .danger{color:var(--rtw-error)}
+.package-details .version-picker{display:grid;gap:5px}
+.package-details select,.package-details summary{cursor:pointer;padding:14px 16px;background:var(--orbit-soft);border:none;border-radius:22px;min-width:0;max-width:100%}
+.package-details .single-version{margin:0;font-weight:680}
+@media(max-width:485px){
+ .library-actions .rtw-button.primary{padding:0;width:44px}
+ .library-actions .primary span{display:none}
+ .library-actions{flex-wrap:wrap}
+ .library-actions .manage-search{min-width:112px}
+}
+
+.package-heading>:last-child{flex:1;min-width:0}
+.package-heading .details-icon{display:grid;flex:none}

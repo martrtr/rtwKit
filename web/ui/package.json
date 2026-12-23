@@ -1,13 +1,42 @@
 {
   "name": "@rintawa/ui",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.tsx",
-    "./style.css": "./src/style.css"
+    "./lore-index": "./src/lore-index.ts",
+    "./lorebook": "./src/Lorebook.tsx",
+    "./translation": "./src/TranslationDialog.tsx",
+    "./editor-messages": "./src/locales/editor.ts",
+    "./cache": "./src/cache.ts",
+    "./material": "./src/material.ts",
+    "./style.css": "./src/style.css",
+    "./i18n": "./src/i18n.ts",
+    "./package-icon": "./src/PackageIcon.tsx",
+    "./packages": "./src/packages.ts",
+    "./actions": "./src/actions.ts",
+    "./contributions": "./src/contributions.ts",
+    "./scene-fields": "./src/SceneFields.tsx",
+    "./catalogs": "./src/catalogs.ts",
+    "./drafts": "./src/drafts.ts",
+    "./markdown": "./src/Markdown.tsx",
+    "./logo": "./src/Logo.tsx",
+    "./brand-logo.png": "./src/brand-logo.png",
+    "./markdown-syntax": "./src/markdown-syntax.ts"
   },
   "peerDependencies": {
-    "react": "19.3.1"
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "@material/material-color-utilities": "0.3.0",
+    "@rintawa/bridge": "0.1.0",
+    "@rintawa/domain": "0.1.0",
+    "react-markdown": "10.1.0",
+    "remark-breaks": "4.0.0",
+    "remark-gfm": "4.0.1"
   }
 }

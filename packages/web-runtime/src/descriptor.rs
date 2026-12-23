@@ -18,14 +18,40 @@ pub struct Contribution {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentIcon {
+    pub path: String,
+    #[serde(default = "auto_rendering")]
+    pub rendering: String,
+}
+
+fn auto_rendering() -> String {
+    "auto".into()
+}
+
+// Presentation is optional: malformed icon metadata must not reject a valid UI.
+fn optional_icon<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<ComponentIcon>, D::Error> {
+    let value = toml::Value::deserialize(value)?;
+    Ok(value.try_into::<ComponentIcon>().ok().filter(|icon| {
+        !icon.path.is_empty() && matches!(icon.rendering.as_str(), "auto" | "pixelated")
+    }))
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Descriptor {
     pub entry: String,
     pub title: String,
+    #[serde(default, deserialize_with = "optional_icon")]
+    pub icon: Option<ComponentIcon>,
     #[serde(default)]
     pub host_shell: bool,
     #[serde(default = "launchable_by_default")]
     pub launchable: bool,
+    #[serde(default)]
+    pub world_only: bool,
     #[serde(default)]
     pub provides: Vec<ProvidedContract>,
     #[serde(default)]
@@ -92,14 +118,16 @@ mod tests {
     fn descriptor_accepts_opaque_utf8_and_has_explicit_launchability() {
         let default = Descriptor::parse(BASE.as_bytes()).unwrap();
         assert!(default.launchable);
+        assert!(!default.world_only);
         assert_eq!(default.title, "View");
         assert_eq!(default.entry, "web/index.html");
         assert!(!default.host_shell);
         let text = format!(
-            "{BASE}launchable = false\n[[provides]]\nid = 'test.renderer'\nversion = 1\n[[contributions]]\npoint = 'foo/bar-v1'\npayload = '☀ opaque bytes'"
+            "{BASE}launchable = false\nworld-only = true\n[[provides]]\nid = 'test.renderer'\nversion = 1\n[[contributions]]\npoint = 'foo/bar-v1'\npayload = '☀ opaque bytes'"
         );
         let value = Descriptor::parse(text.as_bytes()).unwrap();
         assert!(!value.launchable);
+        assert!(value.world_only);
         assert_eq!(value.provides[0].id, "test.renderer");
         assert_eq!(value.provides[0].version, 1);
         assert_eq!(value.contributions[0].payload, "☀ opaque bytes");
@@ -109,6 +137,7 @@ mod tests {
     fn descriptor_rejects_unknown_fields_and_invalid_transport_points() {
         for fields in [
             "settings = true",
+            "pinned = true",
             "[[contributions]]\npoint = 'a'\npayload = 'b'\nowner = 'forged'",
             "[[contributions]]\npoint = 'a/*'\npayload = 'b'",
             "[[contributions]]\npoint = 'a/a..b'\npayload = 'b'",

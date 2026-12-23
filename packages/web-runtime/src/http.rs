@@ -1,13 +1,8 @@
-//! Bounded HTTP upgrade and RFC 6455 framing over the existing nonblocking TCP imports.
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use sha1::{Digest, Sha1};
-
-use crate::wire::{MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
-
+//! Browser HTTP routing. Core owns RFC 6455 handshakes and framing.
 pub const MAX_HTTP_BYTES: usize = 16 * 1024;
 pub struct Head {
     pub path: String,
-    pub websocket: Option<String>,
+    pub websocket: bool,
 }
 
 pub fn parse_head(bytes: &[u8], port: u16) -> Result<Option<(Head, usize)>, &'static str> {
@@ -58,37 +53,14 @@ pub fn parse_head(bytes: &[u8], port: u16) -> Result<Option<(Head, usize)>, &'st
     {
         return Err("invalid host or body");
     }
-    let websocket = if path == "/bridge" {
-        let origin = format!("http://{expected}");
-        if field("origin")? != Some(origin.as_str())
-            || !field("upgrade")?.is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
-            || !field("connection")?.is_some_and(|v| {
-                v.split(',')
-                    .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
-            })
-            || field("sec-websocket-version")? != Some("13")
-        {
-            return Err("invalid websocket upgrade");
+    let websocket = path == "/bridge";
+    if websocket {
+        if field("origin")? != Some(format!("http://{expected}").as_str()) {
+            return Err("invalid websocket origin");
         }
-        let key = field("sec-websocket-key")?.ok_or("missing websocket key")?;
-        if STANDARD
-            .decode(key)
-            .map_err(|_| "invalid websocket key")?
-            .len()
-            != 16
-        {
-            return Err("invalid websocket key");
-        }
-        let mut hash = Sha1::new();
-        hash.update(key.as_bytes());
-        hash.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-        Some(STANDARD.encode(hash.finalize()))
-    } else {
-        if field("upgrade")?.is_some() {
-            return Err("unexpected upgrade");
-        }
-        None
-    };
+    } else if field("upgrade")?.is_some() {
+        return Err("unexpected upgrade");
+    }
     Ok(Some((
         Head {
             path: path.to_owned(),
@@ -96,10 +68,6 @@ pub fn parse_head(bytes: &[u8], port: u16) -> Result<Option<(Head, usize)>, &'st
         },
         length,
     )))
-}
-
-pub fn upgrade(accept: &str) -> Vec<u8> {
-    format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").into_bytes()
 }
 
 /// Input must remain in the validated artifact namespace, including encoded segments.
@@ -171,7 +139,7 @@ pub fn mime(path: &str) -> &'static str {
     }
 }
 
-pub fn static_response(port: u16, base: &str, path: &str, bytes: &[u8], shell: bool) -> Vec<u8> {
+pub fn static_headers(port: u16, base: &str, path: &str, size: u64, shell: bool) -> Vec<u8> {
     let origin = format!("http://127.0.0.1:{port}");
     let bundle = format!("{origin}{base}");
     let csp = if shell {
@@ -183,157 +151,35 @@ pub fn static_response(port: u16, base: &str, path: &str, bytes: &[u8], shell: b
             "default-src 'none'; sandbox allow-scripts; base-uri 'none'; object-src 'none'; form-action 'none'; connect-src 'none'; script-src {bundle}; style-src {bundle} 'unsafe-inline'; img-src {bundle} blob: data:; font-src {bundle}; media-src {bundle} blob:; worker-src 'none'; frame-src 'none'; frame-ancestors {origin}"
         )
     };
-    let mut result=format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {csp}\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), fullscreen=(), payment=(), usb=(), serial=(), display-capture=()\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",mime(path),bytes.len(),if shell {""}else{"Access-Control-Allow-Origin: *\r\n"}).into_bytes();
-    result.extend_from_slice(bytes);
-    result
+    format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {csp}\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), fullscreen=(), payment=(), usb=(), serial=(), display-capture=()\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",mime(path),size,if shell {""}else{"Access-Control-Allow-Origin: *\r\n"}).into_bytes()
+}
+/// Redirect to inert shell assets, never a bootstrap/session credential.
+pub fn shell_redirect(id: &str, entry: &str) -> Vec<u8> {
+    format!("HTTP/1.1 302 Found\r\nLocation: /shell/{id}/{entry}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
 }
 pub fn rejected() -> Vec<u8> {
     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
 }
 
-pub enum Message {
-    Text(Vec<u8>),
-    Ping(Vec<u8>),
-    Pong,
-    Close,
-}
-#[derive(Default)]
-pub struct Decoder {
-    fragments: Option<Vec<u8>>,
-}
-impl Decoder {
-    pub fn next(&mut self, input: &mut Vec<u8>) -> Result<Option<Message>, &'static str> {
-        loop {
-            if input.len() < 2 {
-                return Ok(None);
-            }
-            let first = input[0];
-            let second = input[1];
-            let opcode = first & 15;
-            let fin = first & 128 != 0;
-            if first & 0x70 != 0 || second & 128 == 0 {
-                return Err("invalid frame flags");
-            }
-            let (length, offset) = match second & 127 {
-                n @ 0..=125 => (n as u64, 2),
-                126 => {
-                    if input.len() < 4 {
-                        return Ok(None);
-                    }
-                    let n = u16::from_be_bytes(input[2..4].try_into().unwrap()) as u64;
-                    if n < 126 {
-                        return Err("noncanonical frame length");
-                    }
-                    (n, 4)
-                }
-                _ => {
-                    if input.len() < 10 {
-                        return Ok(None);
-                    }
-                    let n = u64::from_be_bytes(input[2..10].try_into().unwrap());
-                    if n <= u16::MAX as u64 || n >> 63 != 0 {
-                        return Err("noncanonical frame length");
-                    }
-                    (n, 10)
-                }
-            };
-            if length > MAX_REQUEST_BYTES as u64 || (opcode >= 8 && (!fin || length > 125)) {
-                return Err("frame too large");
-            }
-            let length = length as usize;
-            let end = offset + 4 + length;
-            if input.len() < end {
-                return Ok(None);
-            }
-            let mask: [u8; 4] = input[offset..offset + 4].try_into().unwrap();
-            let payload: Vec<u8> = input[offset + 4..end]
-                .iter()
-                .enumerate()
-                .map(|(i, b)| b ^ mask[i % 4])
-                .collect();
-            input.drain(..end);
-            match opcode {
-                8 => {
-                    if length == 1 {
-                        return Err("invalid close frame");
-                    }
-                    return Ok(Some(Message::Close));
-                }
-                9 => return Ok(Some(Message::Ping(payload))),
-                10 => return Ok(Some(Message::Pong)),
-                1 => {
-                    if self.fragments.is_some() {
-                        return Err("overlapping message");
-                    }
-                    if fin {
-                        std::str::from_utf8(&payload).map_err(|_| "invalid UTF-8")?;
-                        return Ok(Some(Message::Text(payload)));
-                    }
-                    self.fragments = Some(payload);
-                }
-                0 => {
-                    let aggregate = self.fragments.as_mut().ok_or("unexpected continuation")?;
-                    if aggregate.len() + payload.len() > MAX_REQUEST_BYTES {
-                        return Err("message too large");
-                    }
-                    aggregate.extend(payload);
-                    if fin {
-                        let result = self.fragments.take().unwrap();
-                        std::str::from_utf8(&result).map_err(|_| "invalid UTF-8")?;
-                        return Ok(Some(Message::Text(result)));
-                    }
-                }
-                _ => return Err("unsupported frame opcode"),
-            }
-        }
-    }
-}
-pub fn frame(opcode: u8, payload: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if payload.len() > MAX_RESPONSE_BYTES {
-        return Err("response too large");
-    }
-    let mut bytes = vec![0x80 | opcode];
-    if payload.len() <= 125 {
-        bytes.push(payload.len() as u8);
-    } else if payload.len() <= u16::MAX as usize {
-        bytes.push(126);
-        bytes.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-    } else {
-        bytes.push(127);
-        bytes.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-    }
-    bytes.extend_from_slice(payload);
-    Ok(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn masked(opcode: u8, fin: bool, payload: &[u8]) -> Vec<u8> {
-        let mut frame = vec![
-            opcode | if fin { 128 } else { 0 },
-            128 | payload.len() as u8,
-        ];
-        frame.extend_from_slice(&[1, 2, 3, 4]);
-        frame.extend(
-            payload
-                .iter()
-                .enumerate()
-                .map(|(i, b)| b ^ ([1, 2, 3, 4][i % 4])),
-        );
-        frame
+    #[test]
+    fn root_redirect_contains_only_relative_shell_path() {
+        let response = String::from_utf8(shell_redirect("fixture", "index.html")).unwrap();
+        assert!(response.contains("Location: /shell/fixture/index.html\r\n"));
+        assert!(response.contains("Cache-Control: no-store"));
+        assert!(!response.contains('#'));
     }
     #[test]
-    fn upgrade_checks_exact_host_origin_and_rfc_accept() {
-        // RFC 6455 public example, encoded from its documented plaintext nonce.
-        let nonce = STANDARD.encode(b"the sample nonce");
-        let request = format!(
-            "GET /bridge HTTP/1.1\r\nHost: 127.0.0.1:42\r\nOrigin: http://127.0.0.1:42\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {nonce}\r\n\r\n"
-        );
-        let (head, _) = parse_head(request.as_bytes(), 42).unwrap().unwrap();
-        assert_eq!(
-            head.websocket.as_deref(),
-            Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    fn upgrade_checks_exact_host_origin() {
+        let request = "GET /bridge HTTP/1.1\r\nHost: 127.0.0.1:42\r\nOrigin: http://127.0.0.1:42\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n";
+        assert!(
+            parse_head(request.as_bytes(), 42)
+                .unwrap()
+                .unwrap()
+                .0
+                .websocket
         );
         for (from, to) in [
             ("127.0.0.1:42", "localhost:42"),
@@ -354,34 +200,16 @@ mod tests {
         }
     }
     #[test]
-    fn fragments_and_control_frames_remain_bounded_and_masked() {
-        let mut decoder = Decoder::default();
-        let mut bytes = masked(1, false, b"hel");
-        bytes.extend(masked(9, true, b"ping"));
-        bytes.extend(masked(0, true, b"lo"));
-        assert!(matches!(
-            decoder.next(&mut bytes).unwrap(),
-            Some(Message::Ping(_))
-        ));
-        assert!(
-            matches!(decoder.next(&mut bytes).unwrap(),Some(Message::Text(payload)) if payload==b"hello")
-        );
-        let mut unmasked = vec![0x81, 0];
-        assert!(decoder.next(&mut unmasked).is_err());
-        let mut huge = vec![0x81, 0xff];
-        huge.extend_from_slice(&(MAX_REQUEST_BYTES as u64 + 1).to_be_bytes());
-        assert!(decoder.next(&mut huge).is_err());
-    }
-    #[test]
     fn panel_documents_stay_sandboxed_when_opened_directly() {
-        let response = String::from_utf8(static_response(
+        let response = String::from_utf8(static_headers(
             42,
             "/bundle/id/",
             "entry.html",
-            b"panel",
+            1u64 << 40,
             false,
         ))
         .unwrap();
+        assert!(response.contains("Content-Length: 1099511627776\r\n"));
         assert!(response.contains("sandbox allow-scripts"));
         assert!(response.contains("connect-src 'none'"));
         assert!(response.contains("Access-Control-Allow-Origin: *"));

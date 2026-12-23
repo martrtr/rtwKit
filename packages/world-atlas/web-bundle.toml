@@ -1,0 +1,5 @@
+entry = "web/index.html"
+title = "World Atlas"
+[[contributions]]
+point = "rintawa/ui/navigation/v1"
+payload = '{"scope":"world","id":"world-atlas","title":"World Atlas","order":30,"icon":"pin","presentation":"drawer"}'

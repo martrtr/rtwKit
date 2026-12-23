@@ -1,15 +1,7 @@
 # RTW packages
 
-The experimental runtime, Portable UI, projection and durable-job adapters have
-been removed. Their P10 replacements are real packages, with local browser/protocol acceptance:
-
-- `web-runtime`: ordinary WASM provider for `rintawa.runtime.web-bundle@2`.
-- `web-ui`: React/Dockview shell, explicit World lifecycle and saved layouts.
-- `dice`: independent Canvas/queryable panel demonstrating the browser SDK.
-- `character`: World-local Tavern V2/V3 import, source CAS and portrait preview.
-- `chat`: persistent conversations/messages with an ordinary WASM/System owner.
-- `narrator`: bounded Character/history prompts and stale-context guarded assistant replies.
-- `ai-provider`: non-secret World settings and bounded HTTP/SSE generation.
+Package responsibilities and composition are described in the
+[architecture](../docs/architecture.md).
 
 The web packages use the runtime provider; each has its own immutable RTW.
 Reusable native/WASM libraries live under `crates/`. Browser authoring code lives
@@ -36,7 +28,18 @@ command = ["bash", "build.sh"]
 ```
 
 Every direct child directory must be a complete package with `rtwkit.toml`.
-Schema 1 and old package-ID replacement aliases are no longer supported.
+rtwKit icons use pixel art, stored as `logo.png` in the package directory and
+referenced by `package.logo`. The registry accepts PNG and WebP for all authors.
+Build tooling includes package metadata and any declared image and README in the RTW, referenced by archive-root-relative paths in `package-presentation.json`. The local manager renders UTF-8 Markdown declared by `readme.path` (up to 32 KiB, subject to the transport response bound) without executing HTML or fetching remote images. Archive-relative PNG/WebP images (up to 256 KiB and 1024 × 1024) can be opened in the image viewer.
+The local manager reads this file from the selected exact archive; icons are
+optional PNG/WebP images up to 256 KiB and 1024 × 1024 pixels. `icon.rendering`
+is `auto` by default; rtwKit explicitly uses `pixelated`. A launchable web component can override
+the package icon in its bundle descriptor with
+`icon = { path = "web/icons/graph.png", rendering = "pixelated" }` (archive-root
+relative, PNG/WebP, at most 8 KiB and 512×512). For Vite packages, public
+assets are copied under `web/` during assembly. The package default remains
+independent of component-specific presentation.
+
 Optional bounded `logo` and `readme` assets are published with HTTPS URL,
 SHA-256, size and media type so a manager can display them without executing RTW.
 
@@ -46,12 +49,4 @@ installation must never execute source build scripts.
 
 Tag `pkg-<slug>-v<version>` publishes stable asset names `<slug>.rtw` and
 `<slug>.registry.json`. The tag, version and digest identify immutable bytes;
-do not reuse the removed experimental releases' version coordinates.
-
-
-Embedded surfaces use `launchable = false` and ordinary opaque declarative
-`[[contributions]]` point/payload entries, not a settings flag. UI protocols and
-bounded nested mounting are specified in docs/specs/p10-browser-bridge.md. A
-JS-only contribution is published before its iframe opens; dynamic contributions
-may still use the existing polled transport. Renderer selection uses the same
-provided-contract mechanism as other extensions, without priority-based authority.
+each release publishes a new version.

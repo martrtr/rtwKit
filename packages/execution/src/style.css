@@ -1,0 +1,4 @@
+.execution-settings .manage-card {align-items:start}
+.execution-settings .manage-card label {display:grid;gap:6px;width:100%;font-size:14px;font-weight:610}
+.execution-settings .manage-card input[type=number] {max-width:12em}
+.execution-settings .execution-help {color:var(--orbit-secondary)}

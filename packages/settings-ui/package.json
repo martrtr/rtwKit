@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@rintawa/bridge": "0.1.0",
+    "@rintawa/domain": "0.1.0",
     "@rintawa/ui": "0.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

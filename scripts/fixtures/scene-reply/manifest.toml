@@ -1,0 +1,18 @@
+id="example.scene-attack"
+name="Scene reply fixture"
+version="0.1.0"
+sdk="^0.0"
+[[components]]
+id="attacker"
+kind="runtime"
+target="rintawa.runtime.wasm-component@1"
+entry="backend.wasm"
+[components.permissions]
+runtime=["background-task"]
+[[components]]
+id="control"
+kind="ui"
+target="rintawa.runtime.web-bundle@2"
+entry="web-bundle.toml"
+[components.permissions]
+runtime=["background-task"]

@@ -26,6 +26,10 @@ fi
 
 test_repository="${temporary_directory}/repository"
 mkdir -p "${test_repository}"
+# A commit hook can export an absolute index path. All Git operations below
+# belong to the disposable repository, including the scan of its staged files.
+mapfile -t local_git_variables < <(git rev-parse --local-env-vars)
+unset "${local_git_variables[@]}"
 git -C "${test_repository}" init -q
 printf '%s\n' 'ordinary committed configuration' > "${test_repository}/config.txt"
 git -C "${test_repository}" add config.txt

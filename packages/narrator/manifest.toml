@@ -7,5 +7,14 @@ id = "backend"
 kind = "runtime"
 target = "rintawa.runtime.wasm-component@1"
 entry = "backend.wasm"
+published-preference = "rintawa.narrator.player-personas.v1"
 [components.permissions]
-runtime = ["background-task", "asset-read"]
+runtime = ["background-task", "asset-read", "asset-import", "user-resource-read", "world-session-read", "published-preference-read", "published-preference-write"]
+
+[[components]]
+id = "ui"
+kind = "ui"
+target = "rintawa.runtime.web-bundle@2"
+entry = "web-bundle.toml"
+[components.permissions]
+runtime = ["background-task", "user-resource-import", "asset-read", "asset-import"]

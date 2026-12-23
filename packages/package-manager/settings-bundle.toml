@@ -1,0 +1,6 @@
+entry = "web/settings.html"
+title = "System"
+launchable = false
+[[contributions]]
+point = "rintawa/ui/settings/sections/v1"
+payload = '{"keywords":["update branch","Nostr","Web UI","port","private URL","обновления","ветка","порт","приватный адрес","статистика"],"icon":"settings","id":"system","title":"System","order":100,"scope":"global","translations":{"ru":"Система","de":"System","fr":"Système","es":"Sistema","pt-BR":"Sistema","zh-Hans":"系统","ja":"システム"},"summary":{"label":"Updates, statistics and version","translations":{"ru":"Обновления, статистика, версия"}}}'

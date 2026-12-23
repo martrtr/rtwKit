@@ -1,7 +1,8 @@
 //! Session/channel admission, with expiry checked on every credential use.
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{layout::RestoreKey, wire::Request};
+use crate::wire::Request;
+use serde::Serialize;
 
 const BOOTSTRAP_MS: u64 = 120_000;
 const IDLE_MS: u64 = 30 * 60_000;
@@ -10,6 +11,14 @@ const MAX_CHANNELS: usize = 32;
 const MAX_PENDING: usize = 64;
 const MAX_QUEUED_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreKey {
+    pub world_id: Option<String>,
+    pub instance_id: String,
+    pub component_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Owner {
     pub key: RestoreKey,
@@ -17,15 +26,18 @@ pub struct Owner {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
+    WorldCommand,
     Query,
     Queryable,
     Incoming,
     Subscription,
     Upload,
     Reader,
+    AssetUpload,
     Package,
     SecretOperation,
     SecretPrompt,
+    Credentials,
 }
 #[derive(Default)]
 pub struct Resources(pub HashMap<(ResourceKind, u64), Tracked>);
@@ -96,6 +108,28 @@ pub struct Channel {
     queue: VecDeque<Request>,
     pub resources: Resources,
 }
+/// Access policy of the loopback interface, independent of channel authority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccessMode {
+    #[default]
+    Local,
+    Private,
+}
+impl AccessMode {
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value {
+            None | Some("local") => Ok(Self::Local),
+            Some("private") => Ok(Self::Private),
+            _ => Err("expected local or private Web Runtime access mode"),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Private => "private",
+        }
+    }
+}
 #[derive(Default)]
 pub struct Sessions {
     bootstrap: Option<(String, u64)>,
@@ -118,12 +152,15 @@ impl Sessions {
     }
     pub fn authenticate(
         &mut self,
+        access: AccessMode,
         token: &str,
         connection: u64,
         now: u64,
         owner: &Owner,
-        new_token: String,
-        channel: String,
+        Ready {
+            token: new_token,
+            channel,
+        }: Ready,
     ) -> Result<Ready, &'static str> {
         self.expire(now);
         if self.channels.values().any(|c| c.connection == connection)
@@ -142,14 +179,30 @@ impl Sessions {
             }
             token.to_string()
         } else {
-            let Some((expected, deadline)) = &self.bootstrap else {
+            if access == AccessMode::Private {
+                let Some((expected, deadline)) = &self.bootstrap else {
+                    return Err("channel-closed");
+                };
+                if now >= *deadline || !constant_time_equal(expected.as_bytes(), token.as_bytes()) {
+                    return Err("channel-closed");
+                }
+            }
+            if self.sessions.contains_key(&new_token) {
                 return Err("channel-closed");
-            };
-            if now >= *deadline
-                || !constant_time_equal(expected.as_bytes(), token.as_bytes())
-                || self.sessions.len() >= MAX_SESSIONS
-                || self.sessions.contains_key(&new_token)
+            }
+            // Only a new admission can replace an idle session. Private mode
+            // has already verified the fresh bootstrap above.
+            if self.sessions.len() >= MAX_SESSIONS
+                && let Some(oldest) = self
+                    .sessions
+                    .iter()
+                    .filter_map(|(id, session)| session.idle_since.map(|at| (id.clone(), at)))
+                    .min_by_key(|(_, at)| *at)
+                    .map(|(id, _)| id)
             {
+                self.sessions.remove(&oldest);
+            }
+            if self.sessions.len() >= MAX_SESSIONS {
                 return Err("channel-closed");
             }
             new_token
@@ -409,12 +462,15 @@ mod tests {
         state.bootstrap(bootstrap.into(), 0);
         state
             .authenticate(
+                AccessMode::Private,
                 bootstrap,
                 connection,
                 0,
                 &owner(),
-                token.into(),
-                channel.into(),
+                Ready {
+                    token: token.into(),
+                    channel: channel.into(),
+                },
             )
             .unwrap();
     }
@@ -429,41 +485,153 @@ mod tests {
         }
     }
     #[test]
+    fn local_admission_is_explicit_and_private_still_requires_credential() {
+        let mut state = Sessions::default();
+        assert_eq!(AccessMode::parse(None), Ok(AccessMode::Local));
+        assert_eq!(AccessMode::parse(Some("private")), Ok(AccessMode::Private));
+        assert!(AccessMode::parse(Some("other")).is_err());
+        assert!(
+            state
+                .authenticate(
+                    AccessMode::Private,
+                    "",
+                    1,
+                    0,
+                    &owner(),
+                    Ready {
+                        token: "a".into(),
+                        channel: "root".into()
+                    },
+                )
+                .is_err()
+        );
+        let first = state
+            .authenticate(
+                AccessMode::Local,
+                "",
+                1,
+                0,
+                &owner(),
+                Ready {
+                    token: "a".into(),
+                    channel: "root".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(first.token, "a");
+        assert!(state.check("root", 2, 0).is_err());
+        state.disconnect(1, 1);
+        let resumed = state
+            .authenticate(
+                AccessMode::Local,
+                "a",
+                2,
+                2,
+                &owner(),
+                Ready {
+                    token: "unused".into(),
+                    channel: "new-root".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(resumed.token, "a");
+        let mut restarted = Sessions::default();
+        let fresh = restarted
+            .authenticate(
+                AccessMode::Local,
+                "a",
+                3,
+                3,
+                &owner(),
+                Ready {
+                    token: "b".into(),
+                    channel: "restart-root".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(fresh.token, "b");
+    }
+
+    #[test]
+    fn explicit_private_reopen_replaces_only_idle_sessions() {
+        let mut state = Sessions::default();
+        for n in 0..MAX_SESSIONS {
+            shell(
+                &mut state,
+                &format!("first-{n}"),
+                &format!("session-{n}"),
+                n as u64,
+                &format!("shell-{n}"),
+            );
+        }
+        state.bootstrap("again".into(), 0);
+        let open = |state: &mut Sessions, token: &str| {
+            state.authenticate(
+                AccessMode::Private,
+                token,
+                10,
+                0,
+                &owner(),
+                Ready {
+                    token: "new".into(),
+                    channel: "new-channel".into(),
+                },
+            )
+        };
+        assert!(open(&mut state, "again").is_err());
+        state.disconnect(1, 0);
+        assert!(open(&mut state, "expired").is_err());
+        assert!(open(&mut state, "again").is_ok());
+        assert!(!state.sessions.contains_key("session-1"));
+        assert!(state.sessions.contains_key("session-0"));
+        assert!(state.bootstrap.is_none());
+    }
+
+    #[test]
     fn auth_expiry_is_checked_before_use_without_any_cleanup_tick() {
         let mut state = Sessions::default();
         state.bootstrap("launch".into(), 0);
         assert!(
             state
                 .authenticate(
+                    AccessMode::Private,
                     "launch",
                     1,
                     BOOTSTRAP_MS,
                     &owner(),
-                    "session".into(),
-                    "shell".into()
+                    Ready {
+                        token: "session".into(),
+                        channel: "shell".into()
+                    },
                 )
                 .is_err()
         );
         state.bootstrap("fresh".into(), BOOTSTRAP_MS);
         state
             .authenticate(
+                AccessMode::Private,
                 "fresh",
                 1,
                 BOOTSTRAP_MS,
                 &owner(),
-                "session".into(),
-                "shell".into(),
+                Ready {
+                    token: "session".into(),
+                    channel: "shell".into(),
+                },
             )
             .unwrap();
         assert!(
             state
                 .authenticate(
+                    AccessMode::Private,
                     "fresh",
                     2,
                     BOOTSTRAP_MS,
                     &owner(),
-                    "second".into(),
-                    "other".into()
+                    Ready {
+                        token: "second".into(),
+                        channel: "other".into()
+                    },
                 )
                 .is_err()
         );
@@ -471,12 +639,15 @@ mod tests {
         assert!(
             state
                 .authenticate(
+                    AccessMode::Private,
                     "session",
                     2,
                     BOOTSTRAP_MS + IDLE_MS,
                     &owner(),
-                    "unused".into(),
-                    "other".into()
+                    Ready {
+                        token: "unused".into(),
+                        channel: "other".into()
+                    },
                 )
                 .is_err()
         );
@@ -486,7 +657,17 @@ mod tests {
         let mut state = Sessions::default();
         state.bootstrap("launch".into(), 0);
         let ready = state
-            .authenticate("launch", 1, 0, &owner(), "session".into(), "shell".into())
+            .authenticate(
+                AccessMode::Private,
+                "launch",
+                1,
+                0,
+                &owner(),
+                Ready {
+                    token: "session".into(),
+                    channel: "shell".into(),
+                },
+            )
             .unwrap();
         state
             .mount(&ready.channel, 1, 0, "panel".into(), owner())
@@ -501,12 +682,15 @@ mod tests {
         assert_eq!(released.len(), 2);
         let fresh = state
             .authenticate(
+                AccessMode::Private,
                 "session",
                 2,
                 6,
                 &owner(),
-                "unused".into(),
-                "new-shell".into(),
+                Ready {
+                    token: "unused".into(),
+                    channel: "new-shell".into(),
+                },
             )
             .unwrap();
         assert_eq!(fresh.token, ready.token);
@@ -515,7 +699,17 @@ mod tests {
         state.logout(&fresh.channel, 2, 6).unwrap();
         assert!(
             state
-                .authenticate("session", 3, 7, &owner(), "unused".into(), "new".into())
+                .authenticate(
+                    AccessMode::Private,
+                    "session",
+                    3,
+                    7,
+                    &owner(),
+                    Ready {
+                        token: "unused".into(),
+                        channel: "new".into()
+                    },
+                )
                 .is_err()
         );
     }
@@ -525,7 +719,17 @@ mod tests {
         let mut state = Sessions::default();
         shell(&mut state, "launch-a", "a", 1, "a1");
         state
-            .authenticate("a", 2, 0, &owner(), "unused".into(), "a2".into())
+            .authenticate(
+                AccessMode::Private,
+                "a",
+                2,
+                0,
+                &owner(),
+                Ready {
+                    token: "unused".into(),
+                    channel: "a2".into(),
+                },
+            )
             .unwrap();
         state.mount("a1", 1, 0, "panel-a".into(), owner()).unwrap();
         shell(&mut state, "launch-b", "b", 3, "b1");
@@ -551,7 +755,17 @@ mod tests {
         }
         assert!(
             state
-                .authenticate("a", 4, 0, &owner(), "unused".into(), "a3".into())
+                .authenticate(
+                    AccessMode::Private,
+                    "a",
+                    4,
+                    0,
+                    &owner(),
+                    Ready {
+                        token: "unused".into(),
+                        channel: "a3".into()
+                    },
+                )
                 .is_err()
         );
         assert!(state.check("b1", 3, 0).is_ok());
@@ -564,7 +778,17 @@ mod tests {
         );
         assert!(
             state
-                .authenticate("b", 4, 0, &owner(), "unused".into(), "b2".into())
+                .authenticate(
+                    AccessMode::Private,
+                    "b",
+                    4,
+                    0,
+                    &owner(),
+                    Ready {
+                        token: "unused".into(),
+                        channel: "b2".into()
+                    },
+                )
                 .is_ok()
         );
     }
@@ -610,7 +834,17 @@ mod tests {
         state.admit(request("extra", "r"), 1, 0, 1).unwrap();
         state.disconnect(1, 0);
         state
-            .authenticate("session", 2, 1, &owner(), "unused".into(), "fresh".into())
+            .authenticate(
+                AccessMode::Private,
+                "session",
+                2,
+                1,
+                &owner(),
+                Ready {
+                    token: "unused".into(),
+                    channel: "fresh".into(),
+                },
+            )
             .unwrap();
         state
             .admit(request("fresh", "large"), 2, 1, MAX_QUEUED_BYTES)
@@ -625,7 +859,17 @@ mod tests {
             .unwrap();
         state.disconnect(2, 2);
         state
-            .authenticate("session", 3, 3, &owner(), "unused".into(), "last".into())
+            .authenticate(
+                AccessMode::Private,
+                "session",
+                3,
+                3,
+                &owner(),
+                Ready {
+                    token: "unused".into(),
+                    channel: "last".into(),
+                },
+            )
             .unwrap();
         state
             .admit(request("last", "large"), 3, 3, MAX_QUEUED_BYTES)

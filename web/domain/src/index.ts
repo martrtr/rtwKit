@@ -1,5 +1,5 @@
 /** Single-authority application operations over the raw browser transport. */
-import { BridgeError, type Client } from '@rintawa/bridge';
+import { BridgeError, parseUniqueJson, type Caller, type Client } from '@rintawa/bridge';
 export type Operation = { operation: string; itemIds: string[] };
 export type OperationStatus = { status: 'committed'; itemIds: string[] } | { status: 'failed'; reason: string } | { status: 'unknown'; itemIds: string[] };
 type Pending = { status: 'pending'; text?: string };
@@ -7,8 +7,8 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const ids = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 3 && value.every(id => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id));
 export class DomainError extends Error {
   readonly code: string;
-  readonly outcome: 'not-started' | 'unknown';
-  constructor(code: string, outcome: 'not-started' | 'unknown' = 'unknown') { super(code); this.name = 'DomainError'; this.code = code; this.outcome = outcome; }
+  readonly outcome: 'not-started' | 'partial' | 'unknown';
+  constructor(code: string, outcome: 'not-started' | 'partial' | 'unknown' = 'unknown') { super(code); this.name = 'DomainError'; this.code = code; this.outcome = outcome; }
 }
 function cancelled(signal?: AbortSignal): void { if (signal?.aborted) throw new DOMException('Operation observation stopped', 'AbortError'); }
 async function pause(signal?: AbortSignal): Promise<void> {
@@ -32,7 +32,7 @@ export class DomainClient {
     if (replies.length !== 1) throw new DomainError(replies.length ? 'ambiguous-owner' : 'unavailable');
     if (replies[0].length > 65536) throw new DomainError('message-too-large');
     let value: unknown;
-    try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(replies[0])); } catch { throw new DomainError('protocol-error'); }
+    try { value = parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(replies[0])); } catch { throw new DomainError('protocol-error'); }
     if (!object(value) || typeof value.ok !== 'boolean') throw new DomainError('protocol-error');
     if (value.ok) {
       if (Object.keys(value).some(key => !['ok', 'value'].includes(key)) || !('value' in value)) throw new DomainError('protocol-error');
@@ -76,7 +76,13 @@ export class DomainClient {
       }
     }
   }
+  /** Takes ownership of the handle. Releasing it does not cancel admitted work. */
   async wait(operation: Operation, signal?: AbortSignal, onText?: (text: string) => void): Promise<OperationStatus> {
+    try { return await this.observe(operation, signal, onText); }
+    finally { void this.release(operation).catch(() => {}); }
+  }
+  /** Observes a borrowed handle. The caller must release it when done. */
+  async observe(operation: Operation, signal?: AbortSignal, onText?: (text: string) => void): Promise<OperationStatus> {
     let previous = '';
     for (;;) {
       cancelled(signal);
@@ -96,11 +102,19 @@ export class DomainClient {
         }
         await pause(signal); continue;
       }
-      // The UI already knows this terminal outcome even if cleanup's reply is lost.
-      void this.release(operation).catch(() => {});
       return status;
     }
   }
 }
 
 export { observeResource, type Observation } from './observe.ts';
+
+export { ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type ExecutionProgress, type ExecutionReport } from './execution.ts';
+
+export { readRoleplayRoles, type RoleplayRoles } from "./roleplay.ts";
+
+export async function selectedDomain(client:Client, contract:string, point:string) {
+  const owners = await client.request('runtime-context.selected-providers',{id:contract,version:1}) as Caller[];
+  if(owners.length!==1)return null;
+  return new DomainClient({query:(name,bytes,signal)=>client.queryPeer(name,bytes,owners[0],signal)},point);
+}

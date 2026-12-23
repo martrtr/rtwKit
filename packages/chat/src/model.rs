@@ -1,24 +1,18 @@
-//! Pure Chat command validation and World transaction construction.
+//! Chat owns conversations, immutable message bodies, and occurrence relations.
+//! Scenes and Character own the cast; Chat only records who authored each message.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+pub const CONVERSATION: &str = "rintawa.chat.conversation@2";
+pub const MESSAGE: &str = "rintawa.chat.message@2";
+pub const ENTRY: &str = "rintawa.chat.entry@1";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Create {
     pub conversation_id: Uuid,
     pub title: String,
-    #[serde(default)]
-    pub character_id: Option<Uuid>,
-    #[serde(default)]
-    pub greeting: Option<Greeting>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Greeting {
-    pub message_id: Uuid,
-    pub entry_id: Uuid,
-    pub text: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,51 +21,94 @@ pub struct Append {
     pub message_id: Uuid,
     pub entry_id: Uuid,
     pub text: String,
+    pub attachments: Vec<Attachment>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AssistantAppend {
-    pub conversation_id: Uuid,
-    pub message_id: Uuid,
-    pub entry_id: Uuid,
-    pub user_message_id: Uuid,
-    pub expected_last_entry_id: Uuid,
-    #[serde(deserialize_with = "deserialize_revision")]
-    pub expected_conversation_revision: String,
-    #[serde(deserialize_with = "deserialize_revision")]
-    pub expected_user_revision: String,
-    pub text: String,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Conversation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<Trash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<crate::history::Version>,
     pub title: String,
-    #[serde(default)]
-    pub character_id: Option<Uuid>,
     pub last_entry_id: Option<Uuid>,
-    #[serde(
-        default = "initial_revision",
-        deserialize_with = "deserialize_revision"
-    )]
+    #[serde(deserialize_with = "deserialize_revision")]
     pub revision: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Message {
-    #[serde(
-        default = "initial_revision",
-        deserialize_with = "deserialize_revision"
-    )]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    #[serde(deserialize_with = "deserialize_revision")]
     pub revision: String,
     pub role: String,
     pub text: String,
+    pub attachments: Vec<Attachment>,
 }
-
-fn initial_revision() -> String {
-    "0".into()
+/// The encoded text leaves room for message metadata in one source page.
+pub const MAX_MESSAGE_TEXT_BYTES: usize = 44 * 1024;
+pub const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssetRef {
+    pub digest: String,
+    pub size: String,
+    pub media_type: String,
 }
-
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Attachment {
+    pub id: Uuid,
+    pub name: String,
+    pub reference: AssetRef,
+}
+pub fn attachments_schema() -> Value {
+    json!({"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":255},"reference":{"type":"object","properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"size":{"type":"string","pattern":"^[1-9][0-9]{0,9}$"},"mediaType":{"type":"string","minLength":3,"maxLength":127}},"required":["digest","size","mediaType"],"additionalProperties":false}},"required":["id","name","reference"],"additionalProperties":false}})
+}
+impl Message {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let mut ids = std::collections::HashSet::new();
+        if (self.text.trim().is_empty() && self.attachments.is_empty())
+            || self.text.len() > MAX_MESSAGE_TEXT_BYTES
+            || (self.text.len() > 16 * 1024
+                && serde_json::to_vec(&self.text)
+                    .map_or(true, |s| s.len() > MAX_MESSAGE_TEXT_BYTES))
+            || self.attachments.len() > 16
+            || self.attachments.iter().any(|a| {
+                let r = &a.reference;
+                a.id.is_nil()
+                    || !ids.insert(a.id)
+                    || a.name.trim().is_empty()
+                    || a.name.len() > 255
+                    || a.name.chars().any(char::is_control)
+                    || r.digest.strip_prefix("sha256:").is_none_or(|v| {
+                        v.len() != 64
+                            || !v
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    || r.size
+                        .parse::<u64>()
+                        .ok()
+                        .is_none_or(|n| n == 0 || n > MAX_ASSET_BYTES || n.to_string() != r.size)
+                    || r.media_type.len() > 127
+                    || r.media_type.split_once('/').is_none_or(|(a, b)| {
+                        a.is_empty()
+                            || b.is_empty()
+                            || !a.bytes().chain(b.bytes()).all(|c| {
+                                c.is_ascii_lowercase()
+                                    || c.is_ascii_digit()
+                                    || b"!#$%&'*+-.^_`|~".contains(&c)
+                            })
+                    })
+            })
+        {
+            return Err("invalid-message");
+        }
+        Ok(())
+    }
+}
 pub fn revision(value: &str) -> Result<u64, &'static str> {
     let counter = value.parse::<u64>().map_err(|_| "invalid-revision")?;
     if counter.to_string() != value {
@@ -79,7 +116,6 @@ pub fn revision(value: &str) -> Result<u64, &'static str> {
     }
     Ok(counter)
 }
-
 pub fn deserialize_revision<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -87,8 +123,48 @@ pub fn deserialize_revision<'de, D: serde::Deserializer<'de>>(
     revision(&value).map_err(serde::de::Error::custom)?;
     Ok(value)
 }
+fn key(id: &str, version: u32) -> Value {
+    json!({"id":id,"version":version})
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Trash {
+    pub trashed: bool,
+    #[serde(deserialize_with = "deserialize_revision")]
+    pub revision: String,
+}
 
-/// Facts come from Chat-owned reads; an arbitrary item ID alone proves no membership.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetTrash {
+    pub conversation_id: Uuid,
+    pub trashed: bool,
+    #[serde(deserialize_with = "deserialize_revision")]
+    pub expected_trash_revision: String,
+}
+
+pub fn trash_changes(input: SetTrash, mut root: Conversation) -> Result<Value, &'static str> {
+    if root.version.is_some() {
+        return Err("not-conversation-root");
+    }
+    let current = root.trash.as_ref();
+    let rev = current.map_or("0", |v| &v.revision);
+    if rev != input.expected_trash_revision || current.is_some_and(|v| v.trashed) == input.trashed {
+        return Err("stale-context");
+    }
+    root.trash = Some(Trash {
+        trashed: input.trashed,
+        revision: revision(rev)?
+            .checked_add(1)
+            .ok_or("revision-exhausted")?
+            .to_string(),
+    });
+    Ok(
+        json!({"changes":[{"operation":"set-property","item":input.conversation_id,
+        "key":key("rintawa.chat.conversation",2),"data":root}]}),
+    )
+}
+
 pub fn message_context(
     conversation_id: Uuid,
     message_id: Uuid,
@@ -106,75 +182,41 @@ pub fn message_context(
     if message.revision != expected_revision {
         return Err("stale-context");
     }
-    if !matches!(message.role.as_str(), "user" | "assistant") || message.text.trim().is_empty() {
+    if !matches!(message.role.as_str(), "user" | "assistant") || message.validate().is_err() {
         return Err("invalid-stored-data");
     }
     Ok(
-        json!({"conversationId":conversation_id,"messageId":message_id,"revision":message.revision,
-        "conversationRevision":conversation.revision,"role":message.role,"text":message.text}),
+        json!({"conversationId":conversation_id,"messageId":message_id,"revision":message.revision,"conversationRevision":conversation.revision,"role":message.role,"text":message.text,"attachments":message.attachments}),
     )
 }
-
-fn key(id: &str) -> Value {
-    json!({"id": id, "version": 1})
-}
-
 pub fn create_changes(
     input: &Create,
-    conversation_exists: bool,
-    character_is_object: bool,
-    greeting_items_exist: bool,
-) -> Result<Value, &'static str> {
+    item_exists: bool,
+    conversation: Option<&Conversation>,
+) -> Result<Option<Value>, &'static str> {
     if input.title.trim().is_empty() || input.title.len() > 256 {
         return Err("invalid-title");
     }
-    if conversation_exists {
-        return Err("item-exists");
-    }
-    if input.character_id.is_some() && !character_is_object {
-        return Err("invalid-character");
+    if let Some(existing) = conversation {
+        if existing.title == input.title && revision(&existing.revision).is_ok() {
+            return Ok(None);
+        }
+        return Err("conflicting-initialization");
     }
     let data = Conversation {
+        trash: None,
+        version: None,
         title: input.title.clone(),
-        character_id: input.character_id,
         last_entry_id: None,
-        revision: initial_revision(),
+        revision: "0".into(),
     };
-    let mut changes = json!({"changes":[
-        {"operation":"create-object","id":input.conversation_id},
-        {"operation":"set-property","item":input.conversation_id,"key":key("rintawa.chat.conversation"),"data":data}
-    ]});
-    if let Some(greeting) = &input.greeting {
-        if input.character_id.is_none() {
-            return Err("invalid-character");
-        }
-        let mut append = append_changes(
-            &Append {
-                conversation_id: input.conversation_id,
-                message_id: greeting.message_id,
-                entry_id: greeting.entry_id,
-                text: greeting.text.clone(),
-            },
-            &data,
-            greeting_items_exist,
-            greeting_items_exist,
-        )?;
-        append["changes"][1]["data"]["role"] = json!("assistant");
-        if serde_json::to_vec(&append["changes"][1]["data"])
-            .map_err(|_| "invalid-message")?
-            .len()
-            > 48 * 1024
-        {
-            return Err("invalid-message");
-        }
-        changes["changes"]
-            .as_array_mut()
-            .unwrap()
-            .extend(append["changes"].as_array().unwrap().iter().cloned());
+    let mut changes = Vec::new();
+    if !item_exists {
+        changes.push(json!({"operation":"create-object","id":input.conversation_id}));
     }
-    Ok(changes)
+    changes.push(json!({"operation":"set-property","item":input.conversation_id,"key":key("rintawa.chat.conversation",2),"data":data}));
+    Ok(Some(json!({"changes":changes})))
 }
-
 pub fn append_changes(
     input: &Append,
     conversation: &Conversation,
@@ -182,16 +224,17 @@ pub fn append_changes(
     entry_exists: bool,
 ) -> Result<Value, &'static str> {
     let message = Message {
+        interrupted: false,
         revision: "1".into(),
         role: "user".into(),
         text: input.text.clone(),
+        attachments: input.attachments.clone(),
     };
-    if input.text.trim().is_empty()
-        || input.text.len() > 16 * 1024
-        || serde_json::to_vec(&message)
-            .map_err(|_| "invalid-message")?
-            .len()
-            > 48 * 1024
+    message.validate()?;
+    if serde_json::to_vec(&message)
+        .map_err(|_| "invalid-message")?
+        .len()
+        > 48 * 1024
     {
         return Err("invalid-message");
     }
@@ -210,6 +253,15 @@ pub fn append_changes(
         return Err("stale-entry-id");
     }
     let mut updated = conversation.clone();
+    if let Some(version) = &mut updated.version
+        && conversation.revision == "1"
+        && matches!(
+            version.action,
+            crate::history::Action::Regenerate | crate::history::Action::Resume
+        )
+    {
+        version.alternative = Some(input.message_id);
+    }
     updated.last_entry_id = Some(input.entry_id);
     updated.revision = revision(&conversation.revision)?
         .checked_add(1)
@@ -217,87 +269,50 @@ pub fn append_changes(
         .to_string();
     Ok(json!({"changes":[
         {"operation":"create-object","id":input.message_id},
-        {"operation":"set-property","item":input.message_id,"key":key("rintawa.chat.message"),"data":message},
+        {"operation":"set-property","item":input.message_id,"key":key("rintawa.chat.message",2),"data":message},
         {"operation":"create-relation","id":input.entry_id,"subject":input.conversation_id,"object":input.message_id},
-        {"operation":"set-property","item":input.entry_id,"key":key("rintawa.chat.entry"),"data":{}},
-        {"operation":"set-property","item":input.conversation_id,"key":key("rintawa.chat.conversation"),"data":updated}
+        {"operation":"set-property","item":input.entry_id,"key":key("rintawa.chat.entry",1),"data":{}},
+        {"operation":"set-property","item":input.conversation_id,"key":key("rintawa.chat.conversation",2),"data":updated}
     ]}))
 }
-
-/// The caller supplies facts from the command's pinned Chat-owned snapshot.
-pub fn assistant_changes(
-    input: &AssistantAppend,
-    conversation: &Conversation,
-    boundary: Option<(Uuid, Uuid, bool)>,
-    user: Option<&Message>,
-    message_exists: bool,
-    entry_exists: bool,
-) -> Result<Value, &'static str> {
-    revision(&input.expected_conversation_revision)?;
-    revision(&input.expected_user_revision)?;
-    revision(&conversation.revision)?;
-    if let Some(message) = user {
-        revision(&message.revision)?;
-    }
-    if conversation.revision != input.expected_conversation_revision
-        || user.is_none_or(|message| message.revision != input.expected_user_revision)
-        || conversation.last_entry_id != Some(input.expected_last_entry_id)
-        || boundary != Some((input.conversation_id, input.user_message_id, true))
-        || user.is_none_or(|message| message.role != "user")
-    {
-        return Err("stale-context");
-    }
-    let mut changes = append_changes(
-        &Append {
-            conversation_id: input.conversation_id,
-            message_id: input.message_id,
-            entry_id: input.entry_id,
-            text: input.text.clone(),
-        },
-        conversation,
-        message_exists,
-        entry_exists,
-    )?;
-    changes["changes"][1]["data"]["role"] = json!("assistant");
-    if serde_json::to_vec(&changes["changes"][1]["data"])
-        .map_err(|_| "invalid-message")?
-        .len()
-        > 48 * 1024
-    {
-        return Err("invalid-message");
-    }
-    Ok(changes)
-}
-
-pub fn property_schemas() -> Vec<(&'static str, Value)> {
+pub fn property_schemas() -> Vec<(&'static str, u32, Value)> {
     vec![
         (
             "rintawa.chat.conversation",
-            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"title":{"type":"string","minLength":1,"maxLength":256},"characterId":{"type":["string","null"],"format":"uuid"},"lastEntryId":{"type":["string","null"],"format":"uuid"}},"required":["title","lastEntryId"],"additionalProperties":false}),
+            2,
+            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"title":{"type":"string","minLength":1,"maxLength":256},
+                "trash":{"type":"object","properties":{"trashed":{"type":"boolean"},"revision":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20}},"required":["trashed","revision"],"additionalProperties":false},
+                "version":{
+                "type":"object","properties":{
+                "root":{"type":"string","format":"uuid"},"parent":{"type":"string","format":"uuid"},
+                "target":{"type":"string","format":"uuid"},"alternative":{"type":["string","null"],"format":"uuid"},
+                "action":{"type":"string","enum":["edit","regenerate","resume","delete","truncate"]}},
+                "required":["root","parent","target","alternative","action"],"additionalProperties":false},
+                "lastEntryId":{"type":["string","null"],"format":"uuid"}},"required":["title","revision","lastEntryId"],"additionalProperties":false}),
         ),
         (
             "rintawa.chat.message",
-            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"role":{"type":"string","enum":["user","assistant"]},"text":{"type":"string","minLength":1}},"required":["role","text"],"additionalProperties":false}),
+            2,
+            json!({"type":"object","properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"interrupted":{"type":"boolean"},"role":{"type":"string","enum":["user","assistant"]},"text":{"type":"string"},"attachments":attachments_schema()},"required":["revision","role","text","attachments"],"additionalProperties":false}),
         ),
         (
             "rintawa.chat.entry",
+            1,
             json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
     ]
 }
-pub fn command_schemas() -> Vec<(&'static str, Value)> {
+pub fn command_schemas() -> Vec<(&'static str, u32, Value)> {
     vec![
         (
-            "rintawa.chat.assistant-append",
-            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"entryId":{"type":"string","format":"uuid"},"userMessageId":{"type":"string","format":"uuid"},"expectedLastEntryId":{"type":"string","format":"uuid"},"expectedConversationRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"expectedUserRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20},"text":{"type":"string","minLength":1}},"required":["conversationId","messageId","entryId","userMessageId","expectedLastEntryId","expectedConversationRevision","expectedUserRevision","text"],"additionalProperties":false}),
+            "rintawa.chat.set-trash",
+            1,
+            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"trashed":{"type":"boolean"},"expectedTrashRevision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20}},"required":["conversationId","trashed","expectedTrashRevision"],"additionalProperties":false}),
         ),
         (
             "rintawa.chat.create",
-            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"title":{"type":"string","minLength":1,"maxLength":256},"characterId":{"type":["string","null"],"format":"uuid"},"greeting":{"type":["object","null"],"properties":{"messageId":{"type":"string","format":"uuid"},"entryId":{"type":"string","format":"uuid"},"text":{"type":"string","minLength":1}},"required":["messageId","entryId","text"],"additionalProperties":false}},"required":["conversationId","title"],"additionalProperties":false}),
-        ),
-        (
-            "rintawa.chat.append",
-            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"entryId":{"type":"string","format":"uuid"},"text":{"type":"string","minLength":1}},"required":["conversationId","messageId","entryId","text"],"additionalProperties":false}),
+            2,
+            json!({"type":"object","properties":{"conversationId":{"type":"string","format":"uuid"},"title":{"type":"string","minLength":1,"maxLength":256}},"required":["conversationId","title"],"additionalProperties":false}),
         ),
     ]
 }
@@ -305,294 +320,108 @@ pub fn command_schemas() -> Vec<(&'static str, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn id(value: u128) -> Uuid {
-        Uuid::from_u128(value)
-    }
-    fn conversation() -> Conversation {
-        Conversation {
-            title: "A".into(),
-            character_id: Some(id(9)),
-            last_entry_id: None,
-            revision: initial_revision(),
-        }
-    }
-    fn append(entry: u128) -> Append {
-        Append {
-            conversation_id: id(1),
-            message_id: id(2),
-            entry_id: id(entry),
-            text: "hello".into(),
-        }
-    }
     #[test]
-    fn create_checks_and_initializes_conversation() {
-        let mut create = Create {
-            conversation_id: id(1),
+    fn trash_checks_competing_changes_without_advancing_the_transcript() {
+        let id = Uuid::from_u128(1);
+        let root = Conversation {
+            trash: None,
+            version: None,
             title: "Story".into(),
-            character_id: Some(id(9)),
-            greeting: None,
+            revision: "7".into(),
+            last_entry_id: Some(Uuid::from_u128(3)),
         };
-        let changes = create_changes(&create, false, true, false).unwrap();
+        let change = |trashed, rev: &str| SetTrash {
+            conversation_id: id,
+            trashed,
+            expected_trash_revision: rev.into(),
+        };
+        let tx = trash_changes(change(true, "0"), root.clone()).unwrap();
+        assert_eq!(tx["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(tx["changes"][0]["item"], json!(id));
+        let hidden: Conversation =
+            serde_json::from_value(tx["changes"][0]["data"].clone()).unwrap();
+        assert!(hidden.trash.as_ref().unwrap().trashed);
         assert_eq!(
-            changes["changes"][1]["data"],
-            json!({"title":"Story","characterId":id(9),"lastEntryId":null,"revision":"0"})
+            trash_changes(change(false, "0"), hidden.clone()),
+            Err("stale-context")
         );
-        assert!(create_changes(&create, true, true, false).is_err());
-        assert!(create_changes(&create, false, false, false).is_err());
-        create.title = " ".into();
-        assert!(create_changes(&create, false, true, false).is_err());
-        create.title = "é".repeat(129);
-        assert!(create_changes(&create, false, true, false).is_err());
-    }
-    #[test]
-    fn newer_append_advances_cursor_and_rejects_older() {
-        let original = conversation();
-        let changes = append_changes(&append(5), &original, false, false).unwrap();
-        assert_eq!(changes["changes"].as_array().unwrap().len(), 5);
-        let updated: Conversation =
-            serde_json::from_value(changes["changes"][4]["data"].clone()).unwrap();
-        assert_eq!(updated.title, original.title);
-        assert_eq!(updated.character_id, original.character_id);
-        assert_eq!(updated.last_entry_id, Some(id(5)));
+        let tx = trash_changes(change(false, "1"), hidden).unwrap();
+        let mut restored: Conversation =
+            serde_json::from_value(tx["changes"][0]["data"].clone()).unwrap();
         assert_eq!(
-            append_changes(&append(4), &updated, false, false),
-            Err("stale-entry-id")
+            trash_changes(change(true, "0"), restored.clone()),
+            Err("stale-context")
         );
-    }
-    #[test]
-    fn revisions_increment_atomically_and_overflow_leaves_input_untouched() {
-        let mut original = conversation();
-        original.revision = "18446744073709551614".into();
-        let changes = append_changes(&append(5), &original, false, false).unwrap();
-        assert_eq!(changes["changes"][1]["data"]["revision"], "1");
         assert_eq!(
-            changes["changes"][4]["data"]["revision"],
-            u64::MAX.to_string()
+            restored.trash.take(),
+            Some(Trash {
+                trashed: false,
+                revision: "2".into()
+            })
         );
-        assert_eq!(original.revision, "18446744073709551614");
-        let exhausted: Conversation =
-            serde_json::from_value(changes["changes"][4]["data"].clone()).unwrap();
-        assert_eq!(
-            append_changes(&append(6), &exhausted, false, false),
-            Err("revision-exhausted")
-        );
-        assert_eq!(exhausted.last_entry_id, Some(id(5)));
-        for invalid in [
-            "",
-            "00",
-            "01",
-            "+1",
-            "-1",
-            " 1",
-            "1 ",
-            "1.0",
-            "1e0",
-            "18446744073709551616",
-        ] {
-            let mut corrupt = original.clone();
-            corrupt.revision = invalid.into();
-            assert_eq!(
-                append_changes(&append(5), &corrupt, false, false),
-                Err("invalid-revision"),
-                "{invalid}"
-            );
-        }
+        assert_eq!(restored, root);
     }
 
     #[test]
-    fn active_absent_fields_read_as_zero_but_invalid_present_revisions_reject() {
-        let raw_conversation = json!({"title":"Existing","lastEntryId":null});
-        let raw_message = json!({"role":"user","text":"Existing"});
-        let conversation: Conversation = serde_json::from_value(raw_conversation.clone()).unwrap();
-        let message: Message = serde_json::from_value(raw_message.clone()).unwrap();
-        assert_eq!(conversation.revision, "0");
-        assert_eq!(message.revision, "0");
-        assert!(raw_conversation.get("revision").is_none());
-        assert!(raw_message.get("revision").is_none());
-        for invalid in [
-            json!(null),
-            json!(1),
-            json!("01"),
-            json!("+1"),
-            json!("18446744073709551616"),
-        ] {
-            let mut conversation = raw_conversation.clone();
-            let mut message = raw_message.clone();
-            conversation["revision"] = invalid.clone();
-            message["revision"] = invalid;
-            assert!(serde_json::from_value::<Conversation>(conversation).is_err());
-            assert!(serde_json::from_value::<Message>(message).is_err());
-        }
-        for valid in ["0", "1", "18446744073709551615"] {
-            assert_eq!(revision(valid).unwrap().to_string(), valid);
-        }
-    }
-
-    #[test]
-    fn get_message_requires_tagged_membership_and_exact_version() {
-        let conversation = conversation();
-        let message = Message {
-            role: "user".into(),
-            text: "private transcript".into(),
-            revision: "1".into(),
+    fn attachment_only_message_is_native_and_validates_size_and_identity() {
+        let item = Attachment {
+            id: Uuid::from_u128(10),
+            name: "art.png".into(),
+            reference: AssetRef {
+                digest: format!("sha256:{}", "a".repeat(64)),
+                size: MAX_ASSET_BYTES.to_string(),
+                media_type: "image/png".into(),
+            },
         };
-        let membership = Some((id(1), id(2), true));
-        assert_eq!(
-            message_context(id(1), id(2), "1", &conversation, &message, membership).unwrap(),
-            json!({"conversationId":id(1),"messageId":id(2),"revision":"1","conversationRevision":"0","role":"user","text":"private transcript"})
-        );
-        assert_eq!(
-            message_context(id(1), id(2), "0", &conversation, &message, membership),
-            Err("stale-context")
-        );
-        for wrong in [
-            None,
-            Some((id(9), id(2), true)),
-            Some((id(1), id(9), true)),
-            Some((id(1), id(2), false)),
-        ] {
-            assert_eq!(
-                message_context(id(1), id(2), "1", &conversation, &message, wrong),
-                Err("not-found")
-            );
-        }
-    }
-
-    #[test]
-    fn append_rejects_invalid_text_and_conflicts() {
-        let conv = conversation();
-        let mut input = append(3);
-        input.text = " ".into();
-        assert!(append_changes(&input, &conv, false, false).is_err());
-        input.text = "x".repeat(16 * 1024 + 1);
-        assert!(append_changes(&input, &conv, false, false).is_err());
-        input.text = "\u{0000}".repeat(9000);
-        assert!(append_changes(&input, &conv, false, false).is_err());
-        input.text = "ok".into();
-        assert!(append_changes(&input, &conv, true, false).is_err());
-        assert!(append_changes(&input, &conv, false, true).is_err());
-        input.entry_id = input.message_id;
-        assert!(append_changes(&input, &conv, false, false).is_err());
-        input.entry_id = input.conversation_id;
-        assert!(append_changes(&input, &conv, false, false).is_err());
-    }
-    #[test]
-    fn assistant_append_requires_current_user_boundary_and_uses_one_transaction() {
-        let mut conv = conversation();
-        conv.last_entry_id = Some(id(5));
-        let input = AssistantAppend {
-            conversation_id: id(1),
-            message_id: id(6),
-            entry_id: id(7),
-            user_message_id: id(2),
-            expected_last_entry_id: id(5),
-            expected_conversation_revision: "0".into(),
-            expected_user_revision: "1".into(),
-            text: "reply".into(),
-        };
-        let boundary = Some((id(1), id(2), true));
-        let user = Message {
-            role: "user".into(),
-            text: "input".into(),
-            revision: "1".into(),
-        };
-        let assistant = Message {
-            role: "assistant".into(),
-            ..user.clone()
-        };
-        let result = assistant_changes(&input, &conv, boundary, Some(&user), false, false).unwrap();
-        assert_eq!(result["changes"].as_array().unwrap().len(), 5);
-        assert_eq!(result["changes"][1]["data"]["role"], "assistant");
-        assert_eq!(result["changes"][4]["data"]["lastEntryId"], json!(id(7)));
-        for wrong in [
-            None,
-            Some((id(9), id(2), true)),
-            Some((id(1), id(9), true)),
-            Some((id(1), id(2), false)),
-        ] {
-            assert_eq!(
-                assistant_changes(&input, &conv, wrong, Some(&user), false, false),
-                Err("stale-context")
-            );
-        }
-        assert_eq!(
-            assistant_changes(&input, &conv, boundary, Some(&assistant), false, false),
-            Err("stale-context")
-        );
-        assert!(assistant_changes(&input, &conv, boundary, Some(&user), true, false).is_err());
-        assert!(assistant_changes(&input, &conv, boundary, Some(&user), false, true).is_err());
-
-        let mut stale = conv.clone();
-        stale.revision = "1".into();
-        assert_eq!(
-            assistant_changes(&input, &stale, boundary, Some(&user), false, false),
-            Err("stale-context")
-        );
-        let revised_user = Message {
-            revision: "2".into(),
-            ..user.clone()
-        };
-        assert_eq!(
-            assistant_changes(&input, &conv, boundary, Some(&revised_user), false, false),
-            Err("stale-context")
-        );
-        assert_eq!(
-            assistant_changes(&input, &conv, boundary, None, false, false),
-            Err("stale-context")
-        );
-        let serialized = serde_json::to_value(&input).unwrap();
-        for field in ["expectedConversationRevision", "expectedUserRevision"] {
-            let mut missing = serialized.clone();
-            missing.as_object_mut().unwrap().remove(field);
-            assert!(serde_json::from_value::<AssistantAppend>(missing).is_err());
-            for invalid in ["01", "-1", "18446744073709551616"] {
-                let mut invalid_input = serialized.clone();
-                invalid_input[field] = json!(invalid);
-                assert!(serde_json::from_value::<AssistantAppend>(invalid_input).is_err());
-            }
-        }
-        conv.last_entry_id = Some(id(8));
-        assert_eq!(
-            assistant_changes(&input, &conv, boundary, Some(&user), false, false),
-            Err("stale-context")
-        );
-    }
-}
-
-#[cfg(test)]
-mod greeting_tests {
-    use super::*;
-    #[test]
-    fn initial_assistant_is_atomic_and_conflicts_create_nothing() {
-        let input = Create {
+        let input = Append {
             conversation_id: Uuid::from_u128(1),
-            title: "Story".into(),
-            character_id: Some(Uuid::from_u128(9)),
-            greeting: Some(Greeting {
-                message_id: Uuid::from_u128(2),
-                entry_id: Uuid::from_u128(3),
-                text: "Hello You".into(),
-            }),
+            message_id: Uuid::from_u128(2),
+            entry_id: Uuid::from_u128(3),
+            text: String::new(),
+            attachments: vec![item.clone()],
         };
-        let tx = create_changes(&input, false, true, false).unwrap();
-        assert_eq!(tx["changes"].as_array().unwrap().len(), 7);
-        assert_eq!(tx["changes"][3]["data"]["role"], "assistant");
-        assert_eq!(tx["changes"][3]["data"]["revision"], "1");
-        assert_eq!(tx["changes"][6]["data"]["revision"], "1");
-        assert_eq!(
-            tx["changes"][6]["data"]["lastEntryId"],
-            input.greeting.as_ref().unwrap().entry_id.to_string()
-        );
-        assert!(create_changes(&input, true, true, false).is_err());
-        assert!(create_changes(&input, false, true, true).is_err());
+        let c = Conversation {
+            trash: None,
+            version: None,
+            title: "chat".into(),
+            last_entry_id: None,
+            revision: "0".into(),
+        };
+        let changes = append_changes(&input, &c, false, false).unwrap();
+        let mut message: Message =
+            serde_json::from_value(changes["changes"][1]["data"].clone()).unwrap();
+        assert_eq!(message.attachments, vec![item.clone()]);
+        assert!(message.text.is_empty());
+        message.attachments.push(item);
+        assert_eq!(message.validate(), Err("invalid-message"));
+        message.attachments.pop();
+        message.attachments[0].reference.size = (MAX_ASSET_BYTES + 1).to_string();
+        assert_eq!(message.validate(), Err("invalid-message"));
+        message.attachments.clear();
+        assert_eq!(message.validate(), Err("invalid-message"));
+    }
+    #[test]
+    fn create_can_attach_to_scene_and_repeat_exactly() {
+        let id = Uuid::from_u128(1);
+        let input = Create {
+            conversation_id: id,
+            title: "Story".into(),
+        };
+        let tx = create_changes(&input, true, None).unwrap().unwrap();
+        assert_eq!(tx["changes"].as_array().unwrap().len(), 1);
+        let existing = Conversation {
+            trash: None,
+            version: None,
+            title: "Story".into(),
+            last_entry_id: Some(Uuid::from_u128(2)),
+            revision: "1".into(),
+        };
+        assert_eq!(create_changes(&input, true, Some(&existing)), Ok(None));
         let mut conflict = input.clone();
-        conflict.greeting.as_mut().unwrap().message_id = input.conversation_id;
-        assert!(create_changes(&conflict, false, true, false).is_err());
-        let mut unlinked = input.clone();
-        unlinked.character_id = None;
-        assert!(create_changes(&unlinked, false, true, false).is_err());
-        let mut oversized = input;
-        oversized.greeting.as_mut().unwrap().text = "x".repeat(16385);
-        assert!(create_changes(&oversized, false, true, false).is_err());
+        conflict.title = "Other".into();
+        assert_eq!(
+            create_changes(&conflict, true, Some(&existing)),
+            Err("conflicting-initialization")
+        );
     }
 }

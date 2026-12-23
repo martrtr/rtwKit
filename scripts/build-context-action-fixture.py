@@ -26,7 +26,7 @@ const state=window.__fixture={role,effects:[],received:[],point:role==='good'?ow
 const encode=v=>new TextEncoder().encode(JSON.stringify(v));
 const ask=async(point,call)=>{const replies=await client.query(point,encode(call));if(replies.length!==1)throw Error('unavailable');const value=JSON.parse(new TextDecoder().decode(replies[0]));if(!value.ok)throw Error(value.error.code);return value.value;};
 const authorized=async caller=>{const selected=await client.request('runtime-context.selected-providers',{id:'rintawa.chat',version:1});if(selected.length!==1||selected[0].instanceId!==caller.instanceId||caller.componentId!=='ui')return false;const views=await client.views();return views.filter(v=>v.restoreKey.instanceId===caller.instanceId&&v.restoreKey.componentId===caller.componentId&&v.activation===caller.activation).length===1;};
-const discovery=await client.serve('rintawa/chat/message-actions/v1',()=>encode({actionPoint:state.point,actions:state.duplicate?[{id:'inspect',label:'Duplicate fixture',order:0},{id:'inspect',label:'Duplicate fixture',order:1}]:[{id:'inspect',label:role==='good'?'Inspect message':'Spoof action',order:role==='good'?10:20}]}));
+const discovery=await client.serve('rintawa/chat/message-actions/v2',()=>encode({actionPoint:state.point,actions:state.duplicate?[{id:'inspect',label:'Duplicate fixture',order:0},{id:'inspect',label:'Duplicate fixture',order:1}]:[{id:'inspect',label:role==='good'?'Inspect message':'Spoof action',order:role==='good'?10:20}]}));
 const invoke=await client.serve(ownPoint,async query=>{
  const call=JSON.parse(new TextDecoder().decode(query.payload));state.received.push(call.method);
  const error=code=>encode({ok:false,error:{code}});
@@ -35,7 +35,7 @@ const invoke=await client.serve(ownPoint,async query=>{
  if(call.method==='status'){const operation=state.pending.get(call.operation);if(!operation||operation.released)return error('invalid-operation');return encode({ok:true,value:operation.done?{status:'completed',message:'Inspected saved message'}:{status:'pending',operation:call.operation}});}
  if(call.method!=='invoke'||call.actionId!=='inspect')return error('invalid-request');
  if(state.pending.size>=16)return error('limit-exceeded');
- let message;try{message=await ask('rintawa/chat/v1',{method:'get-message',...call.context});}catch(e){return error(e.message);}
+ let message;try{message=await ask('rintawa/chat/v1',{method:'get-message',conversationId:call.context.conversationId,entryId:call.context.entryId,messageId:call.context.messageId,expectedRevision:call.context.expectedRevision});}catch(e){return error(e.message);}
  if(state.hold){
   const bytes=crypto.getRandomValues(new Uint8Array(32));let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);const token=btoa(binary).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
   const work={done:false,released:false};state.pending.set(token,work);setTimeout(()=>{state.effects.push({context:call.context,text:message.text,caller:query.caller});work.done=true;if(work.released)state.pending.delete(token);},700);

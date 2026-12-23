@@ -1,0 +1,61 @@
+import type { Artifact } from './inventory';
+import type { Selection } from './scope';
+
+type Media = {digest:string;file:string;bytes:number};
+export type Listing = {
+  contracts?:Partial<import('./dependencies').Contracts>; downloads?:number|null;
+  id:string; subject:string|null; platform:string; content:string;
+  file:{digest:string;bytes:number}; avatar?:{image:Media;pixelated:boolean}; previews:Media[];
+  card:{ name:string; version:string; summary:string; license:string; tags:string[]; changes:string[] };
+};
+export type Snapshot = { rows:Listing[]; platform:string };
+export type Page = Snapshot & { next:string|null };
+
+export async function readCatalog(read:(after:string|null)=>Promise<Page>):Promise<Snapshot> {
+  const rows:Listing[]=[];
+  let after:string|null=null;
+  for (;;) {
+    const page=await read(after);
+    rows.push(...page.rows);
+    if (!page.next) return {rows,platform:page.platform};
+    if (!page.rows.length || (after && after>=page.next) || rows.length>10_000) throw Error('invalid');
+    after=page.next;
+  }
+}
+
+export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selections:Selection[]) {
+  const origins=new Set<string>();
+  const versions=new Map<string,Artifact[]>();
+  for (const item of library.values()) {
+    if(item.error)continue;
+    if(item.hubId)origins.add(item.hubId);
+    if(item.content!=='rintawa.extension@1'||!item.subject)continue;
+    const builds=versions.get(item.subject)??[];
+    builds.push(item);
+    versions.set(item.subject,builds);
+  }
+  return snapshot.rows.map(row=>{
+    const {subject,content,file,platform}=row;
+    const compatible=platform==='any' || platform===snapshot.platform;
+    const local=library.get(file.digest);
+    const cached=local && !local.error && local.content===content && (!subject ||
+        (local.subject===subject && local.version===row.card.version)) ? local : null;
+    const copies=subject ? selections.filter(s=>s.subject===subject) : [];
+    const installed=copies.find(s=>s.slot===null) ?? (copies.length===1?copies[0]:undefined);
+    const ambiguous=copies.length>1 && !installed;
+    const active=!!installed && installed.digest===file.digest;
+    // Only a verified download establishes an update relationship.
+    const update=compatible && (subject ? !!installed && !installed.local && !active && !library.get(installed.digest)?.error && library.get(installed.digest)?.hubId===row.id
+      : origins.has(row.id) && !cached);
+    // Identity groups builds for browsing only. It never grants a receipt.
+    const builds=subject && content==='rintawa.extension@1' ? versions.get(subject)??[] : [];
+    return {row,compatible,cached,installed,active,update,ambiguous,builds};
+  });
+}
+export type Entry=ReturnType<typeof entries>[number];
+
+export function matches({row}:Entry,search:string) {
+  const haystack=[row.id,row.subject??'',row.card.name,row.card.summary,row.card.version,row.content,...row.card.tags]
+    .join(' ').toLowerCase();
+  return search.toLowerCase().trim().split(/\s+/).every(word=>haystack.includes(word));
+}

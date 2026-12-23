@@ -12,9 +12,15 @@ def install(path,component,permissions):
  output=cmd('install',path);instance=re.search(r'^instance = (.+)$',output,re.M)[1]
  for permission in permissions:cmd('grant-runtime',instance,component,permission)
  return instance
-install(artifacts/'web-runtime.rtw','runtime',['background-task','loopback-listen'])
-install(artifacts/'web-ui.rtw','shell',['background-task','world-session-read','world-session-write'])
-install(artifacts/'dice.rtw','dice',['background-task'])
+runtime=install(artifacts/'web-runtime.rtw','runtime',['background-task','loopback-listen'])
+with (home/'profiles/baseline.toml').open('a') as profile:
+ for key,value in [('rintawa.web.access.v1','private'),('rintawa.web.port.v1','0')]:
+  profile.write(f'\n[[preferences]]\nscope-id = "host"\ninstance-id = "{runtime}"\ncomponent-id = "runtime"\nkey = "{key}"\nvalue = "{value}"\n')
+shell_instance=install(artifacts/'web-ui.rtw','shell',['background-task','world-session-read','world-session-write'])
+cmd("grant-runtime",shell_instance,"settings","background-task")
+for permission in ['background-task','world-session-read','asset-read']:cmd('grant-runtime',shell_instance,'home',permission)
+probe=root/'panel-probe.rtw';subprocess.run(['node',str(pathlib.Path(__file__).with_name('build-panel-probe.mjs')),str(probe)],check=True)
+install(probe,'probe',['background-task'])
 process=subprocess.Popen([str(core),'--home',str(home),'run'],env=os.environ|{'RUST_LOG':'info'},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
 lines=queue.Queue();log=(root/'host.log').open('w')
 def output():
@@ -28,7 +34,7 @@ try:
   except queue.Empty:
    if process.poll() is not None:raise RuntimeError('Host exited; inspect redacted host log')
    continue
-  match=re.search(r'http://127\.0\.0\.1:\d+/shell/[^\s\x1b]+',line)
+  match=re.search(r'http://127\.0\.0\.1:\d+/#[A-Za-z0-9_-]{43}',line)
   if match:url=match[0];break
  assert url,'No private launch URL; inspect redacted host log'
  parts=urllib.parse.urlsplit(url);port=parts.port;token=parts.fragment
@@ -66,7 +72,7 @@ try:
  bad=WS('null');assert b'403' in bad.header;bad.sock.close()
  ws=WS();assert b'101' in ws.header
  ws.send({'v':1,'type':'auth','token':token});ready=ws.receive();assert ready['type']=='ready';shell=ready['channel']
- listing=ws.call(shell,'ui.list',{});assert listing['ok'];views=[v for v in listing['value'] if v['restoreKey']['componentId']=='dice'];assert len(views)==1
+ listing=ws.call(shell,'ui.list',{});assert listing['ok'];views=[v for v in listing['value'] if v['restoreKey']['componentId']=='probe'];assert len(views)==1
  a=ws.call(shell,'ui.mount',{'id':views[0]['id']})['value']['channel'];b=ws.call(shell,'ui.mount',{'id':views[0]['id']})['value']['channel']
  assert not ws.call(a,'world-sessions.list-worlds',{})['ok']
  declaration=ws.call(a,'transport.declare-polled',{'point':'fixture/browser'})['value']
@@ -77,23 +83,24 @@ try:
   request=ws.call(a,'transport.next-query',{'queryable':declaration})['value']
   if request:break
  assert request and base64.b64decode(request['payload'])==b'hello'
- assert request['caller']['componentId']=='dice' and isinstance(request['caller']['activation'],str)
+ assert request['caller']['componentId']=='probe' and isinstance(request['caller']['activation'],str)
  assert ws.call(a,'transport.reply-query',{'handle':request['handle'],'payload':base64.b64encode(b'answer').decode()})['ok']
  result=None
  for _ in range(20):
   result=ws.call(b,'transport.poll-query',{'handle':outgoing})
   if result.get('value') is not None:break
  assert result['ok'] and [base64.b64decode(x) for x in result['value']]==[b'answer'],result
- layout={'version':1,'panels':[{'panelId':'one','restoreKey':views[0]['restoreKey']}],'dockview':{}}
- assert ws.call(shell,'ui.layout.set',{'layout':layout})['ok']
+ assert not ws.call(a,'ui.list',{})['ok']
+ for method in ['ui.layout.get','ui.layout.set','ui.layout.reset','ui.workspace-views']:
+  assert not ws.call(shell,method,{'worldId':'00000000-0000-4000-8000-000000000001'})['ok']
  checks=[]
  if '--clock-unavailable' in sys.argv:
-  ws.send({'v':1,'id':'clock-fault','channel':shell,'method':'ui.layout.reset','args':{}})
+  ws.send({'v':1,'id':'clock-fault','channel':shell,'method':'ui.unmount','args':{'channel':a}})
   response=ws.receive()
   assert (response['v'],response['id'],response['channel'],response['ok'])==(1,'clock-fault',shell,False)
   assert response['error']['code']=='unavailable' and response['error']['outcome']=='not-started'
-  assert ws.call(shell,'ui.layout.get',{})['value']==layout
-  checks.append('clock admission error preserves layout, socket and channel')
+  assert ws.call(a,'transport.next-query',{'queryable':declaration})['ok']
+  checks.append('clock admission error preserves mounted channel and live queryable')
  # The first 64 KiB leaves an unfinished frame. The next TCP read can span both messages.
  payload=base64.b64encode(b'A'*(64*1024)).decode()
  request_ids=['part-a','part-b']
@@ -108,12 +115,8 @@ try:
   assert reply['ok'] and reply['channel']==b
   assert ws.call(b,'transport.close-query',{'handle':reply['value']})['ok']
  checks.append('bounded TCP reads preserve both coalesced WebSocket requests')
- assert ws.call(shell,'ui.layout.get',{})['value']==layout
- assert not ws.call(a,'ui.layout.get',{})['ok']
  assert ws.call(shell,'ui.unmount',{'channel':a})['ok']
  assert ws.call(a,'transport.next-query',{'queryable':declaration})['error']['code']=='channel-closed'
- assert ws.call(shell,'ui.layout.reset',{})['ok']
- assert ws.call(shell,'ui.layout.get',{})['value'] is None
  assert ws.call(shell,'world-sessions.list-worlds',{})['ok']
  # Reauthentication preserves token, but every connection gets fresh channels.
  same=WS();same.send({'v':1,'type':'auth','token':ready['token']});same_ready=same.receive()
@@ -124,7 +127,7 @@ try:
  while time.monotonic()<deadline and renewed is None:
   try:line=lines.get(timeout=.2)
   except queue.Empty:continue
-  match=re.search(r'http://127\.0\.0\.1:\d+/shell/[^\s\x1b]+',line)
+  match=re.search(r'http://127\.0\.0\.1:\d+/#[A-Za-z0-9_-]{43}',line)
   if match:renewed=urllib.parse.urlsplit(match[0]).fragment
  assert renewed,'Replacement bootstrap was not issued'
  other=WS();other.send({'v':1,'type':'auth','token':renewed});other_ready=other.receive()
@@ -141,7 +144,7 @@ try:
   assert len(error.args)==1 and isinstance(error.args[0],tuple) and error.args[0][0]&15==8, error
  other.sock.close();same.sock.close()
  ws.sock.close()
- print(json.dumps({'result':'passed','checks':['real WASM runtime target','exact Origin rejection','extension offer without negotiation','same-activation channel resource isolation','D8 query/reply without blocked pump','attested caller','shell-owned layout operations','panel admin denial','unmount cleanup','same-token reconnect uses fresh channels','logout revokes sibling connections and preserves another session',*checks],'home':str(home),'redacted_host_log':str(log.name)}))
+ print(json.dumps({'result':'passed','checks':['real WASM runtime target','exact Origin rejection','extension offer without negotiation','same-activation channel resource isolation','D8 query/reply without blocked pump','attested caller','obsolete layout operations rejected','panel admin denial','unmount cleanup','same-token reconnect uses fresh channels','logout revokes sibling connections and preserves another session',*checks],'home':str(home),'redacted_host_log':str(log.name)}))
 finally:
  if process.poll() is None:
   process.send_signal(signal.SIGINT)

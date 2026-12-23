@@ -1,4 +1,4 @@
-//! First provider-owned adapter: OpenAI Chat Completions SSE.
+//! Provider-owned adapter: OpenAI Chat Completions SSE and JSON replies.
 //!
 //! The adapter is intentionally separate from the provider-neutral inference
 //! contract and cannot mutate a World. HTTP and opaque operation handles live
@@ -10,7 +10,7 @@
 pub mod model_catalog;
 
 use rintawa_inference_contracts::{
-    InferenceChunk, InferenceCompleted, InferenceRequest, InferenceRole, InferenceUsage,
+    InferenceChunk, InferenceCompleted, InferenceMessage, InferenceRequest, InferenceUsage,
     MAX_INFERENCE_OUTPUT_BYTES,
 };
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,17 @@ pub fn build_chat_request(
     request: &InferenceRequest,
     config: &OpenAiConnection,
 ) -> Result<Vec<u8>, ProviderError> {
+    build_chat_request_with_options(request, config, |_| {})
+}
+
+/// Builds the final request directly from borrowed messages, with an owner
+/// adapter customizing only the small top-level protocol option map. The
+/// model and messages cannot be overridden by that map.
+pub fn build_chat_request_with_options(
+    request: &InferenceRequest,
+    config: &OpenAiConnection,
+    customize: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<Vec<u8>, ProviderError> {
     config.validate()?;
     request
         .validate()
@@ -122,6 +133,7 @@ pub fn build_chat_request(
         messages,
         max_output_tokens,
         temperature,
+        response_schema,
     } = request
     else {
         return Err(ProviderError::InvalidRequest);
@@ -130,31 +142,133 @@ pub fn build_chat_request(
     if model.trim().is_empty() || model.len() > MAX_PROVIDER_MODEL_BYTES {
         return Err(ProviderError::InvalidRequest);
     }
-    let messages = messages
-        .iter()
-        .map(|message| {
-            let role = match message.role {
-                InferenceRole::System => "system",
-                InferenceRole::Developer => "developer",
-                InferenceRole::User => "user",
-                InferenceRole::Assistant => "assistant",
-            };
-            json!({"role":role, "content":message.content})
-        })
-        .collect::<Vec<_>>();
-    let mut body = json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-        "stream_options": {"include_usage": true},
-    });
+
+    // No intermediate Value tree or JSON round-trip for prompt messages.
+    #[derive(Serialize)]
+    struct Body<'a> {
+        model: &'a str,
+        messages: &'a [InferenceMessage],
+        #[serde(flatten)]
+        options: serde_json::Map<String, Value>,
+    }
+    let mut options = serde_json::Map::new();
+    options.insert("stream".into(), json!(true));
+    options.insert("stream_options".into(), json!({"include_usage":true}));
     if let Some(tokens) = max_output_tokens {
-        body["max_completion_tokens"] = json!(tokens);
+        options.insert("max_completion_tokens".into(), json!(tokens));
     }
     if let Some(value) = temperature {
-        body["temperature"] = json!(value);
+        options.insert("temperature".into(), json!(value));
     }
-    serde_json::to_vec(&body).map_err(|_| ProviderError::InvalidRequest)
+    if let Some(schema) = response_schema {
+        options.insert("response_format".into(),json!({"type":"json_schema","json_schema":{"name":"rtwkit_response","strict":true,"schema":schema}}));
+    }
+    customize(&mut options);
+    if options.contains_key("model") || options.contains_key("messages") {
+        return Err(ProviderError::InvalidRequest);
+    }
+    let mut bytes =
+        Vec::with_capacity(messages.iter().map(|m| m.content.len()).sum::<usize>() + 1024);
+    serde_json::to_writer(
+        &mut bytes,
+        &Body {
+            model,
+            messages,
+            options,
+        },
+    )
+    .map_err(|_| ProviderError::InvalidRequest)?;
+    Ok(bytes)
+}
+
+fn reported_usage(value: &Value) -> Option<InferenceUsage> {
+    let usage = value.get("usage")?.as_object()?;
+    let input_tokens = usage.get("prompt_tokens")?.as_u64()?;
+    let output_tokens = usage.get("completion_tokens")?.as_u64()?;
+    Some(InferenceUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens: usage
+            .get("prompt_tokens_details")
+            .and_then(|v| v.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|n| *n <= input_tokens),
+    })
+}
+
+/// Parse one complete non-streaming OpenAI-compatible Chat Completions reply.
+/// Only one index-zero text choice is accepted; tool calls and malformed
+/// content are not silently interpreted as text. The owner decides whether the
+/// reported finish reason authorizes publication.
+pub fn decode_chat_completion(
+    bytes: &[u8],
+    fallback_model: &str,
+) -> Result<(InferenceCompleted, String), ProviderError> {
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(ProviderError::LimitExceeded);
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidStream)?;
+    if value.get("error").is_some_and(|v| !v.is_null()) {
+        return Err(ProviderError::InvalidStream);
+    }
+    let model = match value.get("model") {
+        None => fallback_model,
+        Some(v) => v.as_str().ok_or(ProviderError::InvalidStream)?,
+    };
+    if model.is_empty() || model.len() > MAX_PROVIDER_MODEL_BYTES {
+        return Err(ProviderError::InvalidStream);
+    }
+    let choices = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() == 1)
+        .ok_or(ProviderError::InvalidStream)?;
+    let choice = &choices[0];
+    if choice.get("index").and_then(Value::as_u64) != Some(0) {
+        return Err(ProviderError::InvalidStream);
+    }
+    let message = choice
+        .get("message")
+        .and_then(Value::as_object)
+        .ok_or(ProviderError::InvalidStream)?;
+    if message
+        .get("role")
+        .is_some_and(|v| v.as_str() != Some("assistant"))
+        || ["tool_calls", "function_call"]
+            .iter()
+            .any(|key| message.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(ProviderError::InvalidStream);
+    }
+    let reason = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.is_empty() && reason.len() <= 64)
+        .ok_or(ProviderError::InvalidStream)?;
+    if matches!(reason, "tool_calls" | "function_call") {
+        return Err(ProviderError::InvalidStream);
+    }
+    let refusal = match message.get("refusal") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(v)) => !v.is_empty(),
+        _ => return Err(ProviderError::InvalidStream),
+    };
+    let text = match message.get("content") {
+        Some(Value::String(v)) => v.as_str(),
+        Some(Value::Null) if refusal || reason == "content_filter" || reason == "length" => "",
+        _ => return Err(ProviderError::InvalidStream),
+    };
+    if text.len() > MAX_INFERENCE_OUTPUT_BYTES {
+        return Err(ProviderError::LimitExceeded);
+    }
+    Ok((
+        InferenceCompleted {
+            model: model.to_owned(),
+            finish_reason: if refusal { "content_filter" } else { reason }.into(),
+            usage: reported_usage(&value),
+        },
+        text.to_owned(),
+    ))
 }
 
 /// Bounded incremental SSE decoder. Each data chunk may end on any byte.
@@ -227,15 +341,8 @@ impl OpenAiStreamDecoder {
             }
             self.model = Some(model.to_owned());
         }
-        if let Some(usage) = value.get("usage").and_then(Value::as_object) {
-            let input_tokens = usage.get("prompt_tokens").and_then(Value::as_u64);
-            let output_tokens = usage.get("completion_tokens").and_then(Value::as_u64);
-            if let (Some(input_tokens), Some(output_tokens)) = (input_tokens, output_tokens) {
-                self.usage = Some(InferenceUsage {
-                    input_tokens,
-                    output_tokens,
-                });
-            }
+        if let Some(usage) = reported_usage(&value) {
+            self.usage = Some(usage);
         }
         let choices = value
             .get("choices")
@@ -277,6 +384,11 @@ impl OpenAiStreamDecoder {
         Ok(emitted)
     }
 
+    /// Last valid provider-reported accounting, independently of stream completion.
+    pub const fn reported_usage(&self) -> Option<InferenceUsage> {
+        self.usage
+    }
+
     /// Return terminal metadata only after an explicit `[DONE]` and finish reason.
     pub fn finish(self, fallback_model: &str) -> Result<InferenceCompleted, ProviderError> {
         if !self.finished
@@ -309,8 +421,85 @@ mod tests {
     use rintawa_inference_contracts::{InferenceMessage, InferenceRole};
 
     #[test]
-    fn should_build_bounded_chat_completion_request() {
+    fn decodes_nonstream_text_and_usage_without_guessing_finish() {
+        let payload = json!({"model":"observed","choices":[{"index":0,"message":{"role":"assistant","content":"Hello, 世界"},"finish_reason":"length"}],
+            "usage":{"prompt_tokens":123,"completion_tokens":31,"prompt_tokens_details":{"cached_tokens":50}}});
+        let (done, text) =
+            decode_chat_completion(&serde_json::to_vec(&payload).unwrap(), "fallback").unwrap();
+        assert_eq!(text, "Hello, 世界");
+        assert_eq!(done.model, "observed");
+        assert_eq!(done.finish_reason, "length");
+        assert_eq!(
+            done.usage,
+            Some(InferenceUsage {
+                input_tokens: 123,
+                output_tokens: 31,
+                cached_input_tokens: Some(50)
+            })
+        );
+        let mut refusal = payload.clone();
+        refusal["choices"][0]["finish_reason"] = json!("stop");
+        refusal["choices"][0]["message"]["refusal"] = json!("Not available");
+        refusal["choices"][0]["message"]["content"] = Value::Null;
+        let (done, text) =
+            decode_chat_completion(&serde_json::to_vec(&refusal).unwrap(), "fallback").unwrap();
+        assert_eq!(done.finish_reason, "content_filter");
+        assert!(text.is_empty());
+    }
+    #[test]
+    fn rejects_invalid_and_unbounded_nonstream_replies() {
+        let payload = json!({"choices":[{"index":0,"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]});
+        let mut invalid = payload.clone();
+        invalid["choices"][0]["message"]["tool_calls"] = json!([]);
+        assert!(
+            decode_chat_completion(&serde_json::to_vec(&invalid).unwrap(), "fallback").is_err()
+        );
+        invalid = payload.clone();
+        invalid["choices"][0]["message"]["content"] = json!({"text":"unsupported"});
+        assert!(
+            decode_chat_completion(&serde_json::to_vec(&invalid).unwrap(), "fallback").is_err()
+        );
+        invalid = payload.clone();
+        invalid["choices"][0]["finish_reason"] = Value::Null;
+        assert!(
+            decode_chat_completion(&serde_json::to_vec(&invalid).unwrap(), "fallback").is_err()
+        );
+        invalid = payload;
+        invalid["choices"][0]["message"]["content"] =
+            json!("x".repeat(MAX_INFERENCE_OUTPUT_BYTES + 1));
+        assert_eq!(
+            decode_chat_completion(&serde_json::to_vec(&invalid).unwrap(), "fallback"),
+            Err(ProviderError::LimitExceeded)
+        );
+    }
+    #[test]
+    fn option_customization_cannot_replace_model_or_messages() {
         let request = InferenceRequest::Generate {
+            model: None,
+            messages: vec![InferenceMessage {
+                role: InferenceRole::User,
+                content: "Hello".into(),
+            }],
+            max_output_tokens: None,
+            temperature: None,
+            response_schema: None,
+        };
+        for name in ["model", "messages"] {
+            assert_eq!(
+                build_chat_request_with_options(
+                    &request,
+                    &OpenAiConnection::default(),
+                    |options| {
+                        options.insert(name.into(), json!("override"));
+                    }
+                ),
+                Err(ProviderError::InvalidRequest)
+            );
+        }
+    }
+    #[test]
+    fn should_build_bounded_chat_completion_request() {
+        let mut request = InferenceRequest::Generate {
             model: None,
             messages: vec![InferenceMessage {
                 role: InferenceRole::User,
@@ -318,6 +507,7 @@ mod tests {
             }],
             max_output_tokens: Some(128),
             temperature: Some(0.5),
+            response_schema: None,
         };
         let body: Value = serde_json::from_slice(
             &build_chat_request(&request, &OpenAiConnection::default()).unwrap(),
@@ -328,6 +518,32 @@ mod tests {
         assert_eq!(body["max_completion_tokens"], 128);
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert_eq!(body["messages"][0]["role"], "user");
+        assert!(body.get("response_format").is_none());
+        let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false});
+        if let InferenceRequest::Generate {
+            response_schema, ..
+        } = &mut request
+        {
+            *response_schema = Some(schema.clone());
+        }
+        let body: Value = serde_json::from_slice(
+            &build_chat_request(&request, &OpenAiConnection::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body["response_format"],
+            json!({"type":"json_schema","json_schema":{"name":"rtwkit_response","strict":true,"schema":schema}})
+        );
+        if let InferenceRequest::Generate {
+            response_schema, ..
+        } = &mut request
+        {
+            *response_schema = Some(json!({"type":"string"}));
+        }
+        assert_eq!(
+            build_chat_request(&request, &OpenAiConnection::default()),
+            Err(ProviderError::InvalidRequest)
+        );
     }
 
     #[test]
@@ -360,6 +576,22 @@ mod tests {
             assert_eq!(finished.model, "test");
             assert_eq!(finished.usage.unwrap().output_tokens, 2);
         }
+    }
+
+    #[test]
+    fn usage_packet_survives_incomplete_stream_without_claiming_completion() {
+        let mut parser = OpenAiStreamDecoder::default();
+        assert_eq!(parser.reported_usage(), None);
+        parser.push(b"data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":3}},\"choices\":[]}\n\n").unwrap();
+        assert_eq!(
+            parser.reported_usage(),
+            Some(InferenceUsage {
+                input_tokens: 10,
+                output_tokens: 2,
+                cached_input_tokens: Some(3)
+            })
+        );
+        assert_eq!(parser.finish("fallback"), Err(ProviderError::Incomplete));
     }
 
     #[test]
