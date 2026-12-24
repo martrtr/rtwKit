@@ -84,15 +84,8 @@ export function ApiKeyField({client, id, localOnly, label, choice, onChange, dis
       ],
     }).catch(failure => setError(failure instanceof Error ? failure.message : 'Access unavailable'))}>{t('Allow key access…')}</Button>}
   </>;
-  return <section className="ai-key-field" aria-label={t('API key')}>
-    <label htmlFor="ai-api-key">{t('API key')}</label>
-    <Input id="ai-api-key" type="password" autoComplete="new-password" spellCheck={false} value={choice.value} disabled={disabled || busy || uncertain}
-      placeholder={current ? `${current.label} · ••••••${current.suffix ?? ''}` : t('Paste your API key')}
-      onChange={event => onChange({value: event.target.value, ...(event.target.value ? {} : {id: null})})}/>
-    {!loading && !error && usingKey && !choice.value && !current && <Status error>{t('API key required. Select a saved key or enter a new one.')}</Status>}
-    <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => {setRefresh(n => n + 1); setExpanded(true);}}>{t('Use an existing key')}</button>
-    <div className="ai-key-popup">
-    <Dialog open={expanded} title={t('API key')} onClose={closePicker}><div className="ai-key-list">
+  const setup=client.initialState.presentedAs==='setup';
+  const keys=<div className="ai-key-list">
       {entries.map(entry => <div className="ai-key-row" key={entry.id}>
         <button type="button" className="ai-key-select" disabled={locked} aria-pressed={!choice.value && currentId === entry.id}
           onClick={() => void selectKey(entry.id)}><strong>{entry.label}</strong><span>••••••{entry.suffix ?? ''}</span></button>
@@ -128,7 +121,16 @@ export function ApiKeyField({client, id, localOnly, label, choice, onChange, dis
       {status}
       {(choice.value || currentId || usingKey) && <Button disabled={locked} onClick={() => {onChange({value: '', id: null}); closePicker();}}>{t('Use without API key')}</Button>}
       <button className="ai-key-link" type="button" disabled={locked} onClick={() => { setEditing('new'); setName(label); setValue(''); setRemoving(null); }}>{t('Add new key')}</button>
-    </div></Dialog>
+    </div>;
+  return <section className="ai-key-field" aria-label={t('API key')}>
+    <label htmlFor="ai-api-key">{t('API key')}</label>
+    <Input id="ai-api-key" type="password" autoComplete="new-password" spellCheck={false} value={choice.value} disabled={disabled || busy || uncertain}
+      placeholder={current ? `${current.label} · ••••••${current.suffix ?? ''}` : t('Paste your API key')}
+      onChange={event => onChange({value: event.target.value, ...(event.target.value ? {} : {id: null})})}/>
+    {!loading && !error && usingKey && !choice.value && !current && <Status error>{t('API key required. Select a saved key or enter a new one.')}</Status>}
+    <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup={setup?undefined:"dialog"} aria-expanded={expanded} onClick={() => {if(expanded){closePicker();return;}setRefresh(n => n + 1); setExpanded(true);}}>{t('Use an existing key')}</button>
+    <div className="ai-key-popup">
+    {setup?expanded&&keys:<Dialog open={expanded} title={t('API key')} onClose={closePicker}>{keys}</Dialog>}
     </div>
     {!expanded && status}
   </section>;

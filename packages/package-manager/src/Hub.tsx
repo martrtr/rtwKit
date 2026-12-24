@@ -106,6 +106,46 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
     :<Icon name={row.subject?'grid':'diamond'} size={34}/>}</div>;
 }
 
+// Catalog consumers render their own rows. Only an explicitly requested digest
+// from the live, compatible catalog may be passed to the existing downloader.
+export function CatalogSource({client,hub}:{client:Client;hub:Props['hub']}){
+  const {items,state,busy,error}=hub;
+  const content=client.initialState.content;
+  const notify=(state:Record<string,string>)=>client.request('ui.slot.notify',{state});
+  useEffect(()=>client.onParentMessage(message=>{
+    if(message.action!=='download')return;
+    const digest=message.digest;
+    const item=items.find(i=>i.compatible&&i.row.content===content&&i.row.file.digest===digest);
+    void (async()=>{
+      const ok=item&&!busy&&state&&state.sequence!=='0'&&await hub.run(item.row);
+      await notify({event:ok?'installed':'failed',digest});
+    })().catch(()=>{});
+  }),[client,hub,content]);
+  useEffect(()=>{
+    if(busy||!state&&!error)return;
+    let disposed=false;
+    const label=(value:string)=>{
+      let text='',bytes=0;
+      for(const char of value){
+        bytes+=new TextEncoder().encode(char).length;
+        if(bytes>256)break;
+        text+=char;
+      }
+      return text;
+    };
+    void (async()=>{
+      await notify({event:'begin'});
+      if(state&&state.sequence!=='0')for(const {row,compatible} of items){
+        if(disposed)return;
+        if(compatible&&row.content===content)await notify({event:'item',digest:row.file.digest,name:label(row.card.name),description:label(row.card.summary)});
+      }
+      if(!disposed)await notify({event:'end',error:error?'unavailable':''});
+    })().catch(()=>{});
+    return ()=>{disposed=true;};
+  },[client,items,state,error,busy,content]);
+  return null;
+}
+
 export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,library,remove}:Props){
   const locale=useLocale();
   const [query,setQuery]=useState('');
@@ -123,7 +163,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   useEffect(()=>{
     const stop=new AbortController();
     const detach=client.onPermissionsChanged(()=>void api.request('retry-hub-sync').catch(()=>{}));
-    if (client.initialState?.presentedAs !== 'setup') void offerHubAccess(client,api,stop.signal).catch(()=>{});
+    void offerHubAccess(client,api,stop.signal).catch(()=>{});
     return ()=>{stop.abort();detach();};
   },[client,api]);
   const [metrics,setMetrics]=useState<Metrics>();
@@ -217,16 +257,6 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   const problem=(failure || error) && <Status error>{failure?t(failure):updateError(error)}</Status>;
   const ready=!!state&&state.sequence!=='0';
-  if(client.initialState.presentedAs==='setup'){
-    const templates=items.filter(item=>item.row.content==='rintawa.world-template@1'&&!item.cached);
-    return <LiveCatalog.Provider value={ready}><section className="setup-templates orbit-group">
-      {templates.map(item=><button key={item.row.id} className="orbit-row" disabled={busy} onClick={()=>void download(item)}>
-        <Avatar item={item} api={api} client={client}/><span><b>{item.row.card.name}</b><small>{item.row.card.summary}</small></span><Icon name="download"/></button>)}
-      {busy&&<Status>{t('Checking for updates…')}</Status>}
-      {problem}
-      {error&&<Button disabled={busy} onClick={()=>void run(undefined,error==='permission')}>{t(error==='permission'?'Allow access':'Check for updates')}</Button>}
-    </section></LiveCatalog.Provider>;
-  }
   return <LiveCatalog.Provider value={ready}><section className="package-hub" aria-label="RTW Hub">
     <div className="hub-body">
       <div className="hub-filters"><h1>{t('Hub')}</h1>

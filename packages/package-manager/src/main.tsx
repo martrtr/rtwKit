@@ -1,6 +1,6 @@
 import {contracts,prepare,type Choice,type Plan,type Provider} from './dependencies';
 import {DependencyReview} from './DependencyReview';
-import {Hub} from './Hub';
+import {Hub,CatalogSource} from './Hub';
 import {useHub} from './useHub';
 import { useExtensionUpdates } from './ExtensionUpdates';
 import { hasInstallation } from './extension-updates';
@@ -165,6 +165,11 @@ function Packages({hubView}:{hubView:boolean}){
    bridge.current=client;
    domain.current=new DomainClient(client,'rintawa/packages/v1');
    client.onPermissionsChanged(() => { if (mounted.current) void watch.current?.refresh().catch(failure => setReadError(message(failure))); });
+   // A catalog source has no visible inventory. Do not gate it on viewport observers.
+   if(hubView&&client.worldId===null&&client.initialState.presentedAs==='source'){
+    setWorldCopy(false);
+    return;
+   }
    const {scopeId,listing,libraryKey,archive}=client.initialState;
    if(scopeId?.startsWith('world:')){scopeRef.current=scopeId;setScope(scopeId);}
    if(hubView){
@@ -420,6 +425,7 @@ function Packages({hubView}:{hubView:boolean}){
  };
  const status=unknown?t('Checking configuration…'):busy?t('Working…'):scopePending?t('Loading configuration…'):scope==='host'&&baselineStatus?'':t(notice);
  const {dragging,dropProps}=useFileDrop(importFiles,hubView||worldCopy!==false||busy||!ready);
+ if(hubView&&bridge.current?.initialState.presentedAs==='source')return <CatalogSource client={bridge.current} hub={hub}/>;
  return <main className={'packages'+(hubView?'':' manage-page')+(dragging?' is-dragging':'')} {...dropProps}>
   {!hubView&&<>
    <h1>{t('Packages')}</h1>

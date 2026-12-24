@@ -7,6 +7,16 @@ import { ProviderLogo } from './ProviderLogo';
 
 const filters: ProviderFilter[] = ['Local', ...capabilities];
 
+// In onboarding the step itself is the navigation surface.
+export function ProviderPage({inline,open,title,onClose,headerActions,children}:React.ComponentProps<typeof Dialog>&{inline:boolean}) {
+  if (!inline) return <Dialog {...{open,title,onClose,headerActions}}>{children}</Dialog>;
+  if (!open) return null;
+  return <section className="ai-inline" aria-label={title}>
+    <header>{headerActions || <button type="button" className="icon-button" aria-label={t('Back')} onClick={onClose}><Icon name="arrowLeft"/></button>}<h2>{title}</h2></header>
+    {children}
+  </section>;
+}
+
 export function ProviderPicker({ open, preserve, onClose, onSelect, client }: {
   client: Client | null; open: boolean; preserve: boolean; onClose: () => void; onSelect: (preset: ProviderTemplate) => void;
 }) {
@@ -17,7 +27,7 @@ export function ProviderPicker({ open, preserve, onClose, onSelect, client }: {
   const list = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => { if (list.current) list.current.scrollTop = 0; }, [query, selected]);
   useEffect(() => {
-    if (open) search.current?.focus();
+    if (open) { if (matchMedia("(pointer:fine)").matches) search.current?.focus(); }
     else if (!preserve) { setQuery(''); setSelected([]); }
   }, [open, preserve]);
   const matches = useMemo(() => searchProviders(query, locale), [query, locale]);
@@ -25,7 +35,7 @@ export function ProviderPicker({ open, preserve, onClose, onSelect, client }: {
   const results = filterProviders(matches, selected);
   const toggle = (filter: ProviderFilter) => setSelected(previous => previous.includes(filter) ? previous.filter(value => value !== filter) : [...previous, filter]);
   return <div className="ai-provider-picker">
-    <Dialog open={open} title={t('Add provider')} onClose={onClose}>
+    <ProviderPage inline={client?.initialState.presentedAs==='setup'} open={open} title={t('Add provider')} onClose={onClose}>
       <div className="ai-picker-search">
         <Icon name="search" size={18}/>
         <input ref={search} className="rtw-input" type="search" aria-label={t('Search providers')} placeholder={t('Search providers…')} value={query} onChange={e => setQuery(e.target.value)}/>
@@ -51,6 +61,6 @@ export function ProviderPicker({ open, preserve, onClose, onSelect, client }: {
         })}
         {!results.length && <div className="ai-picker-empty">{t('No matching providers.')}<Button onClick={() => {setQuery(''); setSelected([]);}}>{t('Clear filters')}</Button></div>}
       </div>
-    </Dialog>
+    </ProviderPage>
   </div>;
 }

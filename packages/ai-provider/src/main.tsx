@@ -11,7 +11,7 @@ import { ApiKeyField, credentialSlot, type Credential, type KeyChoice } from './
 import { ConnectionState, probeDetail, needsAccess, useModels, type Probe, type ProbeQueue } from './Models';
 import { type Kind, type ProviderTemplate } from './provider-catalog';
 
-import { ProviderPicker } from './ProviderPicker';
+import { ProviderPage, ProviderPicker } from './ProviderPicker';
 import { ModelField } from '@rintawa/ui';
 import { Presets } from './Presets';
 import type {PresetSummary} from './tavern-preset';
@@ -175,7 +175,7 @@ function App() {
     ? 'Provider saved, but API key was not confirmed: {reason}. Choose or enter a key and save again.'
     : 'Provider saved, but API key was not confirmed: {reason}. Check saved keys before retrying.', {reason:displayProviderError(keyWarning.reason)}) : displayProviderError(error);
   const setup=client.current?.initialState.presentedAs==='setup';
-  return <main className="manage-page ai-settings" data-setup={setup}>
+  return <main className="manage-page ai-settings" data-setup={setup} data-subpage={setup && (adding || !!draft)}>
     <h1>{t('AI models')}</h1>
     {info&&!setup&&<button className="manage-scope" data-local={!!info.worldId} disabled={locked}
        onClick={()=>void client.current?.request('ui.settings.scope').catch(failure=>setError(errorText(failure)))}>
@@ -225,9 +225,9 @@ function App() {
     <Notice level="success" message={t(notice)} />
     </div>
     <ProviderPicker client={client.current} open={adding} preserve={!!draft && !draft.expected} onClose={() => setAdding(false)} onSelect={start}/>
-    <div className="ai-provider-editor"><Dialog open={!!draft} title={draft?.expected ? t('Edit provider') : t('New provider')} headerActions={draft && !draft.expected && <button type="button" className="icon-button ai-provider-back" aria-label={t('Back to providers')} disabled={locked} onClick={() => {setKeyChoice({value: ''}); setDraft(null); setAdding(true);}}><Icon name="arrow"/></button>} onClose={() => { if (!busy && !keyBusy) {setDraft(null); setKeyChoice({value: ''});} }}>
+    <div className="ai-provider-editor"><ProviderPage inline={setup} open={!!draft} title={draft?.expected ? t('Edit provider') : t('New provider')} headerActions={draft && !draft.expected && <button type="button" className="icon-button ai-provider-back" aria-label={t('Back to providers')} disabled={locked} onClick={() => {setKeyChoice({value: ''}); setDraft(null); setAdding(true);}}><Icon name="arrow"/></button>} onClose={() => { if (!busy && !keyBusy) {setDraft(null); setKeyChoice({value: ''});} }}>
       {draft && <div className="ai-form" role="form" aria-label={t('Provider')}>
-        <label htmlFor="ai-label">{t('Name')}</label><Input id="ai-label" value={draft.label} disabled={locked} onChange={e => setDraft({ ...draft, label: e.target.value })} autoFocus />
+        <label htmlFor="ai-label">{t('Name')}</label><Input id="ai-label" value={draft.label} disabled={locked} onChange={e => setDraft({ ...draft, label: e.target.value })} autoFocus={!setup} />
         <label className="ai-checkbox"><input className="manage-switch" type="checkbox" checked={draft.localOnly} disabled={locked || !!draft.expected} onChange={e=>{setKeyChoice({value:keyChoice.value});setDraft({...draft,localOnly:e.target.checked,config:{...draft.config,requiresApiKey:!!keyChoice.value}});}}/>{info?.worldId ? t('For this World only') : t('For baseline only')}</label>
         <label htmlFor="ai-url">{t('API base URL')}</label><Input id="ai-url" value={draft.config.baseUrl} disabled={locked} placeholder={draft.urlHint ?? "https://your-provider.example/v1"} onChange={e => {
           const baseUrl=e.target.value;
@@ -246,7 +246,7 @@ function App() {
         {writeDenied && <Button disabled={locked} onClick={() => void client.current?.request('ui.request-permissions',{componentId:'backend',reuseAcrossScopes:!draft?.localOnly,runtime:['published-preference-read','published-preference-write','shared-credential-read'],httpOrigins:[],secretRead:[]}).catch(failure=>setError(errorText(failure)))}>{t('Allow shared settings…')}</Button>}
         <footer>{draft.expected&&<Button className="danger" disabled={locked} onClick={()=>setRemoving(draft.expected!)}><Icon name="trash"/>{t('Delete')}</Button>}<Button disabled={busy || keyBusy} onClick={() => {setDraft(null); setKeyChoice({value: ''});}}>{t('Cancel')}</Button><Button className="primary" disabled={locked || !!info?.catalogError || !draft.label.trim() || !draft.config.baseUrl.trim() || !draft.config.model.trim()} onClick={() => void mutate(draft.expected ? 'edit-connection' : 'add-connection', { id: saveConnectionId, ...(draft.expected ? { expected: draft.expected } : {localOnly: draft.localOnly}), label: draft.label, template: draft.template, config: draft.config })}>{t('Save provider')}</Button></footer>
       </div>}
-    </Dialog></div>
+    </ProviderPage></div>
     <Dialog open={!!removing} title={t('Delete provider')} onClose={() => { if (!busy) setRemoving(null); }}><p>{t('Delete {name}? Its shared API key remains available until you remove it in Secrets.', {name:removing?.label ?? ''})}</p><footer><Button disabled={busy} onClick={() => setRemoving(null)}>{t('Cancel')}</Button><Button disabled={locked} onClick={() => removing && void mutate('delete-connection', { expected: removing })}>{t('Delete provider')}</Button></footer></Dialog>
   </main>;
 }

@@ -4,10 +4,10 @@ import { Button, Dialog, Icon, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 
 /** An exact UI binding, independent of Home, world navigation or modal chrome. */
-export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFrame}:{bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void;inert?:boolean;onFrame?:(frame:HTMLIFrameElement)=>()=>void}) {
+export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFrame,onMessage}:{onMessage?:(state:ViewState,reply:(value:ViewState)=>void)=>void;bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void;inert?:boolean;onFrame?:(frame:HTMLIFrameElement)=>()=>void}) {
   useLocale();
   const element=useRef<HTMLDivElement>(null);
-  const current=useRef({view,state,onClose});current.current={view,state,onClose};
+  const current=useRef({view,state,onClose,onMessage});current.current={view,state,onClose,onMessage};
   const [failure,setFailure]=useState('');
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
@@ -15,7 +15,7 @@ export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFra
     if(!view||!element.current)return;
     let disposed=false,mount:{close:()=>Promise<void>}|undefined, unbindFrame: (()=>void)|undefined;
     const abort=new AbortController();
-    bridge.mount(view,element.current,{onClosed:()=>{unbindFrame?.();unbindFrame=undefined;if(!disposed)setFailure('This view closed its channel.');},state,signal:abort.signal,onCloseRequest:onClose?()=>{
+    bridge.mount(view,element.current,{onMessage:onMessage?(value,reply)=>{if(!disposed)current.current.onMessage?.(value,reply)}:undefined,onClosed:()=>{unbindFrame?.();unbindFrame=undefined;if(!disposed)setFailure('This view closed its channel.');},state,signal:abort.signal,onCloseRequest:onClose?()=>{
       const target=current.current;
       if(!disposed&&target.view?.id===view.id&&target.view.activation===view.activation&&target.state===state)target.onClose?.();
     }:undefined})

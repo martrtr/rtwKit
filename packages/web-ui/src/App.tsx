@@ -24,7 +24,8 @@ import { Surface, ViewDialog } from './Surface';
 import { exactDialog, worldNavigation, worldPresentation, resolveDialog, selectedView, type DialogPresentation } from './presentation';
 
 import { creationAccess, type CreationPermission, type TemplateComponent } from './creation-access';
-import { createWorldOnce, findCreatedWorld } from './world-creation';
+import { TemplatePicker } from './TemplatePicker';
+import { createWorldOnce, findCreatedWorld,type Template } from './world-creation';
 import { inspectUpdate, UpdatePermissions, type UpdateReview } from './UpdatePermissions';
 import { Permissions, permissionLabels } from './Permissions';
 import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
@@ -34,7 +35,6 @@ import { cssSnippetIntent } from './css-snippets';
 import { bindHomeTheme } from './home-theme';
 import { PanelLabel } from './PanelLabel';
 
-type Template = { digest: string; name: string; description: string; invalidReason: string | null };
 type TemplateProfile = {artifact:string;componentId:string;slot:string;defaultSlot:boolean;subject:string};
 type TemplateInfo = { components: (TemplateComponent & {defaultSlot:boolean;enabled:boolean})[]; requestedGrants: { slot: string; componentId: string; permission: string }[]; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 // RootBridge.connect() replaces the address with / during authentication.
@@ -247,7 +247,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   }, [bridge, createOpen, creationUnconfirmed, uploadBusy, templates.length,setup]);
   useEffect(() => {
     setTemplateInfo(null); setApproved(false); setCreationPermissions([]);profileOptions([]);setAccessReady(false);
-    if (!createOpen || creationUnconfirmed || uploadBusy || !template || template==='blank' || !templates.length) return;
+    if ((!createOpen&&!setup) || creationUnconfirmed || uploadBusy || !template || template==='blank' || !templates.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     templateMetadata<TemplateInfo>(bridge.client, { digest: template }, signal).then(async info => {
@@ -651,13 +651,44 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     const item=[...primary,...extensions.sections].find(item=>item.view.id===view.id);
     return {id:view.id,title:item?contributionLabel(item):view.title,icon:item?.icon};
   };
+  const creation = creationUnconfirmed?<section><p>{tr('The creation request may already have saved a World. Check its exact identity before creating another.')}</p>{error&&<Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={()=>{closeCreate();if(setup)finishSetup()}}>{tr('Close and review Worlds')}</Button><Button disabled={busy} onClick={discardCreationReview}>{tr('Discard this review')}</Button><Button className="primary" disabled={busy} onClick={()=>void createWorld()}>{tr('Check created world')}</Button></footer></section>:!template?<div className="template-picker">
+      <input ref={fileInput} className="template-file" type="file" accept=".rtw" hidden disabled={uploadBusy || busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importTemplate(file); }} />
+      <button className="orbit-row" disabled={uploadBusy} onClick={()=>setTemplate('blank')}>
+        <span className="orbit-tile"><Icon name="world"/></span><span><b>{tr('Blank world')}</b><small>{tr('Choose extensions yourself')}</small></span><Icon name="chevronRight" size={18}/>
+      </button>
+      <h3>{tr('From a template')}</h3>
+      <div className="orbit-group">
+      <TemplatePicker bridge={bridge} sources={primary.filter(item=>item.worldSource)} templates={templates} disabled={uploadBusy}
+        choose={(digest,catalog)=>{setTemplates(catalog);setError('');setTemplate(digest);setApproved(false)}}/>
+      <button className="orbit-row" onClick={()=>fileInput.current?.click()} disabled={uploadBusy}>
+        <span className="orbit-tile"><Icon name="upload"/></span><span><b>{tr('Open an RTW file')}</b><small>.rtw</small></span><Icon name="chevronRight" size={18}/>
+      </button>
+      </div>
+      {uploadProgress && <Status>{uploadProgress.startsWith('Uploading template… ')?tr('Uploading template… {percent}%',{percent:parseInt(uploadProgress.slice('Uploading template… '.length),10)}):tr(uploadProgress)}</Status>}
+      {error&&<Status error>{tr(error)}</Status>}
+    </div>:<form className="world-create" data-template={template} onSubmit={event=>{event.preventDefault();void createWorld()}}>
+      <Button disabled={busy} className="template-source" title={tr('Change template')} onClick={()=>{setTemplate('');setError('')}}><Icon name="arrowLeft"/>{template==='blank'?tr('Blank world'):templates.find(t=>t.digest===template)?.name}<Icon name="check" size={18}/></Button>
+      <div className="world-identity">
+      <label>{tr('World name')}<Input id="world-name" value={worldName} onChange={event=>setWorldName(event.target.value)} placeholder={tr('Give your world a name')} autoFocus disabled={busy}/></label>
+      <div className="cover-choice">
+        {coverPreview&&coverFile?<button type="button" className="world-cover-preview" onClick={()=>setViewer({preview:{blob:coverFile,name:coverFile.name}})}>
+          <img src={coverPreview} alt={tr('World cover')}/>
+        </button>:<span className="world-cover-empty"><Icon name="image" size={32}/></span>}
+        <label className="rtw-button"><Icon name="upload"/>{tr('Choose cover')}<input type="file" accept="image/png" disabled={busy} onChange={event=>setCoverFile(event.target.files?.[0]??null)}/></label>
+        {coverFile?<button type="button" className="icon-button" disabled={busy} aria-label={tr('Remove cover')} onClick={()=>setCoverFile(null)}><Icon name="trash"/></button>:<small>PNG</small>}
+      </div>
+      </div>
+      <label>{tr('Description')}<textarea disabled={busy} value={description} rows={2} onChange={event=>describe(event.target.value)}/></label>
+      {template!=='blank'&&!templateInfo&&!error&&<progress className="template-loading" aria-label={tr('Included extensions and permissions')}/>}
+      <div className="creation-access">
+      {templateInfo && <details className="template-requirements"><summary>{tr('Included extensions and permissions')} <span>{templateInfo.components.length}</span></summary>{templateInfo.components.map(slot => <p key={slot.slot}>{slot.packageId ?? slot.slot} {slot.version}</p>)}<ul>{creationProfiles.map(g=><li key={JSON.stringify(g)}>{g.slot}/{g.componentId} · {tr(permissionLabels['profile-read'])}</li>)}{templateInfo.requestedGrants.map(grant => <li key={`${grant.slot}/${grant.componentId}/${grant.permission}`}>{grant.slot}/{grant.componentId}: {grant.permission}{grant.permission==='published-preference-write'&&tr(' (changes shared settings for all worlds)')}</li>)}{creationPermissions.flatMap(p=>[...p.httpOrigins.map(origin=><li key={`${p.slot}/${p.componentId}/http/${origin}`}>{p.slot}/{p.componentId}: {tr('connect to {origin}',{origin})}</li>),...p.secretRead.map(path=><li key={`${p.slot}/${p.componentId}/secret/${path}`}>{p.slot}/{p.componentId}: {tr('read saved credential {path}',{path})}</li>)])}</ul></details>}
+      {(!!templateInfo?.requestedGrants.length||!!creationPermissions.length||!!creationProfiles.length) && <label className="template-approval"><span>{tr('Allow the listed permissions in this World')}</span><input className="manage-switch" type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} /></label>}
+      </div>
+      {error && <Status error>{tr(error)}</Status>}<footer>{!setup&&<Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button>}<Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || (template!=='blank'&&(!templateInfo || !accessReady || ((!!templateInfo.requestedGrants.length || !!creationPermissions.length||!!creationProfiles.length) && !approved)))}>{tr('Create world')}</Button></footer></form>;
   const controls = <><UpdateIndicator bridge={bridge} views={views}/><WorldActions create={home&&!busy&&loaded?openCreate:undefined} power={selected&&!home?()=>void setWorldActive(selected):undefined} pending={busy} hostTools={selectedWorld?worldTools.map(({view})=>({...toolLabel(view),open:()=>openTool(view,selectedWorld)})):extra.map(view=>({...toolLabel(view),open:()=>openApp(view)}))} bridge={bridge} world={home ? null : selected ?? null} reviewDelete={reviewDelete} reviewed={()=>deletePrompt(null)} settings={()=>selectedWorld?manage(selectedWorld):globalSettings&&openApp(globalSettings)} refresh={refresh} deleted={removeWorld} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} /></>;
   return <main className="shell" data-rtw-view="shell">
     <section className="shell-body">
-      {ready && home && setup && <Welcome bridge={bridge} profile={profile} steps={extensions.steps} save={updateProfile} finish={finishSetup} sources={primary.filter(item=>item.worldSource)} templates={templates} create={digest=>{
-          openCreate();setTemplates(templates);setTemplate(digest);
-          if(!digest)requestAnimationFrame(()=>fileInput.current?.click());
-        }}/>}
+      {ready && home && setup && <Welcome bridge={bridge} profile={profile} steps={extensions.steps} save={updateProfile} finish={()=>{closeCreate();finishSetup()}} world={creation} busy={busy||uploadBusy} editing={!!template} />}
       {!ready&&<div className="orbit-loading"><Planet/></div>}
       {ready && home && !setup && <section className="home-page" aria-label={tr('Home')}><header className="home-topbar">
         <div className="orbit-brand"><button className="orbit-avatar" title={tr('Local profile')} aria-label={tr('Local profile')} onClick={openProfile}>{profile?.avatar?<img src={profile.avatar} alt=""/>:<Icon name="user"/>}</button>
@@ -784,44 +815,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         {!foundWorlds.length&&!foundViews.length&&<Status>{tr('No results')}</Status>}
       </div>
     </Dialog>}
-    <Dialog open={createOpen} title={tr('Create a world')} onClose={closeCreate}>{creationUnconfirmed?<section><p>{tr('The creation request may already have saved a World. Check its exact identity before creating another.')}</p>{error&&<Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Close and review Worlds')}</Button><Button disabled={busy} onClick={discardCreationReview}>{tr('Discard this review')}</Button><Button className="primary" disabled={busy} onClick={()=>void createWorld()}>{tr('Check created world')}</Button></footer></section>:!template?<div className="template-picker">
-      <input ref={fileInput} className="template-file" type="file" accept=".rtw" hidden disabled={uploadBusy || busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importTemplate(file); }} />
-      <button className="orbit-row" disabled={uploadBusy} onClick={()=>setTemplate('blank')}>
-        <span className="orbit-tile"><Icon name="world"/></span><span><b>{tr('Blank world')}</b><small>{tr('Choose extensions yourself')}</small></span><Icon name="chevronRight" size={18}/>
-      </button>
-      <h3>{tr('From a template')}</h3>
-      <div className="orbit-group">
-      {templates.map(row=><button className="orbit-row" data-template={row.digest} key={row.digest} disabled={!!row.invalidReason||uploadBusy} onClick={()=>{setError('');setTemplate(row.digest)}}>
-        <span className="orbit-tile"><Icon name="bookOpenText"/></span><span><b>{row.name}{templates.some(other=>other!==row&&other.name===row.name)&&' · '+row.digest.slice(7,15)}</b>
-          <small>{row.invalidReason?tr(' · unavailable'):row.description||tr('Template')}</small></span><Icon name="chevronRight" size={18}/>
-      </button>)}
-      <button className="orbit-row" onClick={()=>fileInput.current?.click()} disabled={uploadBusy}>
-        <span className="orbit-tile"><Icon name="upload"/></span><span><b>{tr('Open an RTW file')}</b><small>.rtw</small></span><Icon name="chevronRight" size={18}/>
-      </button>
-      </div>
-      {uploadProgress && <Status>{uploadProgress.startsWith('Uploading template… ')?tr('Uploading template… {percent}%',{percent:parseInt(uploadProgress.slice('Uploading template… '.length),10)}):tr(uploadProgress)}</Status>}
-      {error&&<Status error>{tr(error)}</Status>}
-      {!setup&&primary.filter(item=>item.worldSource).map(item=>
-        <Button key={item.id} disabled={uploadBusy} onClick={()=>{closeCreate();finishSetup();openApp(item.view)}}><Icon name={item.icon??'world'}/>{contributionLabel(item)}</Button>)}
-    </div>:<form className="world-create" data-template={template} onSubmit={event=>{event.preventDefault();void createWorld()}}>
-      <Button disabled={busy} className="template-source" title={tr('Change template')} onClick={()=>{setTemplate('');setError('')}}><Icon name="arrowLeft"/>{template==='blank'?tr('Blank world'):templates.find(t=>t.digest===template)?.name}</Button>
-      <div className="world-identity">
-      <label>{tr('World name')}<Input id="world-name" value={worldName} onChange={event=>setWorldName(event.target.value)} placeholder={tr('Give your world a name')} autoFocus disabled={busy}/></label>
-      <div className="cover-choice">
-        {coverPreview&&coverFile?<button type="button" className="world-cover-preview" onClick={()=>setViewer({preview:{blob:coverFile,name:coverFile.name}})}>
-          <img src={coverPreview} alt={tr('World cover')}/>
-        </button>:<span className="world-cover-empty"><Icon name="image" size={32}/></span>}
-        <label className="rtw-button"><Icon name="upload"/>{tr('Choose cover')}<input type="file" accept="image/png" disabled={busy} onChange={event=>setCoverFile(event.target.files?.[0]??null)}/></label>
-        {coverFile?<button type="button" className="icon-button" disabled={busy} aria-label={tr('Remove cover')} onClick={()=>setCoverFile(null)}><Icon name="trash"/></button>:<small>PNG</small>}
-      </div>
-      </div>
-      <label>{tr('Description')}<textarea disabled={busy} value={description} rows={2} onChange={event=>describe(event.target.value)}/></label>
-      {template!=='blank'&&!templateInfo&&!error&&<progress className="template-loading" aria-label={tr('Included extensions and permissions')}/>}
-      <div className="creation-access">
-      {templateInfo && <details className="template-requirements"><summary>{tr('Included extensions and permissions')} <span>{templateInfo.components.length}</span></summary>{templateInfo.components.map(slot => <p key={slot.slot}>{slot.packageId ?? slot.slot} {slot.version}</p>)}<ul>{creationProfiles.map(g=><li key={JSON.stringify(g)}>{g.slot}/{g.componentId} · {tr(permissionLabels['profile-read'])}</li>)}{templateInfo.requestedGrants.map(grant => <li key={`${grant.slot}/${grant.componentId}/${grant.permission}`}>{grant.slot}/{grant.componentId}: {grant.permission}{grant.permission==='published-preference-write'&&tr(' (changes shared settings for all worlds)')}</li>)}{creationPermissions.flatMap(p=>[...p.httpOrigins.map(origin=><li key={`${p.slot}/${p.componentId}/http/${origin}`}>{p.slot}/{p.componentId}: {tr('connect to {origin}',{origin})}</li>),...p.secretRead.map(path=><li key={`${p.slot}/${p.componentId}/secret/${path}`}>{p.slot}/{p.componentId}: {tr('read saved credential {path}',{path})}</li>)])}</ul></details>}
-      {(!!templateInfo?.requestedGrants.length||!!creationPermissions.length||!!creationProfiles.length) && <label className="template-approval"><span>{tr('Allow the listed permissions in this World')}</span><input className="manage-switch" type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} /></label>}
-      </div>
-      {error && <Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button><Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || (template!=='blank'&&(!templateInfo || !accessReady || ((!!templateInfo.requestedGrants.length || !!creationPermissions.length||!!creationProfiles.length) && !approved)))}>{tr('Create world')}</Button></footer></form>}</Dialog>
+    <Dialog open={createOpen&&!setup} title={tr('Create a world')} onClose={closeCreate}>{createOpen&&!setup&&creation}</Dialog>
     {cacheLimit&&<CacheDialog limit={cacheLimit} close={()=>reviewCache('')}/>}
     {viewer&&<ImageViewerPopup image={viewer} onClose={()=>setViewer(null)}/>}
   </main>;

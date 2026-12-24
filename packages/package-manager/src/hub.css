@@ -213,6 +213,3 @@
  .hub-list .hub-description h2{gap:5px}
  .hub-list footer{gap:4px;padding:6px 14px 12px}
 }
-.setup-templates{height:100%;overflow-y:auto}
-.setup-templates .orbit-row{flex:none}
-.setup-templates small{display:-webkit-box;-webkit-line-clamp:2;overflow:hidden;-webkit-box-orient:vertical}

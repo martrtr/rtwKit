@@ -65,6 +65,8 @@ function App(){
   const [setup,setSetup]=useState<Setup|null>(null),[draft,setDraft]=useState<Draft>(blank),[texts,setTexts]=useState<Record<string,string>>({});
   const [sources,setSources]=useState<Source[]>([]),[source,setSource]=useState(0),[step,setStep]=useState(0),[busy,setBusy]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [native,setNative]=useState<Native|null>(null),[openingPreview,setOpeningPreview]=useState('');
+  const [importStep,setImportStep]=useState<number|null>(null);
+  const [imported,setImported]=useState(false);
   const [analysisProgress,setAnalysisProgress]=useState<AnalysisProgress|null>(null);
   const [pickingPersona, setPickingPersona] = useState(false);
   const [narratorCharacter,setNarratorCharacter]=useState<Profile|null>(null);
@@ -124,7 +126,7 @@ function App(){
   const readSetup = () => domain.current!.request<{setup:Setup;world:{initialContextId:string}|null}>('get-setup');
   const applySetup = (value: Setup) => { setupRef.current = value; setSetup(value); };
   const refresh = async () => { const result = await readSetup(); applySetup(result.setup); return result; };
-  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');setNotice('');try{await fn();}catch(e){if(live())setError(e instanceof Error?e.message:String(e));}finally{if(live())setBusy(false);}};
+  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');setNotice('');setImported(false);try{await fn();}catch(e){if(live())setError(e instanceof Error?e.message:String(e));}finally{if(live())setBusy(false);}};
   useEffect(()=>{void connectPanel().then(async c=>{if(!live()){c.dispose();return;}client.current=c;domain.current=new DomainClient(c,'rintawa/narrator/v1');const characters=new DomainClient(c,'rintawa/character/v2');const r=await refresh();
     if(r.setup.phase==='ready'){
       const state=await c.getState();if(!state.editor&&!c.initialState.editor&&r.world){await openChat(r.world.initialContextId);return;}
@@ -267,24 +269,31 @@ function App(){
     if (!file) throw Error(t('Choose one file in a supported format ({formats}).', {formats:cardFormats.join(', ')}));
     const previous = await flushDraft();
     const resource = await client.current!.upload(file, file.name);
+    setImportStep(1);
     const result=await execute(domain.current!,'begin-import',{resource,provider:selected.provider},abort.current.signal);
+    setImportStep(2);
     const story=JSON.parse(await readDocument(client.current!,result.draft as AssetRef))as Story;
+    setImportStep(3);
     const next={...previous,analysis:null,story,title:story.narrator.name,openingId:story.openings.find(o=>o.text&&!o.groupOnly)?.id??null,acceptedLimitations:false};
     await persistDraft(next);
     translationSession.current=null;
+    setImportStep(4);
     textSession.current=null;
     storedTexts.current.clear();
     applyDraft(next, await readTexts(next));
     setSaveState('saved');setStep(5);
-    const confirmation=t('Imported “{name}” from {file}. {count} openings saved.',{name:story.narrator.name,file:file.name,count:story.openings.length});
-    setNotice(confirmation);
+    setImported(true);
     if(story.narrator.portrait){
       try{await client.current!.request('ui.world-cover.set',{cover:story.narrator.portrait});}
-      catch{if(live())setNotice(t('{confirmation} The cover update could not be confirmed. Your imported story is saved.',{confirmation}));}
+      catch{if(live())setNotice(t('The cover update could not be confirmed. Your imported story is saved.'));}
     }
   };
   const onCardFiles = (files: File[]) => {
-    if (files.length && !busy) void run(() => importSource(files));
+    if (files.length && !busy) void run(async () => {
+      setImportStep(0);
+      try { await importSource(files); }
+      finally { if(live()) setImportStep(null); }
+    });
   };
   const {dragging, dropProps} = useFileDrop(onCardFiles, busy);
   const [translation,setTranslation]=useState<{draft:Draft;fields:Field[]}|null>(null);
@@ -407,7 +416,11 @@ function App(){
     }}/>;
   const tabs = ready ? [1,2,3] : draft.story.source ? [0,5,1,2,3,4] : [0,1,2,3,4];
   const draftState = saveState === 'saving' || saveState === 'failed' || sameEdit(saved.current, edit) ? saveState : 'pending';
-  return <main className="narrator-app" data-draft-state={draftState}><h1>{ready? t('Narrator') : t('Create your story')}</h1><Notice level="error" message={error ? t(setupError(error)) : ''} />{notice&&<Status>{t(notice)}</Status>}{busy&&!analysisProgress&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
+  return <main className="narrator-app" data-draft-state={draftState}><h1>{ready? t('Narrator') : t('Create your story')}</h1><Notice level="error" message={error ? t(setupError(error)) : ''} />{notice&&<Status>{t(notice)}</Status>}{imported&&step===5&&<section className="import-result" role="status">
+    <AssetImage client={client.current!} reference={draft.story.narrator.portrait} alt="" className="import-cover" fallback={<Icon name="book"/>}/>
+    <span><strong>{draft.story.narrator.name}</strong><small>{t('{count} openings saved.',{count:draft.story.openings.length})}</small></span>
+    <Icon name="check"/>
+  </section>}{busy&&importStep===null&&!analysisProgress&&<Status>{t('Working…')}</Status>}{setup?.phase==='finalizing'?<section className="setup-section"><p>{t('Your setup is saved. Continue creating the same World.')}</p><Button disabled={busy} onClick={()=>void run(start)}>{t('Resume setup')}</Button></section>:setup&&<>
     <nav className="setup-tabs" data-wizard={!ready}>{tabs.map((value,i)=>{const name=['Source','Narrator','Story','Player','Opening','Analysis'][value];return <Button key={name} title={t(name)} aria-label={t(name)} disabled={busy} aria-current={step===value?'step':undefined} className={step===value?'primary':''} onClick={()=>setStep(value)}>{!ready && <span data-number={i+1} aria-hidden="true"/>}<span className="step-title">{t(name)}</span></Button>;})}</nav>
     <section className="setup-section" key={step} data-step={step}>
       {step===0&&<>
@@ -419,7 +432,9 @@ function App(){
           {sources.length>1&&<label>{t('Story source')}<select value={source} disabled={busy} onChange={e=>setSource(Number(e.target.value))}>{sources.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select></label>}
           {sources.length===1&&<p className="setup-note">{sources[0].name}</p>}
           <input id="story-card-file" aria-label={t('Import a story')} type="file" accept={cardFormats.join(',')} disabled={busy} onChange={e=>{onCardFiles(Array.from(e.currentTarget.files??[]));e.currentTarget.value='';}}/>
-          <Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{busy? t('Importing…') : t('Choose file ({formats})', {formats:cardFormats.join(', ')})}</Button>
+          {importStep!==null?<label className="import-progress" role="status">{t('Importing…')}
+            <progress max={5} value={importStep||undefined}/>
+          </label>:<Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{t('Choose file ({formats})', {formats:cardFormats.join(', ')})}</Button>}
         </section>}
         <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyDice}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button className="primary" disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
       </>}

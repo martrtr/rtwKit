@@ -58,7 +58,7 @@ def embedded_artifacts(core):
 
 def embedded(core, output):
     artifacts = embedded_artifacts(core)
-    packages = package_index(artifacts)
+    packages = [row for row in package_index(artifacts) if "id" in row]
     kit = output / "kit"
     kit.mkdir(parents=True, exist_ok=True)
     for entry in packages:

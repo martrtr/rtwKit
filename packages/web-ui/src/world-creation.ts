@@ -20,3 +20,25 @@ export async function createWorldOnce<T extends CreatedWorldIdentity>(worldId: s
   try { return await findCreatedWorld(worldId, read); }
   catch { return null; } // Unknown outcome remains explicitly pending in the shell.
 }
+
+export type Template={digest:string;name:string;description:string;invalidReason:string|null};
+type Choice=Template & {download?:()=>void};
+
+/** Prefer the local copy of a digest. Never hide a working build by title. */
+export function templateChoices(templates:Template[],offers:Choice[]){
+  const options=new Map<string,Choice>();
+  const local=new Set(templates.map(row=>row.digest));
+  for(const row of templates)if(!row.invalidReason)options.set(row.digest,row);
+  for(const offer of offers){
+    if(!local.has(offer.digest)&&!options.has(offer.digest))options.set(offer.digest,offer);
+  }
+  const names=new Set<string>(),duplicates=new Set<string>();
+  for(const row of options.values()){
+    if(names.has(row.name))duplicates.add(row.name);
+    names.add(row.name);
+  }
+  for(const row of templates)if(row.invalidReason&&!names.has(row.name)){
+    names.add(row.name);options.set(row.digest,row);
+  }
+  return {options:[...options.values()],duplicates};
+}

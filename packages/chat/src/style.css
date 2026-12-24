@@ -32,7 +32,7 @@
 .message-view { margin-top:8px; border-radius:26px; overflow:hidden; }
 .message-view > header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; }
 .message-view-slot { height:220px; min-height:96px; max-height:65vh; resize:vertical; overflow:hidden; }
-.message-portrait { width:100%; height:100%; border-radius:inherit; }
+.message-portrait { object-fit:cover;width:100%; height:100%; border-radius:inherit; }
 .history-menu {
   position:fixed; inset:auto; margin:0; padding:8px; overflow:auto;
   width:min(260px,calc(100vw - 16px)); max-height:calc(100dvh - 16px);
@@ -127,7 +127,7 @@ body .rtw-notifications {top:max(74px,calc(env(safe-area-inset-top) + 64px));max
 .transcript{scrollbar-gutter:stable both-edges}
 .message-column{margin:auto;width:var(--rail);padding:6px 0 4px}
 .message{display:flex;gap:8px;align-items:flex-end;margin-bottom:14px;padding:0}
-.message-avatar{height:38px;width:38px;border-radius:50%;background:var(--rtw-surface);box-shadow:var(--lift)}
+.message-avatar{grid-template:minmax(0,1fr)/minmax(0,1fr);overflow:hidden;height:38px;width:38px;border-radius:50%;background:var(--rtw-surface);box-shadow:var(--lift)}
 .message-body{flex:0 1 auto;min-width:0;overflow-wrap:anywhere;line-height:1.48;border-radius:22px 22px 22px 6px;padding:13px 18px}
 .message-body>strong{font-weight:700;padding:0;margin:0 0 3px;color:var(--rtw-accent)}
 .message-markdown>:first-child{margin-top:0}.message-markdown>:last-child{margin-bottom:0}

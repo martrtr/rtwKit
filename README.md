@@ -91,7 +91,9 @@ snippets for the current page while keeping their switches saved.
 
 The [Linux and Windows installers](https://github.com/martrtr/rintawa/tree/dev#install-on-windows)
 offer the [recommended dev kit](https://github.com/martrtr/rtwKit/releases/tag/recommended-dev).
-It includes Web UI, Settings, Packages and a Text Roleplay template.
+It installs Web UI, Settings and Packages. Choose Text Roleplay in the setup
+wizard or in **Create a world** to download the template from Hub. You can
+also import a local template from an RTW file.
 CI builds changed RTWs, checks the Core interface, starts an isolated Home
 and signs a separate index for each platform. Desktop Web UI includes a
 platform-specific browser launcher. Android ARM64 and x86-64 share a portable

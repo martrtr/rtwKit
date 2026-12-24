@@ -177,6 +177,7 @@ export const messages = catalogFromRows([
   ["Disconnect exactly this consumer from its credential?", "Отключить только этот компонент от учётных данных?", "Nur diese Komponente von den Zugangsdaten trennen?", "Déconnecter uniquement ce composant de son identifiant ?", "¿Desconectar solo este componente de su credencial?", "Desconectar somente este componente da credencial?", "仅断开此组件与其凭据的连接？", "このコンポーネントだけを認証情報から切断しますか？"],
   ["Disconnect…", "Отключить…", "Trennen…", "Déconnecter…", "Desconectar…", "Desconectar…", "断开连接…", "接続を解除…"],
   ["Dismiss error", "Скрыть ошибку", "Fehler ausblenden", "Masquer l’erreur", "Ocultar error", "Dispensar erro", "关闭错误提示", "エラーを閉じる"],
+  ["Download failed","Не удалось скачать","Download fehlgeschlagen","Échec du téléchargement","Descarga fallida","Falha no download","下载失败","ダウンロード失敗"],
   ["Download .rtw", "Скачать .rtw", ".rtw herunterladen", "Télécharger le .rtw", "Descargar .rtw", "Baixar .rtw", "下载 .rtw", ".rtw をダウンロード"],
   ["Download image", "Скачать изображение", "Bild herunterladen", "Télécharger l’image", "Descargar imagen", "Baixar imagem", "下载图片", "画像をダウンロード"],
   ["Duplicate to right", "Дублировать справа", "Nach rechts duplizieren", "Dupliquer à droite", "Duplicar a la derecha", "Duplicar à direita", "复制到右侧", "右側に複製"],

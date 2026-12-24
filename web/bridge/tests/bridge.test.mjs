@@ -400,3 +400,17 @@ test('rejected mount checks activation again and an unknown outcome is never ret
     assert.ok(closed);
   } finally {bridge.disconnect();globalThis.window=prior;}
 });
+
+test('parent replies are isolated from child slots and detached on disposal',()=>{
+  const client=new Client(async()=>null);
+  const replies=[];
+  const detach=client.onParentMessage(message=>replies.push(message));
+  client.slotMessage('child',{action:'other'});
+  client.slotMessage('',{action:'download'});
+  detach();
+  client.slotMessage('',{action:'stale'});
+  client.onParentMessage(message=>replies.push(message));
+  client.dispose();
+  client.slotMessage('',{action:'closed'});
+  assert.deepEqual(replies,[{action:'download'}]);
+});

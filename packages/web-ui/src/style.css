@@ -10,6 +10,14 @@
 .view-surface { position:relative;min-width:0;min-height:0;height:100%;width:100%;flex:1; }
 .frame-container,.frame-container iframe { height:100%;width:100%;display:block; }
 .frame-container { position:relative; }
+/* Order the backdrop between the shell and the active frame. Its own modal
+   backdrop covers the frame, so no pixel is darkened twice. */
+.home-page:has(iframe[data-modal])::after{
+  content:"";position:fixed;inset:0;z-index:4;pointer-events:none;
+  background:var(--orbit-scrim);backdrop-filter:var(--orbit-blur)
+}
+.home-page .frame-container>iframe[data-modal]{position:relative;z-index:5}
+.home-page .rtw-view-slot:has(>iframe[data-modal]){z-index:5!important}
 .view-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; background: var(--rtw-background); }
 .view-placeholder h2 { font-size: 18px; font-weight: 490; margin: 0; }.view-placeholder p { color: var(--orbit-secondary); max-width: 350px; font-size: 14px; }
 .connection-error { padding: 60px; }
@@ -126,9 +134,8 @@ button.shell-progress{pointer-events:auto}
 .home-topbar .world-actions>.global-search{grid-column:2}
 .home-topbar .world-actions>.icon-button:last-of-type{grid-column:7}
 .home-topbar .world-actions>.rail-button{grid-column:6}
-.home-topbar .world-actions>.rail-button+.icon-button:not(:last-of-type){grid-column:5;justify-self:end}
+.home-topbar .world-actions>.rail-button~.icon-button:not(:last-of-type){grid-column:5;justify-self:end}
 .home-topbar .world-actions>.update-indicator{grid-column:3;justify-self:start;font-size:0;gap:0;width:36px;padding:0}
-.home-topbar .world-actions>.global-search:nth-last-of-type(2){grid-column:6}
 .orbit-avatar,.rail-button.utility{width:36px;height:36px}
 .welcome>header{padding:10px 14px}
 }
@@ -243,7 +250,10 @@ button.shell-progress{pointer-events:auto}
 .creation-access>:first-child{border-start-start-radius:24px;border-start-end-radius:24px}
 .creation-access>:last-child{border-end-start-radius:24px;border-end-end-radius:24px}
 .world-create .creation-access .template-approval{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer}
-.template-requirements summary span{margin-inline-start:6px;background:var(--orbit-soft);padding:4px 9px;border-radius:24px}
+.template-requirements summary{display:flex;align-items:center;gap:6px}
+.template-requirements summary::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg);margin-inline-end:4px;flex:none}
+.template-requirements[open] summary::before{transform:rotate(45deg)}
+.template-requirements summary span{margin-inline-start:auto;background:var(--orbit-soft);padding:4px 9px;border-radius:24px}
 .template-requirements p{color:var(--orbit-secondary);margin:8px 0}
 .template-requirements ul{padding-inline-start:18px}
 .template-loading{width:100%;height:6px;accent-color:var(--rtw-accent)}
@@ -280,7 +290,7 @@ button.shell-progress{pointer-events:auto}
 }
 
 @media(max-width:400px){
- .home-topbar:has(.update-indicator,.rail-button+.icon-button:not(:last-of-type)) .home-button{font-size:0;gap:0}
+ .home-topbar:has(.update-indicator,.rail-button~.icon-button:not(:last-of-type)) .home-button{font-size:0;gap:0}
  .home-topbar .orbit-brand .home-button .rtw-logo{width:30px;height:30px}
 }
 @media(max-width:325px){
@@ -299,7 +309,7 @@ button.shell-progress{pointer-events:auto}
 }
 .setup-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,660px);align-items:center;gap:4vw;flex:1;width:min(1380px,100%);padding:10px var(--gutter) 4vh;margin:auto;min-height:0;grid-template-rows:minmax(0,1fr)}
 .setup-layout .profile-planet{max-height:100%;justify-self:center;max-width:56vh}
-.setup-card{height:min(100%,710px);min-height:0;display:flex;flex-direction:column;gap:20px;padding:clamp(24px,3vw,42px);border-radius:42px;background:var(--rtw-surface)}
+.setup-card{min-width:0;height:min(100%,710px);min-height:0;display:flex;flex-direction:column;gap:20px;padding:clamp(24px,3vw,42px);border-radius:42px;background:var(--rtw-surface)}
 .setup-fields{min-height:0;overflow:auto;padding:4px;flex:1;align-content:center}
 .setup-fields .profile-form footer,.step-actions,.step-trail{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .setup-fields .profile-form footer{justify-content:space-between}
@@ -309,14 +319,24 @@ button.shell-progress{pointer-events:auto}
 .step-trail span[data-done=true]{color:var(--rtw-accent)}
 .step-trail span::before{content:'';display:block;height:6px;margin-bottom:9px;border-radius:10px;background:var(--rtw-hover)}
 .step-trail span[data-done=true]::before{background:currentColor}
-.setup-card .view-surface{border-radius:24px;overflow:hidden}
+.setup-card .view-surface{overflow:hidden;min-width:0}
 .first-world{align-content:start}
-.first-world .view-surface{margin-top:8px;height:180px}
+.first-world:has(.world-create){padding-inline:0}
+.first-world .world-create{gap:12px}
+.first-world .world-create textarea{min-height:64px}
+.first-world h1{margin:0 0 16px}
+.first-world .orbit-row{background:var(--rtw-background)}
+.first-world .world-create footer{display:flex;justify-content:end;padding-bottom:2px}
+.template-picker .orbit-group>.orbit-row:first-of-type{border-start-start-radius:24px;border-start-end-radius:24px}
+.template-picker progress{width:100%;accent-color:var(--rtw-accent)}
+.template-picker .orbit-row b{white-space:normal;overflow-wrap:anywhere}
 .first-world small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 @media(max-width:960px){
  .setup-layout{grid-template-columns:minmax(0,660px);justify-content:center;grid-template-rows:minmax(0,16dvh) minmax(0,1fr);gap:8px;padding:4px 14px 14px}
  .setup-layout .profile-planet{width:16dvh}
- .setup-card{height:100%;border-radius:30px;padding:18px;gap:12px}
+ .setup-card{height:100%;border-radius:30px;padding:16px;gap:12px}
+ .setup-layout:has(.setup-card>.view-surface,.first-world){grid-template-rows:minmax(0,1fr)}
+ .setup-layout:has(.setup-card>.view-surface,.first-world) .profile-planet{display:none}
  .step-trail span{font-size:12px}
  .welcome .rtw-button{padding:8px 13px}
 }

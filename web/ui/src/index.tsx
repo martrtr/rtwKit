@@ -1,3 +1,4 @@
+import { syncDialogState } from '@rintawa/bridge';
 import { Notice, useNotify } from './Notifications';
 import { t, useLocale } from './i18n.ts';
 import { formatError } from './errors';
@@ -116,7 +117,13 @@ export function Dialog({ open, title, onClose, children, headerActions }: { open
     return event.clientX < rect.left || event.clientX >= rect.right ||
       event.clientY < rect.top || event.clientY >= rect.bottom;
   }
-  useEffect(() => { if (open && !ref.current?.open) ref.current?.showModal(); else if (!open) ref.current?.close(); }, [open]);
+  useEffect(() => {
+    const dialog=ref.current;
+    if(!dialog||!open)return;
+    dialog.showModal();
+    syncDialogState();
+    return ()=>{dialog.close();syncDialogState();};
+  }, [open]);
   return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onPointerDownCapture={event => { backdropPress.current = event.button === 0 && onBackdrop(event); }}
     onPointerCancel={() => { backdropPress.current = false; }}

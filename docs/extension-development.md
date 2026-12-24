@@ -148,7 +148,26 @@ Settings sections may set `"profileLink":true` to offer a shortcut on the local 
 
 Global navigation entries can specify an `icon` and opt into the creation
 chooser with `"worldSource":true`. Only a launchable global view can supply
-a source. The chooser lists each available source in navigation order.
+a source. Both creation flows mount it with the initial state
+`{presentedAs:"source",content:"rintawa.world-template@1"}`. A source
+runs without a visible viewport. Start the catalog read directly.
+
+Use `client.request("ui.slot.notify",{state})` to send a snapshot, one
+message at a time. Send `{event:"begin"}`, then one
+`{event:"item",digest,name,description}` per compatible artifact, then
+`{event:"end"}` with an optional nonempty `error` on failure. Digests
+are lowercase SHA-256 strings prefixed with `sha256:`. Each message uses
+the existing ViewState limits including 256 UTF-8 bytes per value.
+Listen with `client.onParentMessage(handler)` for
+`{action:"download",digest}` and unsubscribe on unmount. Verify that the
+digest belongs to the requested content in the authenticated catalog.
+Report `{event:"installed",digest}` or `{event:"failed",digest}`.
+Web UI checks the local library again and keeps permission review separate.
+
+The shared `Dialog` reports modal state to the shell automatically. Custom
+panels can call `client.request("ui.presentation",{modal:true})` when their
+first modal opens and send `{modal:false}` after the last one closes.
+This affects shell dimming only. The panel keeps its original bounds.
 
 Launchable World views can publish one static navigation contribution of
 up to 1024 bytes. Web Runtime binds it to that view in the live catalog.

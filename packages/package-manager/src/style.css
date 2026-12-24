@@ -17,7 +17,7 @@
 .package-readme,.package-technical {overflow-wrap:anywhere}
 .package-technical {background:var(--orbit-soft);padding:14px;border-radius:18px}
 .package-technical summary {font-weight:620;cursor:pointer}
-.rtw-dialog:has(.kit-updates) { width:min(540px,calc(100vw - 24px)); }
+@media(min-width:761px){.rtw-dialog:has(.kit-updates) { width:min(540px,calc(100vw - 24px)); }}
 .kit-updates { font-size:14px; margin-top:16px; }
 .kit-source,.kit-build,.kit-updates li { display:flex; align-items:center; gap:8px; }
 .kit-source { justify-content:space-between; flex-wrap:wrap; margin-bottom:14px; }
@@ -29,7 +29,10 @@
 .kit-build code:last-child,.kit-source code { color:var(--rtw-accent); }
 .kit-updates progress { width:100%; accent-color:var(--rtw-accent); display:block; margin:6px 0; }
 @media(max-width:520px) {
-  .rtw-dialog:has(.kit-updates) { padding:16px; }
+  .rtw-dialog:has(.kit-updates,.package-details){width:100%;margin-inline:auto}
+  .rtw-dialog:has(.kit-updates)>footer .primary{width:100%;padding:10px 14px;text-wrap:balance}
+  .kit-updates li>.rtw-button{margin-inline-start:auto}
+  .kit-updates li{padding-block:14px}
   .kit-updates li { gap:6px; flex-wrap:wrap; }
   .kit-updates li>div { flex-basis:140px; }
 }
@@ -46,7 +49,7 @@
 
 .current-target{min-width:0;overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;background:var(--rtw-selected);color:var(--rtw-selected-text);border-radius:22px;padding:10px 16px}
 
-.rtw-dialog:has(.package-details){width:min(620px,calc(100vw - 24px))}
+@media(min-width:761px){.rtw-dialog:has(.package-details){width:min(620px,calc(100vw - 24px))}}
 
 .packages.manage-page{overflow:auto;gap:25px;padding:0 0 58px}
 .packages .manage-scope .orbit-tile,.scope-panel .orbit-tile{overflow:hidden}
@@ -62,8 +65,8 @@
 .package-details select,.package-details summary{cursor:pointer;padding:14px 16px;background:var(--orbit-soft);border:none;border-radius:22px;min-width:0;max-width:100%}
 .package-details .single-version{margin:0;font-weight:680}
 @media(max-width:485px){
- .library-actions .rtw-button.primary{padding:0;width:44px}
- .library-actions .primary span{display:none}
+ .library-actions>.rtw-button.primary{padding:0;width:44px}
+ .library-actions>.primary span{display:none}
  .library-actions{flex-wrap:wrap}
  .library-actions .manage-search{min-width:112px}
 }

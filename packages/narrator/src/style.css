@@ -39,11 +39,11 @@ body{background:var(--rtw-background)}
 .story-identity{display:grid;grid-template-columns:104px minmax(0,1fr) auto;align-items:center;gap:12px 20px}
 .story-identity .rtw-button{align-self:end;min-height:48px;background:var(--rtw-selected);color:var(--rtw-selected-text)}
 .character-portrait-field{grid-column:1;grid-row:1;position:relative;cursor:pointer}
-.character-portrait{display:grid;place-items:center;width:100%;aspect-ratio:1;overflow:hidden;color:var(--rtw-accent);background:var(--orbit-soft);border-radius:34%}
+.character-portrait{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;width:100%;aspect-ratio:1;overflow:hidden;color:var(--rtw-accent);background:var(--orbit-soft);border-radius:50%}
 .character-portrait .portrait-preview{width:100%;height:100%;object-fit:cover}
 .portrait-action{position:absolute;bottom:0;right:0;display:grid;place-items:center;background:var(--rtw-accent);color:var(--rtw-on-accent);width:35px;height:35px;border-radius:50%}
 .character-portrait-field input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
-.character-portrait-field:focus-within{outline:2px solid var(--rtw-accent);outline-offset:3px;border-radius:34%}
+.character-portrait-field:focus-within{outline:2px solid var(--rtw-accent);outline-offset:3px;border-radius:50%}
 @media(min-width:690px){
  .setup-section[data-step="0"]:has(#story-card-file),.story-bio{grid-template-columns:repeat(2,minmax(0,1fr))}
  .setup-section[data-step="0"]>:is(h2,[role=status]){grid-column:1/-1}
@@ -172,3 +172,10 @@ body{background:var(--rtw-background)}
 }
 .analysis-extension summary { font-weight:620; }
 .analysis-extension label { font-size:14px; }
+
+.import-progress{display:grid;gap:10px;width:100%;color:var(--rtw-accent)}
+.import-progress progress{width:100%;height:10px;accent-color:currentColor;border-radius:10px;overflow:hidden}
+.import-result{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;padding:12px 18px 12px 12px;background:var(--orbit-soft);border-radius:28px;overflow-wrap:anywhere}
+.import-result .import-cover{width:62px;height:62px;border-radius:18px;object-fit:cover}
+.import-result small{display:block;margin-top:4px}
+.import-result svg{color:var(--rtw-accent)}

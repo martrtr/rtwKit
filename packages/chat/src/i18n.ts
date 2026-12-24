@@ -188,7 +188,6 @@ export const messages = catalogFromRows([
   ["Video", "Видео", "Video", "Vidéo", "Vídeo", "Vídeo", "视频", "動画"],
   ["Waiting for media…", "Ожидание медиа…", "Warten auf Medien…", "En attente des médias…", "Esperando archivos multimedia…", "Aguardando mídia…", "等待媒体…", "メディアを待機中…"],
   ["Waiting for text", "Ожидание текста", "Warten auf Text", "En attente du texte", "Esperando texto", "Aguardando texto", "等待文本", "テキストを待機中"],
-  ["Waiting for the reply…", "Ожидание ответа…", "Warten auf Antwort…", "En attente de la réponse…", "Esperando respuesta…", "Aguardando resposta…", "等待回复…", "返信を待機中…"],
   ["Writing reply…", "Написание ответа…", "Antwort wird geschrieben…", "Rédaction de la réponse…", "Escribiendo respuesta…", "Escrevendo resposta…", "正在撰写回复…", "返信を作成中…"],
   ["You", "Вы", "Sie", "Vous", "Tú", "Você", "你", "あなた"],
 ]);
