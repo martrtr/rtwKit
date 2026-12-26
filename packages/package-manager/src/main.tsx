@@ -3,7 +3,7 @@ import {DependencyReview} from './DependencyReview';
 import {Hub,CatalogSource} from './Hub';
 import {useHub} from './useHub';
 import { useExtensionUpdates } from './ExtensionUpdates';
-import { hasInstallation } from './extension-updates';
+import { hasInstallation, sharedReplacements } from './extension-updates';
 import { ApplicationUpdate } from './ApplicationUpdate';
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -110,13 +110,13 @@ function Packages({hubView}:{hubView:boolean}){
  const locked=worldCopy===true||!!selectedWorld&&(selectedWorld.active||selectedWorld.pendingActive!==null);
  const changesBlocked=busy||locked||unknown||!ready;
  const localBuilds=useRef<Record<string,string>>({});
- const readLocalBuilds=async(signal?:AbortSignal)=>{
+ const readLocalBuilds=async(signal?:AbortSignal,strict=false)=>{
   const client=bridge.current!;
   if(client.worldId!==null)return;
   try{
    const development=await selectedDomain(client,'rintawa.development','rintawa/development/v1');
    return await development?.request<Record<string,string>>('local-builds',{},signal)??{};
-  }catch{ return localBuilds.current; } // The optional provider may be restarting.
+  }catch(error){ if(strict)throw error;return localBuilds.current; } // The optional provider may be restarting.
  };
  const snapshot=async(target:string,signal?:AbortSignal)=>{
   const epoch=generation.current;
@@ -269,8 +269,9 @@ function Packages({hubView}:{hubView:boolean}){
   if(!selection||scope!=='host'){setError('The saved configuration changed. Select the package again.');return;}
   changeActivation(selection,warning.action,true);
  };
- const review=async(choices:Choice[],target=scope,approved?:Provider[],fromHub=false)=>{
-  if(!choices.length || !ready || worldCopy)return;
+ const review=async(choices:Choice[],target=scope,approved?:Provider[],source?:'hub'|'sync'|'kit')=>{
+  const sync=source==='sync',fromHub=source==='hub';
+  if((!choices.length && !sync) || !ready || worldCopy)return;
   const world=worlds.find(item=>'world:'+item.worldId===target);
   if(target!=='host' && (!world || world.active || world.pendingActive!==null)){
    setError(t('Stop this World before changing its extensions.'));
@@ -279,7 +280,7 @@ function Packages({hubView}:{hubView:boolean}){
   await read(async()=>{
    const api=domain.current!;
    const metadata=async(digest:string)=>contracts(await domainRead(api,'contracts',{digest}));
-   if(!approved){
+   if(!approved && !sync){
     const selected=fromHub?await domainRead<Selection[]>(api,'selections',{scopeId:target}):selections;
     if(fromHub){
      const artifact=choices[0].artifact;
@@ -291,7 +292,7 @@ function Packages({hubView}:{hubView:boolean}){
     }
     const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers);
     if(value){setPlan({scope:target,value});return;}
-   }else{
+   }else if(approved){
     for(const {artifact,listing,cached,contracts:expected} of approved){
      if(!cached && (!listing || !await hub.run(listing)))throw Error(t('Download failed'));
      const actual=await metadata(artifact.digest);
@@ -299,23 +300,54 @@ function Packages({hubView}:{hubView:boolean}){
     }
     choices=[...choices,...approved.map(({artifact})=>({artifact}))];
    }
-   const rights=await domainRead<Grant[]>(api,'runtime-grants',{scopeId:target});
-   const items=[];
-   for(const {artifact,replacing} of choices){
-    const info=await domainRead<Info>(api,'inspect',{digest:artifact.digest});
-    if(info.subject!==(replacing?.subject??artifact.subject) || info.version!==artifact.version)throw Error(t('Mismatched build'));
-    const components=info.components.map(c=>({...c,granted:rights.find(g=>g.instanceId===replacing?.instanceId && g.componentId===c.componentId)?.granted??[]}));
-    items.push({subject:info.subject,version:info.version,artifact:artifact.digest,components,
-     important:!!replacing?.important?.length,slot:replacing?.slot??null,
-     previous:replacing?{instanceId:replacing.instanceId,artifact:replacing.digest,enabled:replacing.enabled}:null});
+   const infos=new Map<string,Info>();
+   const inspectBuild=async(digest:string)=>{
+    if(!infos.has(digest))infos.set(digest,await domainRead<Info>(api,'inspect',{digest}));
+    return infos.get(digest)!;
+   };
+   const group=async(target:string,choices:Choice[])=>{
+    const rights=await domainRead<Grant[]>(api,'runtime-grants',{scopeId:target});
+    const items=[];
+    for(const {artifact,replacing} of choices){
+     const info=await inspectBuild(artifact.digest);
+     if(info.subject!==(replacing?.subject??artifact.subject) || info.version!==artifact.version)throw Error(t('Mismatched build'));
+     const components=info.components.map(c=>({...c,granted:rights.find(g=>g.instanceId===replacing?.instanceId && g.componentId===c.componentId)?.granted??[]}));
+     items.push({subject:info.subject,version:info.version,artifact:artifact.digest,components,
+      important:!!replacing?.important?.length,slot:replacing?.slot??null,
+      previous:replacing?{instanceId:replacing.instanceId,artifact:replacing.digest,enabled:replacing.enabled}:null});
+    }
+    return {scopeId:target,items};
+   };
+   const groups=[];
+   if(choices.length)groups.push(await group(target,choices));
+   const align=target==='host' && (sync || source==='kit');
+   if(align && worlds.length){
+    const general=await domainRead<Selection[]>(api,'selections',{scopeId:'host'});
+    const local=await readLocalBuilds(undefined,true)??{};
+    const candidates=sync?general.filter(s=>s.enabled).map(fromSelection):choices.map(c=>c.artifact);
+    const shared=[];
+    for(const candidate of candidates){
+     const info=await inspectBuild(candidate.digest);
+     if(info.components.some(c=>c.requested.includes('published-preference-read')||c.requested.includes('shared-credential-read')))shared.push(candidate);
+    }
+    if(shared.length)for(const world of worlds){
+     const scopeId='world:'+world.worldId;
+     const installed=await domainRead<Selection[]>(api,'selections',{scopeId});
+     const changes=sharedReplacements(general,installed,shared,local);
+     if(changes.length)groups.push(await group(scopeId,changes));
+    }
    }
+   if(!groups.length){setNotice(t('No changes for installed rtwKit extensions.'));return;}
    if(!mounted.current)return;
    try{
-    const saved=await bridge.current!.request('ui.review-update',{scopeId:target,items});
+    const saved=await bridge.current!.request('ui.review-update',align&&worlds.length
+     ?{groups,restart:!sync || groups.some(g=>worlds.some(w=>'world:'+w.worldId===g.scopeId && (w.active||w.pendingActive!==null)))}
+     :groups[0]);
     if(saved===null)throw Error(t('Update the Host shell to review permissions.'));
     if(saved!==true || !mounted.current)return;
     scopeRef.current=target;setScope(target);
-    if(hubView)hub.setDetail(null);
+    if(sync)resetSelection();
+    else if(hubView)hub.setDetail(null);
     else{
      resetSelection();
      setSelectedKey(choices[0].replacing?.instanceId??(target==='host'?choices[0].artifact.subject:null));
@@ -407,7 +439,7 @@ function Packages({hubView}:{hubView:boolean}){
  const updates=useExtensionUpdates({
   client:bridge.current, api:!hubView&&worldCopy===false?domain.current:null, channel,
   scope, title:scopeTitle, installed:selections, library:catalog.byDigest, locked,
-  disabled:busy||unknown||!ready,refresh:async()=>inventoryWatch.current?.refresh(),review,
+  disabled:busy||unknown||!ready,refresh:async()=>inventoryWatch.current?.refresh(),review:(choices,target)=>review(choices,target,undefined,'kit'),
  });
  const destination=<><span className="orbit-tile">
    {selectedWorld&&bridge.current?<AssetImage client={bridge.current} reference={selectedWorld.cover} alt="" viewable={false} fallback={<Icon name="world"/>}/>:<Icon name={scope==='host'?'globe':'world'}/>}
@@ -437,7 +469,7 @@ function Packages({hubView}:{hubView:boolean}){
     (worldCopy?<div className="packages-empty"><p>{t('Open Hub in General.')}</p></div>:
     domain.current && bridge.current && <Hub client={bridge.current} api={domain.current} hub={hub} scope={scope} worlds={worlds} disabled={busy||unknown||!ready}
       remove={setDeleting} createWorld={createWorld}
-      install={(artifact,target)=>void review([{artifact}],target,undefined,true)}
+      install={(artifact,target)=>void review([{artifact}],target,undefined,'hub')}
       library={showInLibrary}/>)
     :<>
      {!worldCopy&&<Dialog open={picker} title={t('Installation targets')} onClose={()=>setPicker(false)}>
@@ -463,6 +495,12 @@ function Packages({hubView}:{hubView:boolean}){
          <Button className="primary" aria-label={t('Hub')} disabled={busy||unknown} onClick={()=>void openSibling('hub',{scopeId:scope})}><Icon name="compass"/><span>{t('Hub')}</span></Button>
         </>}
        </div>
+    {scope==='host'&&!worldCopy&&worlds.length>0&&<button className="orbit-row" disabled={changesBlocked}
+      onClick={()=>void review([],'host',undefined,'sync')}>
+      <span className="orbit-tile"><Icon name="refresh"/></span>
+      <span><b>{t('Sync shared extensions')}</b><small>{t('Review World builds against General')}</small></span>
+      <Icon name="chevronRight"/>
+    </button>}
     {scope==='host'&&baselineStatus&&<div className="scope-lock" role="status"><span>{baselineMessage()}</span>{baselineStatus.restartToken&&<Button disabled={busy||!ready} onClick={()=>void mutate('confirm-baseline-restart',{token:baselineStatus.restartToken},t('Applying the confirmed change.'))}>{t('Stop and restart affected services')}</Button>}</div>}
     {!worldCopy&&libraryError&&<div className="scope-lock">{t(libraryError)}</div>}
     {locked&&<div className="scope-lock"><Icon name="power" size={14}/>{t('Stop this World before changing its extensions.')}</div>}

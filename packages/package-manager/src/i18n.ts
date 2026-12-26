@@ -2,6 +2,8 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Sync shared extensions","Синхронизировать общие расширения","Gemeinsame Erweiterungen abgleichen","Synchroniser les extensions partagées","Sincronizar extensiones compartidas","Sincronizar extensões partilhadas","同步共享扩展","共有拡張機能を同期"],
+  ["Review World builds against General","Сравнить сборки миров с общими настройками","Welt-Builds mit Allgemein vergleichen","Comparer les mondes à Général","Comparar mundos con General","Comparar mundos com Geral","对比世界和常规版本","ワールドと全般のビルドを比較"],
   ["Cache limit", "Лимит кэша", "Cache limit", "Cache limit", "Cache limit", "Cache limit", "Cache limit", "Cache limit"],
   ["Cache unavailable", "Кэш недоступен", "Cache unavailable", "Cache unavailable", "Cache unavailable", "Cache unavailable", "Cache unavailable", "Cache unavailable"],
   ["Browser quota", "Квота браузера", "Browser quota", "Browser quota", "Browser quota", "Browser quota", "Browser quota", "Browser quota"],

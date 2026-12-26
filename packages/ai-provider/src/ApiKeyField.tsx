@@ -127,7 +127,7 @@ export function ApiKeyField({client, id, localOnly, label, choice, onChange, dis
     <Input id="ai-api-key" type="password" autoComplete="new-password" spellCheck={false} value={choice.value} disabled={disabled || busy || uncertain}
       placeholder={current ? `${current.label} · ••••••${current.suffix ?? ''}` : t('Paste your API key')}
       onChange={event => onChange({value: event.target.value, ...(event.target.value ? {} : {id: null})})}/>
-    {!loading && !error && usingKey && !choice.value && !current && <Status error>{t('API key required. Select a saved key or enter a new one.')}</Status>}
+    {!locked && !error && usingKey && !choice.value && !current && <p className="ai-help">{t('API key required. Select a saved key or enter a new one.')}</p>}
     <button className="ai-key-link" type="button" disabled={disabled || busy} aria-haspopup={setup?undefined:"dialog"} aria-expanded={expanded} onClick={() => {if(expanded){closePicker();return;}setRefresh(n => n + 1); setExpanded(true);}}>{t('Use an existing key')}</button>
     <div className="ai-key-popup">
     {setup?expanded&&keys:<Dialog open={expanded} title={t('API key')} onClose={closePicker}>{keys}</Dialog>}

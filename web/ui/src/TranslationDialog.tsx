@@ -9,8 +9,10 @@ import {translationProvider, type TranslationOptions} from './translation-engine
 const translationErrors:Record<string,string>={
   'invalid-translation':'Invalid translation response. Retry the unfinished part.',
   'missing-translator':'Enable Translator in this World.',
-  ...Object.fromEntries(['translation-unavailable','catalog-unavailable','credentials-required','invalid-endpoint',
+  ...Object.fromEntries(['translation-unavailable','credentials-required','invalid-endpoint',
     'configuration-changed','secret-read-permission-required'].map(code=>[code,'Check the connection in Settings → Translator.'])),
+  'catalog-unavailable':'Check that Translator is enabled with the same build in General and this World under Manage → Packages.',
+  'catalog-permission-required':'Allow access in Settings → Translator.',
   'quota-exceeded':'Translation quota exceeded.',
   'translation-rejected':'Check the language pair and provider settings.',
   'http-permission-required':'Allow access in Settings → Translator.',
@@ -69,7 +71,7 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
   const [options,setOptions]=useState<TranslationOptions>(previous?.options??{source:'auto',target:locale.split('-')[0],engine:'connection'});
   const [selected,setSelected]=useState(()=>previous?.selected??new Set(fields.map(f=>f.section)));
   const greetings=fields.filter(f=>f.section==='openings');
-  const [allGreetings,setAllGreetings]=useState(previous?.allGreetings??false);
+  const [allGreetings,setAllGreetings]=useState(previous?.allGreetings??true);
   const greeting=greetings.find(f=>f.label===openingId)??greetings[0];
   const [preview,setPreview]=useState<Passage[]>([]);
   const [index,setIndex]=useState(0);
@@ -79,19 +81,25 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
   const [saving,setSaving]=useState(false);
   const [error,setError]=useState('');
   const [provider,setProvider]=useState<Awaited<ReturnType<typeof translationProvider>>>();
+  const [reload,setReload]=useState(0);
   useEffect(()=>{
+    let disposed=false;
+    setError('');
     void translationProvider(client).then(catalog=>{
+      if(disposed)return;
       setProvider(catalog);
-      if(previous?.revision===catalog.revision)return;
-      if(previous){
+      if(previous && session.current===previous && previous.revision===catalog.revision)return;
+      if(previous && session.current===previous){
+        session.current=null;
         setProgress(null);
         setError('configuration-changed');
       }
       const connection=catalog.connections.find(row=>row.id===catalog.primary)??catalog.connections[0];
       setOptions(previous=>({...previous,engine:catalog.primary==='ai'||!connection?'ai':'connection',connection:connection?.id}));
 
-    }).catch(e=>setError(translationErrors[e.message]?e.message:'missing-translator'));
-  },[client,previous]);
+    }).catch(e=>{if(!disposed)setError(translationErrors[e.message]?e.message:'missing-translator');});
+    return ()=>{disposed=true;};
+  },[client,previous,reload,session]);
   const destination=provider?.connections.find(row=>row.id===options.connection);
   const active=useRef<AbortController|null>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
@@ -140,7 +148,10 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
       setIndex(0);
       setPreview(text ? results : chosen.map(field=>byDigest.get(field.asset.digest)!));
     }catch(e){
-      if(!signal.aborted)setError(e instanceof Error?e.message:String(e));
+      if(!signal.aborted){
+        if(e instanceof Error&&e.message==='configuration-changed'){setProvider(undefined);setReload(n=>n+1);}
+        else setError(e instanceof Error?e.message:String(e));
+      }
     }finally{
       active.current=null;setRunning(false);
     }
@@ -158,11 +169,13 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
     }catch(e){setError(e instanceof Error?e.message:String(e));}
     finally{setSaving(false);}
   }
-  function discard(){
+  function resetCheckpoint(){
+    if(!progress)return;
     session.current=null;setProgress(null);setError('');
   }
-  const language=(key:'source'|'target')=><select className="rtw-input" disabled={!!progress}
-    aria-label={t(key==='source'?'From':'To')} value={options[key]} onChange={e=>setOptions({...options,[key]:e.target.value})}>
+  function changeOptions(next:TranslationOptions){resetCheckpoint();setOptions(next);}
+  const language=(key:'source'|'target')=><select className="rtw-input" disabled={running}
+    aria-label={t(key==='source'?'From':'To')} value={options[key]} onChange={e=>changeOptions({...options,[key]:e.target.value})}>
     {key==='source'&&<option value="auto">{t('Detect language')}</option>}
     {languages.map(code=><option key={code} value={code}>{names.of(code)}</option>)}
   </select>;
@@ -181,16 +194,16 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
           <Button className="primary" disabled={saving} onClick={()=>void save()}><Icon name="check"/>{t(saving?'Saving draft…':'Apply translation')}</Button></footer>
       </> : <>
         <div className="translation-languages">{language('source')}
-          <button className="icon-button" disabled={!!progress||options.source==='auto'} aria-label={t('Swap languages')}
-            onClick={()=>setOptions({...options,source:options.target,target:options.source})}>
+          <button className="icon-button" disabled={running||options.source==='auto'} aria-label={t('Swap languages')}
+            onClick={()=>changeOptions({...options,source:options.target,target:options.source})}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7h18l-4-4M21 17H3l4 4"/></svg>
           </button>{language('target')}
         </div>
-        {provider&&<select aria-label={t('Translator')} className="rtw-input" disabled={!!progress}
+        {provider&&<select aria-label={t('Translator')} className="rtw-input" disabled={running}
           value={options.engine==='ai'?'ai':options.connection??''}
           onChange={event=>{
             const id=event.target.value;
-            setOptions({...options,engine:id==='ai'?'ai':'connection',connection:id==='ai'?undefined:id});
+            changeOptions({...options,engine:id==='ai'?'ai':'connection',connection:id==='ai'?undefined:id});
           }}>
           {provider.connections.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}
           <option value="ai">{provider.model?'AI Provider · '+provider.model:'AI Provider'}</option>
@@ -201,12 +214,12 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
             const section=key as Section;
             const count=fields.filter(f=>f.section===section).length;
             return count>0&&<div key={section}><label>
-              <input type="checkbox" disabled={!!progress} checked={selected.has(section)} onChange={()=>{
-                const next=new Set(selected);if(!next.delete(section))next.add(section);setSelected(next);
+              <input type="checkbox" disabled={running} checked={selected.has(section)} onChange={()=>{
+                resetCheckpoint();const next=new Set(selected);if(!next.delete(section))next.add(section);setSelected(next);
               }}/>{t(label)}</label>
               {section==='openings'&&count>1?<select className="rtw-input" aria-label={t(label)}
-                value={allGreetings?'all':'one'} disabled={!!progress||!selected.has(section)}
-                onChange={e=>setAllGreetings(e.target.value==='all')}>
+                value={allGreetings?'all':'one'} disabled={running||!selected.has(section)}
+                onChange={e=>{resetCheckpoint();setAllGreetings(e.target.value==='all');}}>
                 <option value="one">{t(greeting.label===openingId?'Selected opening':'First opening')}</option>
                 <option value="all">{t('All openings')} · {count}</option>
               </select>:<small>{count}</small>}
@@ -220,8 +233,8 @@ export function TranslationDialog({session,client,text,fields=[],openingId,revie
           {progress.total>0&&<span>{progress.done} / {progress.total}</span>}
         </div>}
         <footer>
-          {progress&&!running?<Button onClick={discard}>{t('Start over')}</Button>:<small>{(size/1024).toFixed(1)} KiB</small>}
-          {running?<Button onClick={()=>active.current?.abort()}>{t('Pause')}</Button>:
+          <small>{(size/1024).toFixed(1)} KiB</small>
+          {!provider&&error?<Button onClick={()=>setReload(n=>n+1)}>{t('Retry')}</Button>:running?<Button onClick={()=>active.current?.abort()}>{t('Pause')}</Button>:
             <Button className="primary" disabled={!provider||options.engine==='connection'&&!destination||size>16777216||!size||options.source===options.target} onClick={()=>void start()}>
               {t(progress?(progress.done===progress.total&&progress.total?'Preview':'Resume'):'Translate')}<Icon name="arrow"/></Button>}
         </footer>

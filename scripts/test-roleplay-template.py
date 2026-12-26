@@ -3,6 +3,8 @@
 
 from pathlib import Path
 import importlib.util
+import json
+import recommended
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -94,6 +96,24 @@ class RoleplayTemplateTest(unittest.TestCase):
 
             with patch.object(template, "make_seed", return_value=b"seed"):
                 document, files = template.descriptor(artifacts, True, True, True)
+            with zipfile.ZipFile(artifacts / "TextRoleplay.rtw", "w") as archive:
+                archive.writestr("template.json", json.dumps(document))
+                for path, data in files.items():
+                    archive.writestr(path, data)
+            rows = [dict(file=slug + ".rtw", id=subject,
+                         digest=recommended.local["digest"](artifacts / (slug + ".rtw")))
+                    for slug, subject in names]
+            shared = next(row for row in rows if row["file"] == "translator.rtw")
+            shared["runtime"] = {}
+            self.assertEqual(recommended.verify_template(artifacts / "TextRoleplay.rtw", rows),
+                             {shared["id"]: shared["digest"]})
+            for row in rows:
+                with self.subTest(stale=row["file"]):
+                    original = row["digest"]
+                    row["digest"] = "sha256:" + "0" * 64
+                    with self.assertRaisesRegex(ValueError, "Stale template dependency"):
+                        recommended.verify_template(artifacts / "TextRoleplay.rtw", rows)
+                    row["digest"] = original
 
         self.assertEqual(document["entry"], {"slot": "narrator", "componentId": "ui"})
         self.assertEqual(files["seed.sqlite"], b"seed")

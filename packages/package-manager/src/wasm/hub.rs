@@ -7,6 +7,7 @@ use super::{
 use crate::{
     feed,
     hub::{self, Blob, Index, Items, Result, github},
+    kit::{Kit, SOURCE, Template},
     nostr,
 };
 use serde::Deserialize;
@@ -24,7 +25,67 @@ pub fn receipts() -> Result<nostr::Receipts> {
     }
 }
 
+fn active_builds() -> Result<BTreeMap<String, Vec<String>>> {
+    let mut active = BTreeMap::<String, Vec<String>>::new();
+    for a in super::scoped_composition::list_activations("host").map_err(|_| "unavailable")? {
+        if a.enabled {
+            active.entry(a.subject).or_default().push(a.digest);
+        }
+    }
+    Ok(active)
+}
+
+// The optional channel index never authorizes a new Hub listing. Both signatures
+// and all active General dependencies must agree before we offer another file.
+type Sources = BTreeMap<String, (String, Template)>;
+struct Channel {
+    platform: String,
+    channel: String,
+    index: Document,
+}
+impl Channel {
+    fn start() -> Option<Self> {
+        let platform = runtime_context::build_info().ok()?.platform;
+        let channel = super::updates::selected_channel();
+        let index = Document::get(format!("{SOURCE}{channel}/{platform}.json")).ok()?;
+        Some(Self {
+            platform,
+            channel,
+            index,
+        })
+    }
+    fn resolve(&mut self, items: &mut Items) -> Result<Option<Sources>> {
+        let Some(data) = self.index.poll()? else {
+            return Ok(None);
+        };
+        let kit = Kit::parse(&data, &self.platform, &self.channel)?;
+        let active = active_builds()?;
+        let mut sources = BTreeMap::new();
+        for (id, t) in kit.templates {
+            let Some(row) = items.get_mut(&id) else {
+                continue;
+            };
+            if row.content != "rintawa.world-template@1"
+                || row.file.digest == t.digest
+                || !t.matches(&active)
+            {
+                continue;
+            }
+            row.file = Blob {
+                file: format!("{}.rtw", &t.digest[7..]),
+                digest: t.digest.clone(),
+                bytes: t.bytes,
+            };
+            row.card.version = format!("{} · {}", self.channel, &kit.commit[..8]);
+            sources.insert(id, (self.channel.clone(), t));
+        }
+        Ok(Some(sources))
+    }
+}
+
 struct Refresh {
+    channel: Option<Channel>,
+    sources: Sources,
     doc: Document,
     index: Option<Index>,
     page: usize,
@@ -33,6 +94,19 @@ struct Refresh {
 
 impl Refresh {
     fn advance(&mut self) -> Result<Option<u64>> {
+        if let Some(index) = &self.index
+            && self.page == index.pages.len()
+        {
+            if let Some(channel) = &mut self.channel {
+                match channel.resolve(&mut self.items) {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(sources)) => self.sources = sources,
+                    Err(_) => {} // An unavailable optional feed must not suppress the signed Hub.
+                }
+            }
+            preferences::set(SEQUENCE, &index.sequence.to_string()).map_err(|_| "unavailable")?;
+            return Ok(Some(index.sequence));
+        }
         let Some(bytes) = self.doc.poll()? else {
             return Ok(None);
         };
@@ -55,13 +129,13 @@ impl Refresh {
         if self.items.len() != index.count {
             return Err("invalid");
         }
-        preferences::set(SEQUENCE, &index.sequence.to_string()).map_err(|_| "unavailable")?;
-        Ok(Some(index.sequence))
+        Ok(None)
     }
 }
 
 #[derive(Default)]
 pub struct Hub {
+    sources: Sources,
     items: Items,
     sequence: u64,
     refresh: Option<Refresh>,
@@ -91,6 +165,8 @@ impl Hub {
                 self.refresh = Some(Refresh {
                     doc,
                     index: None,
+                    channel: Channel::start(),
+                    sources: BTreeMap::new(),
                     page: 0,
                     items: Items::new(),
                 })
@@ -148,7 +224,17 @@ impl Hub {
         {
             return Err("platform");
         }
-        let transfer = Download::start(github::object(&row.file.file), row.file.bytes, &digest)?;
+        let url = if let Some((channel, template)) = self.sources.get(&id) {
+            if *channel != super::updates::selected_channel()
+                || !template.matches(&active_builds()?)
+            {
+                return Err("stale-release");
+            }
+            format!("{SOURCE}{channel}/{}", row.file.file)
+        } else {
+            github::object(&row.file.file)
+        };
+        let transfer = Download::start(url, row.file.bytes, &digest)?;
         self.transfer = Some((id, transfer));
         self.outcome = None;
         Ok(())
@@ -215,6 +301,7 @@ impl Hub {
                 Ok(None) => {}
                 Ok(Some(sequence)) => {
                     self.sequence = sequence;
+                    self.sources = std::mem::take(&mut refresh.sources);
                     self.items = std::mem::take(&mut refresh.items);
                     self.refresh = None;
                     self.queue.clear();

@@ -405,7 +405,7 @@ function App(){
   const preview = (opening.id === 'custom' ? customOpening : openingPreview)
     .replace(/\{\{(narrator\.name|player\.name|defaults)\}\}/g, (_, token) =>
       token === 'narrator.name' ? draft.story.narrator.promptName || draft.story.narrator.name : token === 'player.name' ? draft.player.name : '');
-  const storyDice = !ready && !draft.story.source && <PromptAction showHint label={t('Generate story')} disabled={busy}
+  const storyGenerator = !ready && !draft.story.source && <PromptAction showHint label={t('Generate story')} disabled={busy}
     onBusyChange={setBusy} onError={setError} run={async (prompt,signal)=>{
       const result = await generateDraft(client.current!,signal,prompt,
         'Invent an interactive story. Provide a short title, scenario with setting and stakes, initial scene description and a vivid opening message inviting a player decision. Never decide the player’s actions.',
@@ -436,14 +436,14 @@ function App(){
             <progress max={5} value={importStep||undefined}/>
           </label>:<Button className="primary" disabled={busy} onClick={()=>document.getElementById('story-card-file')?.click()}>{t('Choose file ({formats})', {formats:cardFormats.join(', ')})}</Button>}
         </section>}
-        <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyDice}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button className="primary" disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
+        <section className="source-choice"><Icon name="book" size={26}/><div className="rtw-prompt-row"><h3>{t('Create your own story')}</h3>{storyGenerator}</div><p className="setup-note">{t('Configure your Narrator, setting and player manually.')}</p><label>{t('Story title')}<input id="story-title" required value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><Button className="primary" disabled={busy} onClick={()=>{if(draft.story.source){storedTexts.current.clear();setDraft(d=>({...blank(),title:d.title,player:d.player}));setTexts(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>key.startsWith('player.'))));setLoreTexts({});}setStep(1);}}>{t('Create my own story')}</Button></section>
       </>}
 
       {step===5&&<CardAnalysis review={draft.analysis} busy={busy} progress={analysisProgress} analyze={analyze} translate={openTranslation}
         change={analysis=>setDraft(previous=>({...previous,analysis}))}/>}
       {step===1&&<><h2>{t('Narrator')}</h2><p className="setup-note">{t('Your storyteller is a full Character, whether a story guide or a virtual companion.')}</p>{characterFields('narrator')}<label>{t('Name in story text')}<input id="narrator-prompt-name" disabled={busy} placeholder={draft.story.narrator.name} value={draft.story.narrator.promptName??''} onChange={e=>setDraft(d=>({...d,story:{...d.story,narrator:{...d.story.narrator,promptName:e.target.value||null}}}))}/></label>{['instructions','postHistoryInstructions','dialogueExamples'].map(id=>textField(id))}</>}
       {step===2&&<>
-        <div className="rtw-prompt-row"><h2>{t('Story')}</h2>{storyDice}</div>
+        <div className="rtw-prompt-row"><h2>{t('Story')}</h2>{storyGenerator}</div>
         {!ready&&<label>{t('Story title')}<input id="story-title" required disabled={busy} value={draft.title}
           onChange={e=>setDraft({...draft,title:e.target.value})}/></label>}
         {textField('scenario')}

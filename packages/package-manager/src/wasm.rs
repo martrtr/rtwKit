@@ -873,7 +873,14 @@ impl State {
                 )
             }
             Call::RuntimeGrants { scope_id } => {
-                check_scope(&scope_id, true)?;
+                // General can preview grants before the shell stops running Worlds.
+                check_scope(
+                    &scope_id,
+                    runtime_context::current()
+                        .map_err(error)?
+                        .world_id
+                        .is_some(),
+                )?;
                 let rows = scoped_runtime_policy::list_components(&scope_id).map_err(error)?;
                 Ok(Value::Array(rows.into_iter().filter(|c| !c.granted.is_empty()).map(|c|
                     json!({"instanceId":c.instance_id,"componentId":c.component_id,"granted":c.granted})

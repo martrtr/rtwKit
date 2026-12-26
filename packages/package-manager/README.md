@@ -105,6 +105,16 @@ shell then shows the exact changes. **Cancel** leaves the downloads in the
 library. **Switch version** saves the selection and approved grants together
 before startup. Stop a running World before switching its extensions.
 
+When updating shared providers in General, review the matching World instances
+in the same confirmation. **Sync shared extensions** also repairs an older
+World when General is already current. Check the exact builds before accepting.
+Local Studio builds and ambiguous providers are excluded. An interrupted batch
+can leave earlier Worlds updated. Run the comparison again to see what remains.
+
+For a Hub template linked to the signed kit, the Hub and World picker offer the
+channel build when its required General extensions match. Otherwise the original
+Hub listing remains available. Installation still requires explicit selection.
+
 Select extra runtime permissions individually or choose **Allow all additional
 permissions**. They start unchecked. Allow background work for components
 that request it before starting them. To grant missing access for an installed

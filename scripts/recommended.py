@@ -1,4 +1,5 @@
 """Assemble the desktop and embedded kits with digest-bound first-run selections."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,31 @@ def package_index(artifacts):
         packages.append(entry)
     if grants or "TextRoleplay.rtw" not in files:
         raise ValueError("Incomplete kit")
+    template = next(row for row in packages if row["file"] == "TextRoleplay.rtw")
+    template["hub"] = "martrtr/text-roleplay"
+    template["requires"] = verify_template(artifacts / template["file"], packages)
     return packages
+
+
+def verify_template(path, packages):
+    """A cached template may be signed only alongside its exact inputs."""
+    by_path = {"extensions/" + row["file"]: row for row in packages if "id" in row}
+    with zipfile.ZipFile(path) as archive:
+        doc = json.loads(archive.read("template.json"))
+        expected = {c["artifact"] for c in doc["components"] + doc["hostRequirements"]}
+        embedded = {a["digest"] for a in doc["artifacts"]}
+        if not expected or expected != embedded:
+            raise ValueError("Incomplete template dependencies")
+        required = {}
+        for art in doc["artifacts"]:
+            row = by_path[art["path"]]
+            with archive.open(art["path"]) as stream:
+                digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+            if row["digest"] != digest or art["digest"] != digest:
+                raise ValueError(f"Stale template dependency: {row['file']}")
+            if "runtime" in row:
+                required[row["id"]] = digest
+    return required
 
 
 def embedded_artifacts(core):

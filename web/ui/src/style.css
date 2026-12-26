@@ -419,7 +419,7 @@ img[data-image-preview] { cursor: zoom-in; }
 .rtw-prompt {display:flex;align-items:center;gap:4px;margin-inline-start:auto;max-width:100%;min-width:0}
 .rtw-prompt input.rtw-prompt-input {min-width:0;max-width:42ch;border-radius:30px}
 .rtw-prompt .rtw-ai-action {flex:none}
-.rtw-prompt .rtw-dice {width:44px;height:44px;padding:0}
+.rtw-prompt .rtw-ai-icon {width:44px;height:44px;padding:0}
 .rtw-prompt[aria-busy=true] .rtw-magic {animation:orbit-thinking 1.5s linear infinite}
 @keyframes orbit-thinking {to{rotate:360deg}}
 
@@ -434,7 +434,7 @@ img[data-image-preview] { cursor: zoom-in; }
 .ai-model-suggestions[data-large=true] .ai-model-options { flex: 1; min-height: 0; max-height: none; }
 .ai-model-suggestions[data-large=true] .ai-model-options:empty { flex: none; }
 .ai-model-options { max-height: min(255px, 36dvh); overflow-y: auto; overscroll-behavior: contain; }
-.ai-model-option { display: grid; gap: 3px; width: 100%; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--rtw-border); color: var(--rtw-text); padding: 9px 11px; cursor: pointer; }
+.ai-model-option { display: grid; grid-template-columns:minmax(0,1fr); justify-content:stretch; gap: 3px; width: 100%; text-align: start; background: transparent; border: 0; border-bottom: 1px solid var(--rtw-border); color: var(--rtw-text); padding: 9px 11px; cursor: pointer; }
 .ai-model-option:last-child { border-bottom: 0; }
 .ai-model-option:hover, .ai-model-option[aria-selected=true] { background: var(--rtw-hover); }
 .ai-model-option-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }

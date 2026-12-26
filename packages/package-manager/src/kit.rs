@@ -21,6 +21,9 @@ struct Manifest {
 #[derive(Deserialize)]
 struct Entry {
     id: Option<String>,
+    hub: Option<String>,
+    #[serde(default)]
+    requires: BTreeMap<String, String>,
     version: Option<String>,
     digest: String,
     bytes: u64,
@@ -33,9 +36,25 @@ pub struct Package {
     pub bytes: u64,
 }
 
+pub struct Template {
+    pub digest: String,
+    pub bytes: u64,
+    requires: BTreeMap<String, String>,
+}
+
+impl Template {
+    pub fn matches(&self, active: &BTreeMap<String, Vec<String>>) -> bool {
+        self.requires.iter().all(
+            |(id, hash)| matches!(active.get(id).map(Vec::as_slice), Some([only]) if only == hash),
+        )
+    }
+}
+
 #[derive(Serialize)]
 pub struct Kit {
     pub commit: String,
+    #[serde(skip)]
+    pub templates: BTreeMap<String, Template>,
     pub packages: BTreeMap<String, Package>,
 }
 
@@ -64,21 +83,45 @@ impl Kit {
             return Err("identity");
         }
         let mut packages = BTreeMap::new();
+        let mut templates = BTreeMap::new();
         let mut digests = BTreeSet::new();
         for entry in doc.packages {
-            // Templates have no extension identity. They never replace an activation.
-            let Some(id) = entry.id else { continue };
-            let version = entry.version.ok_or("invalid")?;
-            if id.is_empty()
-                || id.len() > 160
-                || version.is_empty()
-                || version.len() > 64
-                || !(1..=256 * 1024 * 1024).contains(&entry.bytes)
+            if entry.id.is_none() && entry.hub.is_none() {
+                continue;
+            }
+            if !(1..=256 * 1024 * 1024).contains(&entry.bytes)
                 || !entry
                     .digest
                     .strip_prefix("sha256:")
                     .is_some_and(|s| hex(s, 64))
                 || !digests.insert(entry.digest.clone())
+            {
+                return Err("invalid");
+            }
+            if let Some(hub) = entry.hub {
+                if entry.id.is_some()
+                    || !crate::hub::valid_id(&hub)
+                    || entry.requires.is_empty()
+                    || templates.contains_key(&hub)
+                {
+                    return Err("invalid");
+                }
+                templates.insert(
+                    hub,
+                    Template {
+                        digest: entry.digest,
+                        bytes: entry.bytes,
+                        requires: entry.requires,
+                    },
+                );
+                continue;
+            }
+            let id = entry.id.ok_or("invalid")?;
+            let version = entry.version.ok_or("invalid")?;
+            if id.is_empty()
+                || id.len() > 160
+                || version.is_empty()
+                || version.len() > 64
                 || packages.contains_key(&id)
             {
                 return Err("invalid");
@@ -92,7 +135,17 @@ impl Kit {
                 },
             );
         }
+        for template in templates.values() {
+            if template
+                .requires
+                .iter()
+                .any(|(id, hash)| packages.get(id).is_none_or(|p| p.digest != *hash))
+            {
+                return Err("identity");
+            }
+        }
         let kit = Self {
+            templates,
             commit: doc.commit,
             packages,
         };
@@ -155,6 +208,20 @@ mod tests {
             invalid["packages"][0][key] = value;
             assert!(verify(&signed(&invalid)).is_err());
         }
+        let mut linked = doc.clone();
+        linked["packages"][1] = json!({"hub":"owner/template","bytes":24,"digest":format!("sha256:{}", "c".repeat(64)),
+            "requires":{"example":row["digest"]}});
+        let kit = verify(&signed(&linked)).unwrap();
+        let template = &kit.templates["owner/template"];
+        assert_eq!(template.bytes, 24);
+        assert_eq!(template.digest, linked["packages"][1]["digest"]);
+        let pin = kit.packages["example"].digest.clone();
+        for builds in [vec![], vec!["other".into()], vec![pin.clone(), pin.clone()]] {
+            assert!(!template.matches(&BTreeMap::from([("example".into(), builds)])));
+        }
+        assert!(template.matches(&BTreeMap::from([("example".into(), vec![pin])])));
+        linked["packages"][1]["requires"]["example"] = json!("stale");
+        assert!(matches!(verify(&signed(&linked)), Err("identity")));
         let mut duplicate = doc.clone();
         duplicate["packages"][1] = row;
         assert!(verify(&signed(&duplicate)).is_err());

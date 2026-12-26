@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extensionChanges, hasInstallation } from '../src/extension-updates.ts';
+import { extensionChanges, hasInstallation, sharedReplacements } from '../src/extension-updates.ts';
 
 const build = {version:'0.1.0', digest:'new', bytes:123};
 const kit = {commit:'dev', packages:{example:build}};
@@ -51,4 +51,17 @@ test('local builds are excluded from bulk and individual release updates without
   const library=new Map([[build.digest,cached]]);
   assert.deepEqual(extensionChanges(kit,[local],library).rows,[]);
   assert.deepEqual(extensionChanges(kit,[local,installed],library).rows.map(r=>r.selection),[installed]);
+});
+
+test('shared providers align per World without replacing local builds or adding slots',()=>{
+  const host={...installed,enabled:true,slot:null,digest:'current'};
+  const target={...host,digest:'next'};
+  const copy={...installed,instanceId:'copy'};
+  const world=[copy,{...installed,digest:'next'},{...installed,digest:'studio'},{...installed,subject:'other'}];
+  const local={studio:'example'};
+  assert.deepEqual(sharedReplacements([host],world,[target],local),[{replacing:copy,artifact:target}]);
+  assert.deepEqual(sharedReplacements([host],[copy],[host],local),[{replacing:copy,artifact:host}]);
+  for(const general of [[],[installed],[host,host],[{...host,local:true}]]){
+    assert.deepEqual(sharedReplacements(general,world,[target],local),[]);
+  }
 });

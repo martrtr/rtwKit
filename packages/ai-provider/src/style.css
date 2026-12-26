@@ -38,6 +38,10 @@
 
 .ai-url-hint { overflow-wrap: anywhere; }
 
+.ai-provider-editor > .rtw-dialog[open] {display:flex;flex-direction:column;overflow:hidden}
+.ai-provider-editor > .rtw-dialog > header {flex:none}
+.ai-provider-editor > .rtw-dialog > .ai-form {min-height:0;overflow:auto;padding:6px;scroll-padding-block:8px 72px}
+.ai-provider-editor > .rtw-dialog > .ai-form footer {position:sticky;bottom:0;background:var(--rtw-surface);padding-block:8px}
 .ai-provider-editor > .rtw-dialog > header h2 { flex: 1; }
 .ai-provider-back { order: -1; }
 .ai-provider-back svg { transform: rotate(180deg); }

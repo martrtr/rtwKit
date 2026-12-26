@@ -191,12 +191,12 @@ try{
   await cdp.openWorld('Import UI');const frame=await eventually(async()=>(await cdp.panelContexts('.narrator-app'))[0],'wizard frame',30000);
   await cdp.waitText('Tavern Character Card',frame);
   assert.ok(await cdp.evaluate(`(()=>{
-    const dice=document.querySelector('.rtw-dice');
-    dice.scrollIntoView({block:'center',behavior:'instant'});
-    const {left,top,width,height}=dice.getBoundingClientRect();
+    const action=document.querySelector('.source-choice .rtw-ai-action');
+    action.scrollIntoView({block:'center',behavior:'instant'});
+    const {left,top,width,height}=action.getBoundingClientRect();
     const hit=x=>document.elementFromPoint(x,top+height/2);
-    return dice.contains(hit(left+width/2)) && !hit(left-16)?.closest('.rtw-prompt');
-  })()`,frame),'only the visible die receives pointer events before hover');
+    return action.contains(hit(left+width/2)) && !!action.querySelector('.rtw-flare');
+  })()`,frame),'the story generator shows the same sparkles as analysis and receives pointer events');
   if(process.env.RTWKIT_DROP_COVER)await cdp.evaluate(`(()=>{const send=MessagePort.prototype.postMessage;MessagePort.prototype.postMessage=function(message,...args){if(message?.method==='ui.world-cover.set')return;return send.call(this,message,...args);};})()`,frame);
   assert.equal(await cdp.evaluate(`document.querySelectorAll('input[type=file]').length`,frame),1,'Source exposes only the card picker');
   await cdp.waitText('Choose file (.json, .png)',frame);

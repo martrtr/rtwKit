@@ -72,7 +72,7 @@ jobs:
           restore-keys: recommended-linux-x86_64-
       - name: Install the Windows browser linker
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
-      - name: Build changed RTWs and start a disposable Home
+      - name: Build changed extensions, rebuild Text Roleplay and verify its embedded builds
         run: python3 scripts/recommended.py build/core target/recommended
       - uses: actions/upload-artifact@v4
         with:
@@ -107,6 +107,7 @@ jobs:
           for platform in $KIT_PLATFORMS; do
             pushd "$platform"
             jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" --arg channel "$GITHUB_REF_NAME" '.commit == $sha and .channel == $channel and .platform == $platform' manifest.json
+            jq -e '[.packages[] | select(.hub == "martrtr/text-roleplay" and (.requires | length > 0))] | length == 1' manifest.json
             hash=$(jq -er '.digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' manifest.json)
             bundle="../archives/$hash.zip"
             [[ "$(stat -c %s "$bundle")" == "$(jq -er '.bytes' manifest.json)" ]]
