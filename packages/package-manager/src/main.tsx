@@ -110,13 +110,24 @@ function Packages({hubView}:{hubView:boolean}){
  const locked=worldCopy===true||!!selectedWorld&&(selectedWorld.active||selectedWorld.pendingActive!==null);
  const changesBlocked=busy||locked||unknown||!ready;
  const localBuilds=useRef<Record<string,string>>({});
- const readLocalBuilds=async(signal?:AbortSignal,strict=false)=>{
+ const readLocalBuilds=async(signal?:AbortSignal,installed?:Selection[])=>{
   const client=bridge.current!;
   if(client.worldId!==null)return;
+  let development:DomainClient|null=null;
   try{
-   const development=await selectedDomain(client,'rintawa.development','rintawa/development/v1');
-   return await development?.request<Record<string,string>>('local-builds',{},signal)??{};
-  }catch(error){ if(strict)throw error;return localBuilds.current; } // The optional provider may be restarting.
+   development=await selectedDomain(client,'rintawa.development','rintawa/development/v1');
+   if(!development)throw Error(t('Request unavailable'));
+   return await development.request<Record<string,string>>('local-builds',{},signal);
+  }catch(error){
+   // Host rejects discovery of an undefined optional contract. During updates,
+   // distinguish an absent provider from one whose local builds cannot be read.
+   if(installed && development)throw error;
+   for(const selection of installed??[]){
+    const info=contracts(await domainRead(domain.current!,'contracts',{digest:selection.digest},signal));
+    if(info.provides.includes('rintawa.development@1'))throw error;
+   }
+   return localBuilds.current;
+  }
  };
  const snapshot=async(target:string,signal?:AbortSignal)=>{
   const epoch=generation.current;
@@ -323,7 +334,7 @@ function Packages({hubView}:{hubView:boolean}){
    const align=target==='host' && (sync || source==='kit');
    if(align && worlds.length){
     const general=await domainRead<Selection[]>(api,'selections',{scopeId:'host'});
-    const local=await readLocalBuilds(undefined,true)??{};
+    const local=await readLocalBuilds(undefined,general)??{};
     const candidates=sync?general.filter(s=>s.enabled).map(fromSelection):choices.map(c=>c.artifact);
     const shared=[];
     for(const candidate of candidates){
