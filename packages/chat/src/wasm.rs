@@ -7,7 +7,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{registration, runtime_tasks};
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations, Outcome};
+use rintawa_domain_operations::{Caller, Operations, Outcome, caller};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::queries;
 use rintawa_guest_sdk::{
@@ -172,13 +172,6 @@ enum Call {
         #[serde(deserialize_with = "model::deserialize_revision")]
         expected_revision: String,
     },
-}
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
-    }
 }
 fn selected(context: &runtime_context::Context) -> bool {
     runtime_context::selected_providers(CONTRACT, 1).is_ok_and(|ps| {

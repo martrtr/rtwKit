@@ -10,6 +10,14 @@ export type Binding<T> = {
 type Entry = {view: View; payload: string; owner: string};
 type Payload = Record<string, unknown> & {id: string};
 
+// Only the runtime can identify or route a built-in description. Extra
+// display metadata is projected away by each consumer, never spread into UI.
+const reserved = ['instanceId','componentId','activation','worldId','restoreKey','viewId',
+  'principal','provider','owner','permissions','grants','html','__proto__'];
+export function claimsAuthority(data: Record<string, unknown>) {
+  return reserved.some(key => Object.hasOwn(data, key));
+}
+
 /** Index only the explicitly requested scope. No mount, broadcast or package lookup. */
 export function indexOffers(views: readonly View[], worldId: string | null) {
   const points = new Map<string, Entry[]>();

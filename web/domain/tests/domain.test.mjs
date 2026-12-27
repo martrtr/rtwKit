@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BridgeError } from '../../bridge/src/index.ts';
-import { DomainClient, DomainError } from '../src/index.ts';
+import { DomainClient, DomainError, describePeers, selectedDomain } from '../src/index.ts';
 const id = '00000000-0000-7000-8000-000000000001';
 const operation = { operation: 'x'.repeat(43), itemIds: [id] };
 const reply = value => [new TextEncoder().encode(JSON.stringify({ ok: true, value }))];
@@ -83,4 +83,80 @@ test('owned waits release after abort, while borrowed observation leaves the han
   assert.deepEqual(calls, ['status']);
   await assert.rejects(client.wait(operation, controller.signal), { name: 'AbortError' });
   assert.deepEqual(calls, ['status', 'release']);
+});
+
+test('custom domain major and progress remain pinned to the selected activation through release', async () => {
+  const owner = {instanceId:'garden',componentId:'soil',activation:'4'};
+  const calls = [];
+  const client = {
+    async request(name,args) {
+      assert.equal(name,'runtime-context.selected-providers');
+      assert.deepEqual(args,{id:'example.garden',version:7});
+      return [owner];
+    },
+    async queryPeer(point,bytes,expected) {
+      assert.equal(point,'example/garden/v3');
+      assert.equal(expected.activation,'4');
+      const request=JSON.parse(new TextDecoder().decode(bytes));
+      calls.push(request.method);
+      if(request.method==='forecast')return reply({operation:'non-uuid'});
+      assert.equal(request.operation,'non-uuid');
+      return reply(calls.length===2 ? {percent:30} : {percent:100,moisture:0.42});
+    }
+  };
+  const domain=await selectedDomain(client,'example.garden','example/garden/v3',7);
+  const {operation}=await domain.request('forecast');
+  owner.activation='5';
+  const result=await domain.follow(operation, data => data.percent===100
+    ? {done:true,value:data.moisture} : {done:false},2000);
+  assert.equal(result,0.42);
+  assert.deepEqual(calls,['forecast','status','status','release']);
+  for(const selected of [[],[owner,owner]])
+    assert.equal(await selectedDomain({request:async()=>selected},'garden','garden/v1'),null);
+  await assert.rejects(selectedDomain(client,'garden','garden/v1',0),{code:'invalid-version'});
+});
+
+test('abort, timeout, decoder errors and token substitution release only the admitted operation',async()=>{
+  for(const exit of ['abort','timeout','invalid','changed']){
+    const controller=new AbortController();
+    const calls=[];
+    const client=new DomainClient({query:async(_,bytes,signal)=>{
+      const request=JSON.parse(new TextDecoder().decode(bytes));
+      calls.push(request);
+      if(request.method==='release')return reply(null);
+      if(exit==='abort')controller.abort();
+      if(exit==='timeout')return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+      return reply({operation:exit==='changed'?'foreign':'local'});
+    }},'weather/v1');
+    const expected={abort:{name:'AbortError'},timeout:{code:'deadline-exhausted'},changed:{code:'protocol-error'},invalid:{message:'bad data'}};
+    await assert.rejects(client.follow('local',()=>{throw Error('bad data')},100,controller.signal),expected[exit]);
+    assert.deepEqual(calls,[{method:'status',operation:'local'},{method:'release',operation:'local'}]);
+  }
+});
+
+test('any backend can advertise inert metadata without receiving query data or choosing its identity',async()=>{
+  const row=(activation,body)=>({provider:{instanceId:'g',componentId:'soil',activation},payload:new TextEncoder().encode(body)});
+  const calls=[];
+  const result=await describePeers({querySourced:async(point,request)=>{
+    assert.equal(point,'example/garden/tools/v2');
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(request)),{method:'describe'});
+    return [row('1','{}'),row('1','{}'),row('2','{"label":"pH","activation":"forged"}'),row('3','{"x":0,"x":1}'),row('4',' '.repeat(65536)+'{}')];
+  }},'example/garden/tools/v2',(data,owner)=>{
+    calls.push(owner.activation);
+    return [{owner:owner.activation,label:data.label}];
+  });
+  assert.deepEqual(calls,['2']);
+  assert.deepEqual(result,{items:[{owner:'2',label:'pH'}],rejected:3});
+});
+
+test('ordinary status cannot substitute handles, even if all item IDs match',async()=>{
+  const domain=new DomainClient({query:async()=>reply({status:'committed',operation:'y'.repeat(43),itemIds:[id]})},'fixture/v1');
+  await assert.rejects(domain.status(operation),{code:'protocol-error'});
+});
+
+test('an ambiguous effect must never become safe to retry by dropping its outcome',async()=>{
+  for(const outcome of ['partial','unknown','not-started','invalid']){
+    const domain=new DomainClient({query:async()=>[new TextEncoder().encode(JSON.stringify({ok:false,error:{code:'busy',outcome}}))]},'fixture/v1');
+    await assert.rejects(domain.request('start'),{outcome:outcome==='invalid'?'unknown':outcome});
+  }
 });

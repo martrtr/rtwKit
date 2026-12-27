@@ -22,3 +22,37 @@ test('unknown invocation never retries; released pending result stays tied to or
  const client={queryPeer:async(_p,bytes)=>{const call=JSON.parse(new TextDecoder().decode(bytes));calls.push(call);if(call.method==='invoke'){controller.abort();return envelope({status:'pending',operation});}return envelope(null);}};
  await assert.rejects(invokeMessageAction(client,action,context,controller.signal),e=>e.name==='AbortError');await new Promise(r=>setTimeout(r,0));assert.deepEqual(calls.map(c=>c.method),['invoke','release']);assert.equal(calls[1].operation,operation);
 });
+
+test('supplemental action labels are inert and cannot assert a target',async()=>{
+ const read=data=>messageActions({querySourced:async()=>[reply(data)]});
+ const action={...descriptor.actions[0],translations:{fr:'Voir'}};
+ const {items}=await read({...descriptor,category:'tools',actions:[action]});
+ assert.equal(items[0].label,'Inspect');
+ assert.deepEqual(items[0].provider,provider);
+ assert.equal('translations' in items[0],false);
+ for(const invalid of [{provider},{activation:'1'},{shareText:true}])
+   assert.equal((await read({...descriptor,actions:[{...action,...invalid}]})).rejected,1);
+});
+
+test('actions reject terminal handle substitution and release the initial handle once',async()=>{
+  const action=(await messageActions({querySourced:async()=>[reply(descriptor)]})).items[0];
+  const token='x'.repeat(43), calls=[];
+  const client={queryPeer:async(_,bytes,peer)=>{
+    assert.deepEqual(peer,provider);
+    const call=JSON.parse(new TextDecoder().decode(bytes)); calls.push(call);
+    if(call.method==='invoke')return envelope({status:'pending',operation:token});
+    if(call.method==='status')return envelope({status:'completed',message:'Wrong job',operation:'y'.repeat(43)});
+    return envelope(null);
+  }};
+  await assert.rejects(invokeMessageAction(client,action,context,new AbortController().signal),{code:'protocol-error'});
+  assert.deepEqual(calls.map(c=>c.method),['invoke','status','release']);
+  assert.deepEqual(calls.slice(1).map(c=>c.operation),[token,token]);
+});
+
+test('unconfirmed action failures preserve uncertainty, even on peer rejection',async()=>{
+  const action=(await messageActions({querySourced:async()=>[reply(descriptor)]})).items[0];
+  for(const outcome of [undefined,'unknown','partial','not-started']){
+    const client={queryPeer:async()=>[reply({ok:false,error:{code:'rejected',outcome}}).payload]};
+    await assert.rejects(invokeMessageAction(client,action,context,new AbortController().signal),{code:'rejected',outcome:outcome??'unknown'});
+  }
+});

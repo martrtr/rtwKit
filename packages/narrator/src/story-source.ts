@@ -1,4 +1,5 @@
-import type { Caller } from '@rintawa/bridge';
+import { describePeers } from '@rintawa/domain';
+import type { Caller, Client } from '@rintawa/bridge';
 
 export type Source = { provider: Caller; name: string; formats: Map<string, string> };
 
@@ -28,4 +29,15 @@ export function sourceFile(formats: Map<string, string>, files: File[]) {
     if (suffix.length > match.length && name.endsWith(suffix)) match = suffix;
   }
   return match ? new File([file], file.name, {type: formats.get(match)}) : null;
+}
+
+export async function storySources(client: Client, signal?: AbortSignal): Promise<Source[]> {
+  const {items} = await describePeers(client, 'rintawa/world-setup/sources/v1', (data, provider) => {
+    const reply = data as {ok?: unknown; value?: {name?: unknown; extensions?: unknown; mediaTypes?: unknown}} | null;
+    const value = reply?.value;
+    if (reply?.ok !== true || typeof value?.name !== 'string' || !value.name.trim()) return [];
+    const formats = sourceFormats(value.extensions, value.mediaTypes);
+    return formats ? [{provider, name:value.name, formats}] : [];
+  }, signal);
+  return items;
 }

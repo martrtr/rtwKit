@@ -10,9 +10,7 @@ export async function readRoleplayRoles(client: Client, signal?: AbortSignal): P
   }) as Caller[];
   if (providers.length === 0) return null;
   if (providers.length !== 1) throw new DomainError('ambiguous-owner');
-  const domain = new DomainClient({
-    query: (point, payload, abort) => client.queryPeer(point, payload, providers[0], abort),
-  }, 'rintawa/roleplay/v2');
+  const domain = DomainClient.forPeer(client, 'rintawa/roleplay/v2', providers[0]);
   const roles = await domain.request<RoleplayRoles>('get-roles', {}, signal);
   if (typeof roles?.playerId !== 'string' || !characterId.test(roles.playerId)
     || typeof roles.narratorId !== 'string' || !characterId.test(roles.narratorId)

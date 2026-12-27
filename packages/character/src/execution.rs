@@ -557,10 +557,11 @@ impl Service {
                 None => Ok(pending(&operation)),
             },
             x::ProviderRequest::Cancel { operation, .. } => {
-                self.operations
-                    .status(&operation, &who)
-                    .map_err(|_| "invalid-operation")?;
-                if let Some(w) = self.operations.work_mut(&operation) {
+                if let Some(w) = self
+                    .operations
+                    .pending_mut(&operation, &who)
+                    .map_err(|_| "invalid-operation")?
+                {
                     w.cancelled = true
                 }
                 Ok(json!({"status":"requested"}))

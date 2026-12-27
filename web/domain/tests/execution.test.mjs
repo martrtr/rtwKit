@@ -54,3 +54,12 @@ test('stopping while maintenance is busy does not admit a run',async()=>{
  let stopped=false,n=0;const client=new ExecutionClient({query:async()=>{n++;stopped=true;return [new TextEncoder().encode('{"ok":false,"error":{"code":"maintenance-busy"}}')];}});
  await assert.rejects(client.begin('profile','input@1',{},()=>stopped),e=>e.code==='generation-stopped'&&e.outcome==='not-started');assert.equal(n,1);
 });
+
+test('observation projects known progress fields, preserves opaque values and never coerces statuses',async()=>{
+ const progress={...row('1'),schema:'example.weather@2',value:{pressure:985},color:'blue'};
+ const read=data=>new ExecutionClient({query:async()=>encoded(data)}).status(operation,null);
+ const {color,...expected}=progress;
+ assert.deepEqual(await read({...status([progress]),traceId:'extra'}),status([expected]));
+ for(const bad of [{status:['completed']},{error:{code:'x',outcome:['partial']}},{progress:[{...progress,sequence:'01'}]}])
+   await assert.rejects(read({...status([progress]),...bad}),e=>e.code==='execution-protocol-error');
+});

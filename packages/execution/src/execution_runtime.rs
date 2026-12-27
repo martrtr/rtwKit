@@ -3,7 +3,7 @@ use crate::runner::{Port, Run, Target};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{registration, runtime_tasks};
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations};
+use rintawa_domain_operations::{Operations, caller};
 use rintawa_execution_contracts as x;
 use rintawa_execution_contracts::guest_admission as admission;
 use rintawa_guest_sdk::domain::{exports, rintawa};
@@ -34,13 +34,6 @@ struct State {
 thread_local! {
     static STATE:RefCell<State>=RefCell::new(State::default());
     static PROFILE_VALIDATION:RefCell<crate::profile_validation::ValidatedRevision>=RefCell::new(Default::default());
-}
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
-    }
 }
 fn raw_profile(id: Uuid) -> Result<String, &'static str> {
     world_data::load_property(&id.to_string(), x::PROFILE)

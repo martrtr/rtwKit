@@ -88,11 +88,7 @@ impl State {
         p: &runtime_context::Principal,
         bytes: &[u8],
     ) -> Result<Value> {
-        let who = Caller {
-            instance_id: p.instance_id.clone(),
-            component_id: p.component_id.clone(),
-            activation: p.activation,
-        };
+        let who = rintawa_domain_operations::caller(p);
         match x::decode::<x::ProviderRequest>(bytes)? {
             x::ProviderRequest::Describe => Ok(
                 json!({"contract":"rintawa.execution-call@1","operations":(["collect","revalidate"].map(|operation|json!({"operation":operation,"inputSchema":CONTEXT_INPUT,"outputSchema":CONTEXT,"effect":"read","examples":[],"preconditions":["explicit owner ACL; private observer projections within one scene"],"limits":{"sharedOperations":16,"contextBytes":crate::context::MAX_CONTEXT_BYTES}})))}),
@@ -108,10 +104,11 @@ impl State {
                 // Context reads are side-effect free; close their one outstanding
                 // query before retiring. Shared mutation jobs cannot be cancelled
                 // through a guessed token from this adapter.
-                self.operations
-                    .status(&operation, &who)
-                    .map_err(|_| "invalid-operation")?;
-                if let Some(work) = self.operations.work_mut(&operation) {
+                if let Some(work) = self
+                    .operations
+                    .pending_mut(&operation, &who)
+                    .map_err(|_| "invalid-operation")?
+                {
                     if work.execution.is_none() {
                         return Err("invalid-operation");
                     }

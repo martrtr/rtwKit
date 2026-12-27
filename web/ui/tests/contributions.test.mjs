@@ -185,3 +185,22 @@ test('location artwork supplies a color only from visible pixels',()=>{
     else globalThis.document=original;
   }
 });
+
+test('new display hints do not hide v1 entries, change roles or leak into view state',async()=>{
+  const future={badge:{text:'Preview'},nextStyle:'glass'};
+  const titleImage='data:image/svg+xml;base64,PHN2Zy8+';
+  for(const point of ['rintawa/ui/navigation/v1','rintawa/chat/scenes/v1','rintawa/ui/settings/sections/v1','rintawa/ui/setup/steps/v1']){
+    const base={id:'one',title:'A',order:0};
+    const read=async payload=>(await publish(point,[payload])).items[0];
+    const projected = ({view, ...fields}) => fields;
+    assert.deepEqual(projected(await read({...base,...future})), projected(await read(base)));
+    if(point.endsWith('/navigation/v1')||point.endsWith('/scenes/v1'))
+      assert.equal((await read({...base,...future,titleImage})).titleImage,titleImage);
+    for(const invalid of [{activation:'1'},{provider:{}},{order:'1'},{scope:'local'}])
+      assert.equal(await read({...base,...future,...invalid}),undefined);
+  }
+  const tab={id:'tab',label:'Tab',order:1,characterRoles:['npc'],...future};
+  const {items}=await publish('rintawa/character/detail-views/v1',[{id:'one',title:'A',order:0,tabs:[tab]}]);
+  assert.deepEqual(items[0].characterRoles,['npc']);
+  assert.equal('badge' in items[0],false);
+});

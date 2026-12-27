@@ -11,7 +11,7 @@ use rintawa_ai_provider::{
     },
 };
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations};
+use rintawa_domain_operations::{Caller, Operations, caller};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::{
     host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
@@ -242,13 +242,6 @@ fn selected(contract: &str) -> Option<runtime_context::Principal> {
         None
     }
 }
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
-    }
-}
 fn load_partition(local: bool) -> Result<(Catalog, Option<String>), &'static str> {
     let value = (if local {
         preferences::read_local_published_preference()
@@ -331,18 +324,7 @@ fn prompt_resource_error(error: user_resources::Error) -> &'static str {
 fn read_prompt_resource(
     resource: crate::generation::PromptResource,
 ) -> Result<Vec<rintawa_inference_contracts::InferenceMessage>, &'static str> {
-    let size = resource
-        .size
-        .parse::<u64>()
-        .map_err(|_| "invalid-resource")?;
-    if size == 0
-        || size.to_string() != resource.size
-        || size > rintawa_inference_contracts::MAX_PROMPT_RESOURCE_BYTES as u64
-        || resource.media_type != "application/json"
-        || resource.name.is_some()
-    {
-        return Err("invalid-resource");
-    }
+    let size = resource.byte_count()?;
     let r = user_resources::ResourceRef {
         id: resource.id,
         size,
@@ -852,10 +834,11 @@ impl State {
             Call::Release { operation } => {
                 // Diagnostics are read-only: explicit release can close them immediately.
                 // Generation retains the existing accepted-work semantics.
-                self.operations
-                    .status(&operation, &who)
-                    .map_err(|_| "invalid-operation")?;
-                let probe = if let Some(Work::Models(p)) = self.operations.work_mut(&operation) {
+                let probe = if let Some(Work::Models(p)) = self
+                    .operations
+                    .pending_mut(&operation, &who)
+                    .map_err(|_| "invalid-operation")?
+                {
                     let _ = http_request::close(p.handle);
                     true
                 } else {
@@ -1146,14 +1129,6 @@ impl State {
         class: GenerationClass,
         input: crate::generation::GenerationInput,
     ) -> Result<Value, &'static str> {
-        let crate::generation::GenerationInput {
-            messages,
-            messages_resource,
-            preset_revision: expected_preset_revision,
-            model_choice,
-            max_output_tokens,
-            response_schema,
-        } = input;
         let operation = class.operation();
         if context.world_id.is_none() || !instance_policy::permits(&context.principal, p, operation)
         {
@@ -1165,10 +1140,15 @@ impl State {
         if self.operations.len() >= 16 {
             return Err("limit-exceeded");
         }
-        if let Some(schema) = &response_schema {
-            rintawa_inference_contracts::validate_response_schema(schema)
-                .map_err(|_| "invalid-response-schema")?;
-        }
+        input.validate()?;
+        let crate::generation::GenerationInput {
+            messages,
+            messages_resource,
+            preset_revision: expected_preset_revision,
+            model_choice,
+            max_output_tokens,
+            response_schema,
+        } = input;
         let (_, default_choice) = instance_policy::own_default(&context.principal)?;
         let catalog = catalog()?;
         if expected_preset_revision

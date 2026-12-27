@@ -18,6 +18,16 @@ pub struct Caller {
     pub activation: u64,
 }
 
+/// Capture the Host-attested principal once at dispatch, never from request data.
+#[cfg(target_arch = "wasm32")]
+pub fn caller(p: &rintawa_guest_sdk::runtime_context::Principal) -> Caller {
+    Caller {
+        instance_id: p.instance_id.clone(),
+        component_id: p.component_id.clone(),
+        activation: p.activation,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "status",
@@ -99,25 +109,31 @@ impl<W, R> Operations<W, R> {
             State::Terminal(outcome) => Some(outcome),
         })
     }
+    fn owned_mut(&mut self, token: &str, caller: &Caller) -> Result<&mut Slot<W, R>, Error> {
+        self.slots
+            .get_mut(token)
+            .filter(|slot| !slot.released && slot.caller == *caller)
+            .ok_or(Error::InvalidOperation)
+    }
+    /// A caller-directed command (cancel, pause, etc.) can only affect its own
+    /// pending work. Terminal work is already settled.
+    pub fn pending_mut(&mut self, token: &str, caller: &Caller) -> Result<Option<&mut W>, Error> {
+        Ok(match &mut self.owned_mut(token, caller)?.state {
+            State::Pending(work) => Some(work),
+            State::Terminal(_) => None,
+        })
+    }
     /// Original observer may reconcile a terminal projection (for example Stop
     /// racing a completed stream). Released or foreign handles cannot be changed.
     pub fn terminal_mut(&mut self, token: &str, caller: &Caller) -> Result<Option<&mut R>, Error> {
-        let slot = self
-            .slots
-            .get_mut(token)
-            .filter(|slot| !slot.released && slot.caller == *caller)
-            .ok_or(Error::InvalidOperation)?;
+        let slot = self.owned_mut(token, caller)?;
         Ok(match &mut slot.state {
             State::Pending(_) => None,
             State::Terminal(value) => Some(value),
         })
     }
     pub fn release(&mut self, token: &str, caller: &Caller) -> Result<(), Error> {
-        let slot = self
-            .slots
-            .get_mut(token)
-            .filter(|slot| !slot.released && slot.caller == *caller)
-            .ok_or(Error::InvalidOperation)?;
+        let slot = self.owned_mut(token, caller)?;
         if matches!(slot.state, State::Terminal(_)) {
             self.slots.remove(token);
         } else {
@@ -132,6 +148,7 @@ impl<W, R> Operations<W, R> {
             .map(|(token, _)| token.clone())
             .collect()
     }
+    /// Owner task pump only. Includes released work that still needs cleanup.
     pub fn work_mut(&mut self, token: &str) -> Option<&mut W> {
         match &mut self.slots.get_mut(token)?.state {
             State::Pending(work) => Some(work),
@@ -188,6 +205,48 @@ mod tests {
         Outcome::Committed {
             item_ids: vec!["item".into()],
         }
+    }
+    #[test]
+    fn independent_mechanic_controls_pending_work_only_from_its_original_activation() {
+        struct Forecast {
+            paused: bool,
+        }
+        let mut ops = Operations::<Forecast, Vec<i16>>::new();
+        let owner = caller();
+        ops.admit("weather".into(), owner.clone(), Forecast { paused: false })
+            .unwrap();
+        for foreign in [
+            Caller {
+                activation: 2,
+                ..caller()
+            },
+            Caller {
+                component_id: "other".into(),
+                ..caller()
+            },
+            Caller {
+                instance_id: "other".into(),
+                ..caller()
+            },
+        ] {
+            assert!(matches!(
+                ops.pending_mut("weather", &foreign),
+                Err(Error::InvalidOperation)
+            ));
+        }
+        ops.pending_mut("weather", &owner).unwrap().unwrap().paused = true;
+        assert!(ops.work_mut("weather").unwrap().paused);
+        ops.finish("weather", vec![-8, 4]).unwrap();
+        assert!(ops.pending_mut("weather", &owner).unwrap().is_none());
+        assert_eq!(ops.status("weather", &owner), Ok(Some(&vec![-8, 4])));
+        ops.admit("other".into(), owner.clone(), Forecast { paused: false })
+            .unwrap();
+        ops.release("other", &owner).unwrap();
+        assert!(matches!(
+            ops.pending_mut("other", &owner),
+            Err(Error::InvalidOperation)
+        ));
+        assert!(ops.work_mut("other").is_some());
     }
     #[test]
     fn terminal_reconciliation_requires_original_unreleased_activation() {

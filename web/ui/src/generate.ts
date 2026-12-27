@@ -1,5 +1,5 @@
-import { getLocale, parseUniqueJson, type Caller, type Client } from '@rintawa/bridge';
-import { DomainClient } from '@rintawa/domain';
+import { getLocale, parseUniqueJson, type Client } from '@rintawa/bridge';
+import { selectedDomain } from '@rintawa/domain';
 import { t } from './i18n';
 
 type Reply = {
@@ -14,13 +14,8 @@ export async function generateDraft<Key extends string>(
   client: Client, signal: AbortSignal, prompt: string, instruction: string, limits: Record<Key, number>,
 ): Promise<Record<Key,string>> {
   const failure = t('Check your AI connection and model, then try again.');
-  const owners = await client.request('runtime-context.selected-providers', {
-    id: 'rintawa.inference.text', version: 2,
-  }) as Caller[];
-  if (owners.length !== 1) throw Error(failure);
-  const domain = new DomainClient({
-    query: (point, payload, abort) => client.queryPeer(point, payload, owners[0], abort),
-  }, 'rintawa/execution-call/v1');
+  const domain = await selectedDomain(client, 'rintawa.inference.text', 'rintawa/execution-call/v1', 2);
+  if (!domain) throw Error(failure);
   const keys = Object.keys(limits) as Key[];
   const messages = [
     { role: 'system', content: [

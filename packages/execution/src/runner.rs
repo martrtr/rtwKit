@@ -903,13 +903,10 @@ impl Run {
                 QueryKind::Describe => {
                     let descriptor = response
                         .and_then(|v| v.ok_or("unavailable"))
-                        .and_then(|v| x::decode::<x::Descriptor>(&serde_json::to_vec(&v).unwrap()))
-                        .and_then(|d| {
-                            d.validate()?;
-                            Ok(d)
-                        });
+                        .and_then(|v| x::decode::<x::Descriptor>(&serde_json::to_vec(&v).unwrap()));
                     if let Ok(d) = descriptor
-                        && descriptor_matches(&d, &call.binding, &call.plan.operation)
+                        && let Ok(index) = d.index()
+                        && index.supports(&call.binding, &call.plan.operation)
                     {
                         call.described = true;
                         // Reuse only actual metadata at the very same pinned
@@ -919,7 +916,7 @@ impl Run {
                                 continue;
                             }
                             for (j, operation) in binding.operations.iter().enumerate() {
-                                if descriptor_matches(&d, binding, operation) {
+                                if index.supports(binding, operation) {
                                     self.described_operations[i] |= 1 << j;
                                 }
                             }
@@ -1154,14 +1151,6 @@ impl Run {
         }
         false
     }
-}
-fn descriptor_matches(d: &x::Descriptor, binding: &x::CallBinding, operation: &str) -> bool {
-    d.operations.iter().any(|o| {
-        o.operation == operation
-            && o.effect == binding.effect
-            && o.input_schema == binding.input_schema
-            && o.output_schema == binding.output_schema
-    })
 }
 fn fits_report(report: &x::Report) -> bool {
     serde_json::to_vec(&json!({"ok":true,"value":report})).is_ok_and(|b| b.len() <= 64 * 1024)

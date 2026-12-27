@@ -20,7 +20,7 @@ export function UpdateIndicator({ bridge, views }: { bridge: RootBridge; views: 
         const owners = await client.request('runtime-context.selected-providers', { id: 'rintawa.packages', version: 1 }) as Caller[];
         if (owners.length !== 1) return null;
         const owner = owners[0];
-        const domain = new DomainClient({ query: (point, bytes, abort) => client.queryPeer(point, bytes, owner, abort) }, 'rintawa/packages/v1');
+        const domain = DomainClient.forPeer(client, 'rintawa/packages/v1', owner);
         const policy = await client.request('runtime-policy.live-component', {
           scopeId:'host', instanceId:owner.instanceId, componentId:owner.componentId,
         }) as Snapshot;

@@ -3,7 +3,16 @@ use super::*;
 use rintawa_execution_contracts as x;
 use rintawa_inference_contracts::execution::{INFERENCE, INFERENCE_INPUT};
 fn descriptor() -> Value {
-    let mut operations = [GenerationClass::Interactive,GenerationClass::Background].into_iter().map(|class|json!({"operation":class.operation(),"inputSchema":INFERENCE_INPUT,"outputSchema":INFERENCE,"effect":"effect","examples":[],"preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],"limits":{"sharedOperations":16,"answerBytes":crate::generation::MAX_ANSWER_BYTES,"terminalTtlMillis":120000}})).collect::<Vec<_>>();
+    let mut operations = [GenerationClass::Interactive, GenerationClass::Background]
+        .into_iter().map(|class| {
+            let sig = class.signature();
+            json!({
+                "operation":sig.operation, "inputSchema":sig.input_schema,
+                "outputSchema":sig.output_schema, "effect":sig.effect,
+                "examples":[], "preconditions":["exact owner ACL; available connection; live Host secret and HTTP grants"],
+                "limits":{"sharedOperations":16,"answerBytes":crate::generation::MAX_ANSWER_BYTES,"terminalTtlMillis":120000}
+            })
+        }).collect::<Vec<_>>();
     operations.push(json!({"operation":"active-preset","inputSchema":INFERENCE_INPUT,"outputSchema":"rintawa.inference.preset@1","effect":"read","examples":[],"preconditions":["exact owner ACL"],"limits":{}}));
     json!({"contract":"rintawa.execution-call@1","operations":operations})
 }

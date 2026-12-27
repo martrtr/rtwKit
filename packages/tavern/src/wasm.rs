@@ -3,7 +3,7 @@ use crate::model::{self, Upload};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations};
+use rintawa_domain_operations::{Operations, caller};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::{host, runtime_context, transport};
 use rintawa_tavern_format::{TavernCardError, import_tavern_card_with_artwork};
@@ -240,13 +240,6 @@ fn asset_error(error: asset_store::Error) -> &'static str {
         asset_store::Error::PermissionDenied => "access-denied",
         asset_store::Error::MessageTooLarge => "message-too-large",
         _ => "invalid-asset",
-    }
-}
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
     }
 }
 fn response(result: Result<Value, &str>) -> Vec<u8> {

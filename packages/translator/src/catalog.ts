@@ -41,14 +41,11 @@ export async function probe(client:Client,row:Connection,revision:string){
   const domain=api(client);
   const batch={engine:'connection',source:'en',target:'ru',texts:['Hello'],connection:row.id,endpoint:row.config.endpoint,revision};
   const {operation}=await domain.request<{operation:string}>('begin-translate',{batch});
-  try{
-    const until=performance.now()+60000;
-    while(performance.now()<until){
-      const result=await domain.request<{status:string;reason?:string;texts?:string[]}>('status',{operation});
-      if(result.status==='committed'&&result.texts)return result.texts[0];
-      if(result.status!=='pending')throw Error(result.reason??'invalid-translation');
-      await new Promise(resolve=>setTimeout(resolve,180));
-    }
-    throw Error('translation-unavailable');
-  }finally{await domain.request('release',{operation}).catch(()=>{});}
+  return domain.follow<string>(operation, result => {
+    if(result.status==='pending')return {done:false};
+    if(result.status==='committed' && Array.isArray(result.texts)
+      && result.texts.length===1 && typeof result.texts[0]==='string')
+      return {done:true,value:result.texts[0]};
+    throw Error(typeof result.reason==='string'?result.reason:'invalid-translation');
+  },60000);
 }

@@ -1,4 +1,4 @@
-import { indexOffers, orderedFacet } from './offers.ts';
+import { indexOffers, orderedFacet, claimsAuthority } from './offers.ts';
 import { getLocale, parseThemePreference, type Client, type View } from '@rintawa/bridge';
 export const sectionIcons=['globe','grid','settings','bolt','world','diamond','notes','download','book','branch','chat','user','pin','heart','smile','lock','package','database','bot','palette','circleUserRound','terminal','usersRound','feather','slidersHorizontal'] as const;
 type Localized={label:string;translations?:Record<string,string>};
@@ -47,7 +47,7 @@ function detailTabs(value:unknown) {
   if(!Array.isArray(value)||!value.length)throw new TypeError('Invalid detail tabs');
   const ids=new Set<string>();
   return value.map(tab=>{
-    if(!object(tab)||Object.keys(tab).some(key=>!['id','order','label','translations','characterRoles'].includes(key))
+    if(!object(tab)||claimsAuthority(tab)
       ||typeof tab.id!=='string'||!/^[a-z][a-z0-9-]{0,63}$/.test(tab.id)||ids.has(tab.id)
       ||typeof tab.order!=='number'||!Number.isInteger(tab.order)||Math.abs(tab.order)>1000)throw new TypeError('Invalid detail tab');
     ids.add(tab.id);
@@ -111,18 +111,21 @@ export function contributionMatches(query: string, locale: string = getLocale())
   ]);
 }
 export function collectViews(bind: ReturnType<typeof indexOffers>, point: string, labelKey: 'title' | 'label') {
-  const fields = ['id', labelKey, 'translations', 'order', 'scope'];
-  const settings=point==='rintawa/ui/settings/sections/v1';
-  const system=point==='rintawa/ui/system/sections/v1';
-  if(settings||system)fields.push('icon','summary');
-  if(settings)fields.push('keywords','featured','presets','profileLink');
-  if (point === 'rintawa/ui/navigation/v1') fields.push('icon','worldSource');
-  if (point === 'rintawa/chat/scenes/v1') fields.push('titleImage');
-  if (point === characterViews) fields.push('characterRoles','tabs');
+  const settings = point === 'rintawa/ui/settings/sections/v1';
+  const system = point === 'rintawa/ui/system/sections/v1';
+  const navigation = point === 'rintawa/ui/navigation/v1';
+  const headings = navigation || point === 'rintawa/chat/scenes/v1';
   const themePoint = point === 'rintawa/ui/themes/v2';
-  if (themePoint) fields.push('theme', 'home');
   const {items: matches, rejected} = bind<ViewContribution[]>(point, (data, view) => {
-    if (Object.keys(data).some(key => !fields.includes(key))
+    // Ignore unconsumed display hints. Known routing and disclosure fields
+    // are never reinterpreted at a different contribution point.
+    if (claimsAuthority(data)
+      || (!settings && ['keywords','featured','presets','profileLink'].some(key => Object.hasOwn(data,key)))
+      || (!settings && !system && data.summary !== undefined)
+      || (!settings && !system && !navigation && data.icon !== undefined)
+      || (!navigation && data.worldSource !== undefined)
+      || (point !== characterViews && (data.tabs !== undefined || data.characterRoles !== undefined))
+      || (!themePoint && (data.home !== undefined || data.theme !== undefined))
       || (data.scope !== undefined && !['global','world','all'].some(scope => data.scope === scope))
       || !validLabel(data[labelKey]) || typeof data.order !== 'number'
       || !Number.isInteger(data.order) || Math.abs(data.order) > 1000) throw new TypeError('Invalid view offer');
@@ -139,7 +142,7 @@ export function collectViews(bind: ReturnType<typeof indexOffers>, point: string
     const tabs = data.tabs === undefined ? undefined : detailTabs(data.tabs);
     if (tabs && characterRoles) throw new TypeError('Conflicting detail roles');
     const id = view.id + '/' + data.id;
-    const titleImage = readTitleImage(data.titleImage);
+    const titleImage = headings ? readTitleImage(data.titleImage) : undefined;
     if (tabs) return tabs.map(tab => ({...tab, view, id: JSON.stringify([id, tab.tabId])}));
     return [{
       id, view, label: data[labelKey] as string, translations, order: data.order, characterRoles,
@@ -188,7 +191,7 @@ export async function contextViews(client: Client, context: string, signal?: Abo
 export function collectContextViews(bind: ReturnType<typeof indexOffers>, context: string) {
   const {items, rejected} = bind('rintawa/ui/context-views/v1', (data, view): ContextView | null => {
     if (data.context !== context) return null;
-    if (Object.keys(data).some(k => !['id','context','label','translations','order'].includes(k))
+    if (claimsAuthority(data)
       || typeof data.order !== 'number' || !Number.isInteger(data.order) || Math.abs(data.order) > 1000)
       throw new TypeError('Invalid context view');
     return {...localized(data), order:data.order, view, action:data.id, id:view.id + '/' + data.id};

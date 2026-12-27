@@ -181,7 +181,7 @@ try{
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw')install('message-view-fixture',{inspector:['background-task']});
  world=await freshWorld();
- const singleWorld=['RTWKIT_CLASSIC_ONLY','RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
+ const singleWorld=!!process.env.RTWKIT_IMPORT_UI||['RTWKIT_CLASSIC_ONLY','RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
  const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
@@ -228,14 +228,17 @@ try{
       const zone=document.querySelector('[data-file-drop]');
       zone.scrollIntoView({block:'center',behavior:'instant'});
       const {left,top,width,height}=zone.getBoundingClientRect();
-      return {x:left+width/2,y:top+height/2,border:getComputedStyle(zone).borderStyle};
+      return {x:left+width/2,y:top+height/2,state:zone.dataset.fileDrop};
     })()`,frame);
-    assert.equal(point.border,'dashed');
+    assert.equal(point.state,'idle');
     const dispatch=type=>cdp.call('Input.dispatchDragEvent',{type,x:model.content[0]+point.x,y:model.content[1]+point.y,
       data:{items:[],files,dragOperationsMask:1}});
     await dispatch('dragEnter');
     await dispatch('dragOver');
-    await eventually(()=>cdp.evaluate(`!!document.querySelector('[data-file-drop="active"]')`,frame),'card drop highlight');
+    await eventually(()=>cdp.evaluate(`(()=>{
+      const target=document.querySelector('[data-file-drop="active"]');
+      return target && parseFloat(getComputedStyle(target).outlineWidth)>0;
+    })()`,frame),'visible card drop highlight');
     await dispatch(action);
   };
   await dragCard([process.env.RTWKIT_IMPORT_UI],'dragCancel');
@@ -252,12 +255,15 @@ try{
   await writeFile(unsupported,'not a card');
   for(const files of [[unsupported],[process.env.RTWKIT_IMPORT_UI,process.env.RTWKIT_IMPORT_UI]]){
     await dragCard(files);
-    await cdp.waitText('Choose one file in a supported format',frame);
+    await cdp.waitText('Choose one file in a supported format');
     assert.ok(await cdp.evaluate(`!!document.querySelector('[data-file-drop="idle"]')`,frame));
-    await cdp.click('Dismiss notification',frame);
+    await cdp.click('Dismiss notification');
   }
-  await pause(500);await cdp.call('Page.reload');await cdp.waitShell();rpc=await connect();
-  await cdp.openWorld('Import UI');
+  const previousDocument=await cdp.evaluate('performance.timeOrigin');
+  await cdp.call('Page.reload');
+  await eventually(async()=>await cdp.evaluate('performance.timeOrigin').catch(()=>previousDocument)!==previousDocument,'new document');
+  await cdp.waitShell();rpc=await connect();
+  if(!await cdp.evaluate('!!document.querySelector(".world-stage")'))await cdp.openWorld('Import UI');
   const reopened=await eventually(async()=>(await cdp.panelContexts('.narrator-app'))[0],'reopened imported story',30000);
   await eventually(()=>cdp.evaluate(`document.querySelector('#narrator-name')?.value==='Your Wives'`,reopened),'saved import restores its editor after reload',30000);
   checks.push('Dropped PNG persists through invalid drops and browser reload');

@@ -27,6 +27,50 @@ rintawa_guest_sdk::domain::export!(Component with_types_in rintawa_guest_sdk::do
 
 For custom authoring worlds or other languages, use the [engine WIT](../wit/engine.wit). Rust custom bindings can reuse SDK imports through wit-bindgen's `with` mapping, as in the [web runtime](../packages/web-runtime/src/wasm.rs).
 
+## Evolving a contract
+
+Keep a point and its major version when adding **optional, inert metadata**.
+Consumers project the fields they understand from view and action descriptions,
+discovery records, execution descriptors, progress and reports. A new display
+hint can be ignored. Existing types, scope, participant roles, limits and
+required fields still apply. Use the SDK decoders on the original bytes so
+duplicate keys and size limits are checked before projection. Identity comes
+from the live catalog or the transport. Never merge a payload into a routing
+target or grant.
+
+A publisher targeting an older strict reader must keep the original base
+payload intact. Publish the optional capability on a separate versioned point
+and join it using the same active component and local ID. New readers cannot
+change how an installed older reader parses data.
+
+A field that changes who receives data, what gets written, how an effect is
+authorized or when it can be retried requires explicit agreement. Keep command
+envelopes, policy decisions, permission requests and proposals strict. Use a
+new operation or schema major for changed semantics. Resolve the exact version
+and disable an incompatible action. Never try another provider after admission.
+
+### Binding an execution operation
+
+Decode a provider's `describe` response with
+`rintawa_execution_contracts::decode::<Descriptor>`. Build `descriptor.index()?`
+once per description. The index rejects ambiguous operation names. For example,
+a soil sensor can advertise this read independently of the stock services.
+
+```rust
+use rintawa_execution_contracts::{Effect, Signature};
+
+let compatible = index.resolve(Signature {
+    operation: "sample",
+    input_schema: "garden.soil@2",
+    output_schema: "garden.summary@1",
+    effect: Effect::Read,
+});
+```
+
+The match describes compatibility only. Check the owner's admission policy and
+keep the exact instance, component and activation for subsequent calls.
+The Execution runner reuses positive matches within the same run and target.
+
 ### Property reads and files
 
 Use `world_registration::set_property_visibility` during registration for
@@ -59,6 +103,15 @@ Retain the operation in component state and call `poll(cancelled)` from a cooper
 
 Other providers can implement the same wire contract. [`guest_call::Exchange`](../crates/execution-contracts/src/guest_call.rs) is the lower-level client for arbitrary execution-call operations, including describe, invoke, status, cancel and release.
 
+Use `GenerationClass::signature()` for the exact operation, input, output
+and effect. In a provider, decode the invocation input as
+`rintawa_inference_contracts::execution::GenerationInput` and call
+`validate()` before consuming resources. An inline prompt and a resource
+reference are mutually exclusive. Check the resolved messages as well.
+A missing `presetRevision` leaves the choice open. An explicit null pins the
+absence of a preset. The [independent provider](../scripts/fixtures/external-inference/src/alternate.rs)
+demonstrates immediate and deferred results using the public SDK.
+
 ### Per-component inference choices
 
 Use the controlled `InferencePicker` from `@rintawa/ui` with `client`, `value` and `onChange`. Store the returned `{connectionId, model}` in the consumer’s settings. A null choice follows the provider default. Pass the choice to `Inference::with_model_choice` on a newly prepared request or set `modelChoice` in the generation input. A deleted connection fails explicitly. Only the caller’s requests use the override.
@@ -88,6 +141,47 @@ npm pack --workspace @rintawa/bridge --workspace @rintawa/domain --workspace @ri
 Install the resulting tarballs together; `@rintawa/ui` also needs its declared React and React DOM peer dependencies. A JavaScript-only panel can import `@rintawa/bridge/browser` or bundle the generated `dist/index.js`. Contribution, action and draft helpers have public `@rintawa/ui/contributions`, `/actions` and `/drafts` entry points.
 
 The libraries are distributed by Git revision and npm tarball until registry releases are published. The [examples](../examples) demonstrate independent service owners.
+
+### Independent domain operations
+
+For multiple contributors, `describePeers(client, point, project, signal)`
+from `@rintawa/domain` sends only `{"method":"describe"}`. The projection
+receives the decoded description, the attested provider and its activation key.
+Return an array of validated entries. A malformed or duplicate source is
+excluded without hiding other providers. Send actual inputs to the chosen
+provider with `client.queryPeer`. For JSON domain operations, use
+`DomainClient.forPeer(client, point, provider)`. It snapshots the attested
+instance, component and activation. If the protocol does not guarantee that
+a bare rejection means zero effects, pass `'unknown'` as the fourth argument.
+Explicit partial or uncertain outcomes never imply permission to retry.
+
+For one selected owner, the contract major and endpoint version are independent.
+`selectedDomain` returns null for a missing or ambiguous selection. The fourth
+argument defaults to 1. Use `request` and `follow` for custom handles, progress
+and terminal values without adopting the item allocation workflow.
+
+```ts
+import { selectedDomain } from '@rintawa/domain';
+
+const garden = await selectedDomain(client, 'example.garden', 'example/garden/v3', 7);
+if (!garden) throw Error('Choose a garden service');
+const { operation } = await garden.request<{operation: string}>('forecast');
+const moisture = await garden.follow<number>(operation, row => {
+  if (row.status === 'sampling') return { done: false };
+  if (row.status === 'ready' && typeof row.moisture === 'number')
+    return { done: true, value: row.moisture };
+  throw Error('Invalid forecast');
+}, 30_000, signal);
+```
+
+`follow` polls `status` with the original handle, then requests `release` on
+completion, error, timeout or abort. An echoed handle must match even in the
+terminal result. Set the optional fifth argument to the polling interval in
+milliseconds (default 150). The owner defines the effect of release.
+Keep the client until cleanup has been dispatched. Re-resolve for new work
+after an activation change. On a Rust guest, derive `caller` from the incoming
+principal and use `Operations::pending_mut` for controls on pending work.
+Reserve `work_mut` for the owner's internal task pump.
 
 ### File drops in web panels
 

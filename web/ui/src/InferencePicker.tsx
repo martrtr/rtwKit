@@ -1,6 +1,6 @@
 import {useEffect, useId, useState} from 'react';
-import type {Caller, Client} from '@rintawa/bridge';
-import {DomainClient, DomainError} from '@rintawa/domain';
+import type {Client} from '@rintawa/bridge';
+import {selectedDomain, DomainError} from '@rintawa/domain';
 import {Icon, Status} from './index';
 import {t, useLocale} from './i18n';
 import {ModelField} from './ModelField';
@@ -10,13 +10,8 @@ export type InferenceChoice = {connectionId:string; model:string|null};
 type Connection = {connectionId:string; label:string; model:string};
 
 export async function inferenceOptions(client:Client, signal?:AbortSignal) {
-  const owners=await client.request('runtime-context.selected-providers',{
-    id:'rintawa.inference.text', version:2,
-  }) as Caller[];
-  if(owners.length!==1)throw Error('inference-unavailable');
-  const domain=new DomainClient({
-    query:(point,payload,abort)=>client.queryPeer(point,payload,owners[0],abort),
-  },'rintawa/ai-provider/v1');
+  const domain = await selectedDomain(client, 'rintawa.inference.text', 'rintawa/ai-provider/v1', 2);
+  if (!domain) throw Error('inference-unavailable');
   const {connections}=await domain.request<{connections:Connection[]}>('model-options',{},signal);
   return {
     connections,
@@ -38,19 +33,12 @@ export async function inferenceOptions(client:Client, signal?:AbortSignal) {
           signal.throwIfAborted();
         }
       }
-      try{
-        const deadline=performance.now()+45000;
-        while(performance.now()<deadline){
-          signal.throwIfAborted();
-          const result=await domain.request<{status:string;models?:ModelChoice[];reason?:string}>('status',{operation},signal);
-          if(result.status==='completed'&&result.models)return result.models;
-          if(result.status!=='pending')throw Error(result.reason??'inference-unavailable');
-          await new Promise(resolve=>setTimeout(resolve,150));
-        }
-        throw Error('inference-unavailable');
-      }finally{
-        await domain.request('release',{operation}).catch(()=>{});
-      }
+      return domain.follow<ModelChoice[]>(operation, result => {
+        if (result.status === 'pending') return { done: false };
+        if (result.status === 'completed' && Array.isArray(result.models))
+          return { done: true, value: result.models };
+        throw Error(typeof result.reason === 'string' ? result.reason : 'inference-unavailable');
+      }, 45000, signal);
     },
   };
 }

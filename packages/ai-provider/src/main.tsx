@@ -53,7 +53,7 @@ function App() {
       const owner = await value.request('runtime-context.resolve-provider', {id:'rintawa.inference.text',version:2,instanceId:current.principal.instanceId,componentId:'backend'}) as Caller|null;
       if (!owner) throw new BridgeError('provider-unavailable','not-started');
       client.current = value; value.onPermissionsChanged(() => { if (alive.current) { setRevision(v => v + 1); setWriteDenied(false); void read().catch(failure => setError(errorText(failure))); } });
-      domain.current = new DomainClient({query:(point,payload,signal)=>value.queryPeer(point,payload,owner,signal)}, 'rintawa/ai-provider/v1');
+      domain.current = DomainClient.forPeer(value, 'rintawa/ai-provider/v1', owner);
       watch.current=observeResource({client:value,points:['rintawa/ai/connections-changed/v1'],
         read:signal=>domain.current!.request<Description>('describe',{},signal),
         apply:data=>{setInfo(data);setReadError('');},failed:failure=>{setReadError(errorText(failure));}});

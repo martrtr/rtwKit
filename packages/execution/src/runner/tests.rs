@@ -153,8 +153,8 @@ impl Port for Mock {
             })
             .unwrap())
         } else if request["method"] == "describe" {
-            Ok(self.descriptor.clone().unwrap_or_else(|| json!({"contract":"rintawa.execution-call@1","operations":[
-                {"operation":"increment","inputSchema":"example.action@1","outputSchema":"example.result@1","effect":"effect","examples":[],"preconditions":[],"limits":{}},
+            Ok(self.descriptor.clone().unwrap_or_else(|| json!({"contract":"rintawa.execution-call@1","display":"Example","operations":[
+                {"operation":"increment","help":"Future hint","inputSchema":"example.action@1","outputSchema":"example.result@1","effect":"effect","examples":[],"preconditions":[],"limits":{}},
                 {"operation":"finalize","inputSchema":"example.action@1","outputSchema":"example.result@1","effect":"effect","examples":[],"preconditions":[],"limits":{}}
             ]})))
         } else {

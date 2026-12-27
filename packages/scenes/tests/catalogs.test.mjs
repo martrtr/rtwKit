@@ -12,12 +12,20 @@ test('catalogs use attested identity and retain third-party additions',async()=>
 test('duplicate declarations from one provider are not arbitrarily selected',async()=>{
  const r=reply({catalogs:[{id:'tools',label:'Tools',order:0}]});const v=await discover({querySourced:async()=>[r,r]});assert.equal(v.items.length,0);assert.equal(v.rejected,1);
 });
-test('search rejects forged source, malformed cursor and duplicate matching replies',async()=>{
+test('search is directed to the selected activation and rejects stale, duplicate and malformed replies',async()=>{
  const catalog={id:'tools',label:'Tools',order:0,key:'x',provider:p};const signal=new AbortController().signal;
- await assert.rejects(search({querySourced:async()=>[reply({items:[],next:null},other)]},catalog,'',null,signal),/unavailable/);
- const r=reply({items:[],next:id});assert.deepEqual(await search({querySourced:async()=>[r]},catalog,'',null,signal),{items:[],next:id});
- await assert.rejects(search({querySourced:async()=>[r]},catalog,'',id,signal),/cursor/);
- await assert.rejects(search({querySourced:async()=>[r,r]},catalog,'',null,signal),/unavailable/);
+ const peer=rows=>({queryPeer:async(point,body,expected,abort)=>{
+   assert.equal(point,'rintawa/scenes/catalogs/v1');
+   assert.deepEqual(expected,p);
+   assert.equal(abort,signal);
+   assert.equal(JSON.parse(new TextDecoder().decode(body)).query,'private search');
+   return rows.map(row=>row.payload);
+ }});
+ const lookup=(rows,after=null)=>search(peer(rows),catalog,'private search',after,signal);
+ await assert.rejects(lookup([]),/unavailable/);
+ const r=reply({items:[],next:id});assert.deepEqual(await lookup([r]),{items:[],next:id});
+ await assert.rejects(lookup([r],id),/cursor/);
+ await assert.rejects(lookup([r,r]),/unavailable/);
 });
 test('descriptions never inject unrequested items; missing catalogs preserve references',async()=>{
  assert.equal((await labels({querySourced:async()=>[reply({items:[{itemId:id,label:'Injected',detail:''}]})]},[],new AbortController().signal)).size,0);

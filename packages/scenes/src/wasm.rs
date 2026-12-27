@@ -6,7 +6,7 @@ use crate::model::{self, CONTEXT, EDIT, Graph, MEMBER, Mutation, Result};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{registration, runtime_tasks};
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations, Outcome};
+use rintawa_domain_operations::{Operations, Outcome};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::{
     host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
@@ -305,11 +305,7 @@ impl State {
         if bytes.len() > 65536 {
             return Err("message-too-large");
         }
-        let who = Caller {
-            instance_id: p.instance_id.clone(),
-            component_id: p.component_id.clone(),
-            activation: p.activation,
-        };
+        let who = rintawa_domain_operations::caller(p);
         let v: Value = rintawa_execution_contracts::decode(bytes)?;
         let method = v["method"].as_str().ok_or("invalid-request")?;
         let setup = matches!(method, "begin-ensure-context" | "begin-replace-members");

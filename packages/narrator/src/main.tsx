@@ -13,7 +13,7 @@ import { cardFields } from './card-translation';
 import { CardAnalysis, type AnalysisProgress, type Review } from './CardAnalysis';
 import { BookSummary, ImportReview, Lorebook } from './Lorebook';
 import { loreError, newLore, type LoreRecord } from '@rintawa/ui/lorebook';
-import { sourceFile, sourceFormats, type Source } from './story-source';
+import { sourceFile, storySources, type Source } from './story-source';
 import type { PlayerProfile as Profile } from './persona-catalog';
 import { PersonaPicker, type PersonaCopy } from './PersonaPicker';
 
@@ -34,30 +34,26 @@ async function execute(domain:DomainClient,method:string,args:Record<string,unkn
   onProgress?: (progress:AnalysisProgress)=>void):Promise<Record<string,unknown>> {
   const op=await domain.request<{operation:string}>(method,args,signal);
   if(typeof op.operation!=='string')throw Error('Invalid operation.');
-  try {
-    for (;;) {
-      signal.throwIfAborted();
-      const s=await domain.request<Record<string,unknown> & {
-        analysisProgress?: AnalysisProgress;
-        deniedAction?: { label:string; method:string };
-      }>('status',{operation:op.operation},signal);
-      if(s.status==='committed')return s;
-      if(s.status==='failed'){
-        if(s.reason==='access-denied' && s.deniedAction) {
-          throw Error(t('Narrator cannot save {extension} data. Allow {method} in this World and resume setup.', {
-            extension:t(s.deniedAction.label),method:s.deniedAction.method,
-          }));
-        }
-        throw Error(String(s.reason));
+  // Allow the owner to return its own timeout receipt before giving up observation.
+  return domain.follow<Record<string,unknown>>(op.operation, snapshot => {
+    const s = snapshot as Record<string,unknown> & {
+      analysisProgress?: AnalysisProgress;
+      deniedAction?: { label:string; method:string };
+    };
+    if (s.status==='committed') return {done:true, value:s};
+    if (s.status==='failed') {
+      if (s.reason==='access-denied' && s.deniedAction) {
+        throw Error(t('Narrator cannot save {extension} data. Allow {method} in this World and resume setup.', {
+          extension:t(s.deniedAction.label),method:s.deniedAction.method,
+        }));
       }
-      if(s.status==='unknown')throw Error('Outcome unknown. Read the World before continuing.');
-      if(s.status!=='pending')throw Error('Invalid operation status.');
-      if(s.analysisProgress)onProgress?.(s.analysisProgress);
-      await new Promise(resolve=>setTimeout(resolve,onProgress ? 150 : 40));
+      throw Error(String(s.reason));
     }
-  } finally {
-    await domain.request('release',{operation:op.operation}).catch(()=>{});
-  }
+    if (s.status==='unknown') throw Error('Outcome unknown. Read the World before continuing.');
+    if (s.status!=='pending') throw Error('Invalid operation status.');
+    if (s.analysisProgress) onProgress?.(s.analysisProgress);
+    return {done:false};
+  }, 360000, signal, onProgress ? 150 : 40);
 }
 function App(){
   useLocale();
@@ -145,17 +141,8 @@ function App(){
         if(live())setDraft(previous=>({...previous,player:{...previous.player,name:defaults.name,portrait}}));
       }
     }
-    const replies = await c.querySourced('rintawa/world-setup/sources/v1', new TextEncoder().encode('{"method":"describe"}'));
-    const found: Source[] = [];
-    for (const reply of replies) {
-      try {
-        const {ok, value} = JSON.parse(new TextDecoder().decode(reply.payload));
-        if (!ok || typeof value?.name !== 'string' || !value.name.trim()) continue;
-        const formats = sourceFormats(value.extensions, value.mediaTypes);
-        if (formats) found.push({provider:reply.provider, name:value.name, formats});
-      } catch { /* Invalid optional sources do not prevent custom authoring. */ }
-    }
-    setSources(found);
+    const found = await storySources(c, abort.current.signal);
+    if (live()) setSources(found);
   }).catch(e=>{if(live())setError(e instanceof Error?e.message:String(e));}).finally(()=>{if(live())setBusy(false);});return()=>{abort.current.abort();client.current?.dispose();};},[]);
   const store=async(text:string,type='text/plain'):Promise<AssetRef|null>=>{if(!text.length)return null;const resource=await client.current!.upload(new Blob([text],{type}),type==='application/json'?'draft.json':'story.txt');const r=await execute(domain.current!,'begin-store-document',{resource},abort.current.signal);return r.asset as AssetRef;};
   const storeText = async (key: string, text: string) => {

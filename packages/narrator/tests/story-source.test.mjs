@@ -20,3 +20,15 @@ test('ambiguous and malformed formats cannot claim a file', () => {
     [['md,png'], ['text/plain']], [['md'], ['text/plain; charset=utf-8']], [['md'], [null]],
   ]) assert.equal(sourceFormats(extensions, types), null);
 });
+
+test('independent importers cannot shadow each other or substitute the active provider',async()=>{
+  const {storySources}=await import('../src/story-source.ts');
+  const offer=(instanceId,body)=>({provider:{instanceId,componentId:'reader',activation:'7'},payload:new TextEncoder().encode(body)});
+  const good=JSON.stringify({ok:true,value:{name:'Notebook',provider:'spoof',extensions:['notes'],mediaTypes:['text/plain'],extra:true}});
+  const rows=await storySources({querySourced:async(point,bytes)=>{
+    assert.equal(point,'rintawa/world-setup/sources/v1');
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(bytes)),{method:'describe'});
+    return [offer('bad',good),offer('bad',good),offer('duplicate-key',good.replace('"ok":true','"ok":false,"ok":true')),offer('valid',good)];
+  }});
+  assert.deepEqual(rows,[{name:'Notebook',provider:{instanceId:'valid',componentId:'reader',activation:'7'},formats:new Map([['.notes','text/plain']])}]);
+});

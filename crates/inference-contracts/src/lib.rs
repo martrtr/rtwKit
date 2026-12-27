@@ -99,7 +99,7 @@ fn required_response_schema<'de, D: serde::Deserializer<'de>>(
 
 /// Typed provisional data chunks inside ordered async-operation events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum InferenceChunk {
     /// One UTF-8 text segment, not yet committed as a World message.
     TextDelta {
@@ -110,7 +110,6 @@ pub enum InferenceChunk {
 
 /// Optional usage reported by an inference provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct InferenceUsage {
     /// Input tokens counted by the provider.
     pub input_tokens: u64,
@@ -122,7 +121,6 @@ pub struct InferenceUsage {
 
 /// Small final summary used as async-operation terminal bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct InferenceCompleted {
     /// Exact model identity observed by the provider.
     pub model: String,
@@ -172,11 +170,9 @@ impl InferenceRequest {
         else {
             return Ok(());
         };
-        if messages.is_empty()
-            || messages.len() > MAX_INFERENCE_MESSAGES
-            || model
-                .as_ref()
-                .is_some_and(|name| name.trim().is_empty() || name.len() > 160)
+        if model
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty() || name.len() > 160)
             || max_output_tokens.is_some_and(|limit| limit == 0 || limit > 2_147_483_647)
             || temperature.is_some_and(|value| !value.is_finite() || !(0.0..=2.0).contains(&value))
         {
@@ -185,18 +181,25 @@ impl InferenceRequest {
         if let Some(schema) = response_schema {
             validate_response_schema(schema)?;
         }
-        let mut total = 0usize;
-        for message in messages {
-            if message.content.is_empty() || message.content.len() > MAX_INFERENCE_CONTENT_BYTES {
-                return Err(InferenceCodecError::Invalid);
-            }
-            total = total.saturating_add(message.content.len());
-            if total > MAX_PROMPT_RESOURCE_BYTES {
-                return Err(InferenceCodecError::TooLarge);
-            }
-        }
-        Ok(())
+        validate_messages(messages)
     }
+}
+
+fn validate_messages(messages: &[InferenceMessage]) -> Result<(), InferenceCodecError> {
+    if messages.is_empty() || messages.len() > MAX_INFERENCE_MESSAGES {
+        return Err(InferenceCodecError::Invalid);
+    }
+    let mut total = 0usize;
+    for message in messages {
+        if message.content.is_empty() || message.content.len() > MAX_INFERENCE_CONTENT_BYTES {
+            return Err(InferenceCodecError::Invalid);
+        }
+        total = total.saturating_add(message.content.len());
+        if total > MAX_PROMPT_RESOURCE_BYTES {
+            return Err(InferenceCodecError::TooLarge);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

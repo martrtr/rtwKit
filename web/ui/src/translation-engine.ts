@@ -1,15 +1,11 @@
-import type {Caller,Client} from '@rintawa/bridge';
-import {DomainClient} from '@rintawa/domain';
+import type {Client} from '@rintawa/bridge';
+import {selectedDomain} from '@rintawa/domain';
 
 export type TranslationOptions={engine:'connection'|'ai'; connection?:string; source:string; target:string};
 
 export async function translationProvider(client:Client) {
-  const providers=await client.request('runtime-context.selected-providers',
-    {id:'rintawa.translation',version:1}) as Caller[];
-  if(providers.length!==1)throw Error('missing-translator');
-  const domain=new DomainClient({
-    query:(point,payload,signal)=>client.queryPeer(point,payload,providers[0],signal),
-  },'rintawa/translation/v1');
+  const domain = await selectedDomain(client, 'rintawa.translation', 'rintawa/translation/v1', 1);
+  if (!domain) throw Error('missing-translator');
   const catalog=await domain.request<{revision:string;primary:string;model:string|null;
     connections:{id:string;label:string;endpoint:string}[]}>('describe');
   return {
@@ -22,19 +18,13 @@ export async function translationProvider(client:Client) {
       // Get the handle even if cancelled during admission so the owner can be released.
       const {operation}=await domain.request<{operation:string}>('begin-translate',{batch});
       if(!operation)throw Error('invalid-translation');
-      try {
-        const deadline=performance.now()+330000;
-        while(performance.now()<deadline){
-          signal.throwIfAborted();
-          const result=await domain.request<{status:string;reason?:string;texts?:string[]}>('status',{operation},signal);
-          if(result.status==='committed' && result.texts)return result.texts;
-          if(result.status!=='pending')throw Error(result.reason??'invalid-translation');
-          await new Promise(resolve=>setTimeout(resolve,150));
-        }
-        throw Error('deadline-exhausted');
-      }finally{
-        await domain.request('release',{operation}).catch(()=>{});
-      }
+      return domain.follow<string[]>(operation, result => {
+        if (result.status === 'pending') return { done: false };
+        if (result.status === 'committed' && Array.isArray(result.texts)
+          && result.texts.length === texts.length && result.texts.every(text => typeof text === 'string'))
+          return { done: true, value: result.texts };
+        throw Error(typeof result.reason === 'string' ? result.reason : 'invalid-translation');
+      }, 330000, signal);
     },
   };
 }

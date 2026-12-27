@@ -8,7 +8,7 @@ use rintawa::engine::{asset_store, registration, runtime_tasks, user_resources};
 use rintawa_discovery_contracts as discovery;
 use rintawa_domain_operations::guest_read_query as owner_reads;
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations, Outcome, ReadFailure, ReadQuery};
+use rintawa_domain_operations::{Caller, Operations, Outcome, ReadFailure, ReadQuery, caller};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::queries;
 use rintawa_guest_sdk::{
@@ -155,13 +155,6 @@ struct SceneRead {
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 struct Character;
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
-    }
-}
 fn selected(c: &runtime_context::Context) -> bool {
     runtime_context::selected_providers(CONTRACT, 2)
         .is_ok_and(|p| p.len() == 1 && caller(&p[0]) == caller(&c.principal))

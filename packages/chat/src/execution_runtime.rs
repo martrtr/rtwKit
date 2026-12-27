@@ -8,7 +8,7 @@ use crate::execution as e;
 use crate::model::Message;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa_character_expression as expression;
-use rintawa_domain_operations::{Caller, Operations};
+use rintawa_domain_operations::{Operations, caller};
 pub(super) use rintawa_execution_contracts::guest_admission as admission;
 use rintawa_execution_contracts::{self as x, context::*};
 use serde::Deserialize;
@@ -27,13 +27,6 @@ pub(super) struct Service {
     replies: replies::Replies,
     declaration: Option<u64>,
     operations: Operations<Write, Terminal>,
-}
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
-    }
 }
 fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, &'static str> {
     x::decode(&x::encode(v)?)

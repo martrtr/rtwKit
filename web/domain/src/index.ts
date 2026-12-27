@@ -11,18 +11,32 @@ export class DomainError extends Error {
   constructor(code: string, outcome: 'not-started' | 'partial' | 'unknown' = 'unknown') { super(code); this.name = 'DomainError'; this.code = code; this.outcome = outcome; }
 }
 function cancelled(signal?: AbortSignal): void { if (signal?.aborted) throw new DOMException('Operation observation stopped', 'AbortError'); }
-async function pause(signal?: AbortSignal): Promise<void> {
+async function pause(signal?: AbortSignal, interval = 40): Promise<void> {
   cancelled(signal);
   await new Promise<void>((resolve, reject) => {
     const stop = () => { clearTimeout(timer); signal?.removeEventListener('abort', stop); reject(new DOMException('Operation observation stopped', 'AbortError')); };
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, 40);
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, interval);
     signal?.addEventListener('abort', stop, { once: true });
   });
 }
 export class DomainClient {
   readonly client: Pick<Client, 'query'>;
   readonly point: string;
-  constructor(client: Pick<Client, 'query'>, point: string) { this.client = client; this.point = point; }
+  private readonly missingOutcome: 'unknown' | 'not-started';
+  constructor(client: Pick<Client, 'query'>, point: string,
+    missingOutcome: 'unknown' | 'not-started' = 'not-started') {
+    this.missingOutcome = missingOutcome;
+    this.client = client;
+    this.point = point;
+  }
+  /** Keep discovery and all later calls bound to the same attested activation. */
+  static forPeer(client: Pick<Client, 'queryPeer'>, point: string, provider: Caller,
+    missingOutcome: 'unknown' | 'not-started' = 'not-started') {
+    const owner = Object.freeze({ ...provider });
+    return new DomainClient({
+      query: (name, bytes, signal) => client.queryPeer(name, bytes, owner, signal),
+    }, point, missingOutcome);
+  }
   async request<T = unknown>(method: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
     if ('method' in args) throw new DomainError('invalid-request', 'not-started');
     const request = new TextEncoder().encode(JSON.stringify({ method, ...args }));
@@ -36,10 +50,15 @@ export class DomainClient {
     if (!object(value) || typeof value.ok !== 'boolean') throw new DomainError('protocol-error');
     if (value.ok) {
       if (Object.keys(value).some(key => !['ok', 'value'].includes(key)) || !('value' in value)) throw new DomainError('protocol-error');
+      if (method === 'status' && typeof args.operation === 'string' && object(value.value)
+        && value.value.operation != null && value.value.operation !== args.operation)
+        throw new DomainError('protocol-error');
       return value.value as T;
     }
-    if (!object(value.error) || typeof value.error.code !== 'string') throw new DomainError('protocol-error');
-    throw new DomainError(value.error.code, 'not-started');
+    if (Object.keys(value).some(key => key !== 'ok' && key !== 'error')
+      || !object(value.error) || typeof value.error.code !== 'string') throw new DomainError('protocol-error');
+    const {code, outcome = this.missingOutcome} = value.error;
+    throw new DomainError(code, outcome === 'not-started' || outcome === 'partial' ? outcome : 'unknown');
   }
   async allocate(count: number): Promise<string[]> {
     if (!Number.isInteger(count) || count < 1 || count > 3) throw new DomainError('invalid-request', 'not-started');
@@ -64,9 +83,12 @@ export class DomainClient {
     if ((result.status === 'committed' || result.status === 'unknown') && ids(result.itemIds) && result.itemIds.length === operation.itemIds.length && result.itemIds.every((id, index) => id === operation.itemIds[index])) return { status: result.status, itemIds: result.itemIds };
     throw new DomainError('protocol-error');
   }
-  async release(operation: Operation): Promise<void> {
+  async release(operation: Pick<Operation, 'operation'>): Promise<void> {
+    return this.releaseToken(operation.operation);
+  }
+  private async releaseToken(operation: string): Promise<void> {
     for (let attempt = 0; ; attempt++) {
-      try { await this.request('release', { operation: operation.operation }); return; }
+      try { await this.request('release', { operation }); return; }
       catch (error) {
         const code = error instanceof DomainError || error instanceof BridgeError ? error.code : null;
         // A lost cleanup acknowledgement can leave the handle already retired.
@@ -74,6 +96,40 @@ export class DomainClient {
         if (attempt >= 4 || (code !== 'unavailable' && code !== 'limit-exceeded')) throw error;
         await pause();
       }
+    }
+  }
+  /** Observe an owner-defined result shape without assuming UUIDs, item counts or text progress.
+   * The decoder validates each snapshot and returns done only on a terminal result.
+   * Takes ownership of the handle. A timeout stops observation, not the owner's work. */
+  async follow<T>(operation: string, decode: (snapshot: Readonly<Record<string, unknown>>) =>
+    { done: false } | { done: true; value: T }, timeoutMillis: number, signal?: AbortSignal, pollMillis = 150): Promise<T> {
+    if (typeof operation !== 'string' || !operation) throw new DomainError('protocol-error');
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    signal?.addEventListener('abort', stop, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      cancelled(signal);
+      if (![timeoutMillis, pollMillis].every(ms => Number.isInteger(ms) && ms >= 1 && ms <= 2147483647))
+        throw new DomainError('invalid-timeout');
+      timer = setTimeout(stop, timeoutMillis);
+      for (;;) {
+        const result = await this.request('status', { operation }, controller.signal);
+        cancelled(controller.signal);
+        if (!object(result))
+          throw new DomainError('protocol-error');
+        const decoded = decode(result);
+        if (decoded.done) return decoded.value;
+        await pause(controller.signal, pollMillis);
+      }
+    } catch (error) {
+      cancelled(signal);
+      if (controller.signal.aborted) throw new DomainError('deadline-exhausted');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      void this.releaseToken(operation).catch(() => {});
     }
   }
   /** Takes ownership of the handle. Releasing it does not cancel admitted work. */
@@ -113,8 +169,36 @@ export { ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, ty
 
 export { readRoleplayRoles, type RoleplayRoles } from "./roleplay.ts";
 
-export async function selectedDomain(client:Client, contract:string, point:string) {
-  const owners = await client.request('runtime-context.selected-providers',{id:contract,version:1}) as Caller[];
-  if(owners.length!==1)return null;
-  return new DomainClient({query:(name,bytes,signal)=>client.queryPeer(name,bytes,owners[0],signal)},point);
+/** Resolve once. A new activation must never inherit calls for an old operation. */
+export async function selectedDomain(client: Client, contract: string, point: string, version = 1) {
+  if (!Number.isInteger(version) || version < 1 || version > 0xffffffff)
+    throw new DomainError('invalid-version', 'not-started');
+  const owners = await client.request('runtime-context.selected-providers', { id: contract, version }) as Caller[];
+  if (owners.length !== 1) return null;
+  return DomainClient.forPeer(client, point, owners[0]);
+}
+
+/** Discover inert descriptions. Only the fixed describe request is broadcast.
+ * Reject all replies of a duplicate principal before invoking any decoder. */
+export async function describePeers<T>(client: Pick<Client, 'querySourced'>, point: string,
+  project: (description: unknown, provider: Readonly<Caller>, key: string) => readonly T[],
+  signal?: AbortSignal): Promise<{ items: T[]; rejected: number }> {
+  const replies = await client.querySourced(point, new TextEncoder().encode('{"method":"describe"}'), signal);
+  const sources = new Map<string, typeof replies[number] | null>();
+  for (const reply of replies) {
+    const { instanceId, componentId, activation } = reply.provider;
+    const key = JSON.stringify([instanceId, componentId, activation]);
+    sources.set(key, sources.has(key) ? null : reply);
+  }
+  const items: T[] = [];
+  let rejected = 0;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const [key, reply] of sources) {
+    if (!reply || reply.payload.length > 65536) { rejected++; continue; }
+    try {
+      const description: unknown = parseUniqueJson(decoder.decode(reply.payload));
+      items.push(...project(description, Object.freeze({ ...reply.provider }), key));
+    } catch { rejected++; }
+  }
+  return { items, rejected };
 }

@@ -1,7 +1,5 @@
 //! Captured connection choice and bounded stream observation. No network or keys.
 use crate::model::{Catalog, Connection};
-#[cfg(any(target_arch = "wasm32", test))]
-use serde::Deserialize;
 use serde::Serialize;
 #[cfg(any(target_arch = "wasm32", test))]
 use uuid::Uuid;
@@ -104,39 +102,10 @@ pub(crate) fn retry_after_millis<'a>(headers: impl Iterator<Item = (&'a str, &'a
         * 1000
 }
 pub use rintawa_inference_contracts::ModelChoice as Choice;
-/// Current strict generic inference input (nullable fields must be present).
 #[cfg(any(target_arch = "wasm32", test))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct GenerationInput {
-    #[serde(default)]
-    pub(crate) messages: Option<Vec<rintawa_inference_contracts::InferenceMessage>>,
-    #[serde(default)]
-    pub(crate) messages_resource: Option<PromptResource>,
-    #[serde(default, deserialize_with = "present_optional_revision")]
-    pub(crate) preset_revision: Option<Option<String>>,
-    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
-    pub(crate) model_choice: Option<Choice>,
-    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
-    pub(crate) max_output_tokens: Option<u32>,
-    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
-    pub(crate) response_schema: Option<serde_json::Value>,
-}
-#[cfg(any(target_arch = "wasm32", test))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PromptResource {
-    pub(crate) id: String,
-    pub(crate) size: String,
-    pub(crate) media_type: String,
-    pub(crate) name: Option<String>,
-}
-#[cfg(any(target_arch = "wasm32", test))]
-fn present_optional_revision<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Ok(Some(Option::<String>::deserialize(d)?))
-}
+pub(crate) use rintawa_inference_contracts::execution::GenerationInput;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use rintawa_inference_contracts::execution::PromptResource;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn effective_output_limit(
     configured: u32,

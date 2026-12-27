@@ -508,7 +508,7 @@ impl State {
                     return Ok(json!({"itemId":item_id,"name":record.name}))
                 }
                 let mutation=Mutation::BeginCreateLocation{item_id,record};
-                let who=Caller{instance_id:p.instance_id.clone(),component_id:p.component_id.clone(),activation:p.activation};
+                let who=rintawa_domain_operations::caller(p);
                 self.begin_owner_mutation(who,AUTHOR,serde_json::to_string(&mutation).map_err(|_|"invalid-request")?,vec![item_id.to_string()])
             }
             Status{..}|Release{..}=>self.dispatch(ctx,p,bytes),
@@ -592,11 +592,7 @@ impl State {
                 return Err("invalid-request");
             }
         }
-        let who = Caller {
-            instance_id: principal.instance_id.clone(),
-            component_id: principal.component_id.clone(),
-            activation: principal.activation,
-        };
+        let who = rintawa_domain_operations::caller(principal);
         let method = v["method"].as_str().ok_or("invalid-request")?;
         let permission = if method == "begin-edit-lore" {
             "begin-update-lore"

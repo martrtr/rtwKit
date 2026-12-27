@@ -22,7 +22,8 @@ test('role reads target the selected activation and reject malformed roles', asy
     },
     queryPeer: async (point, payload, target) => {
       assert.equal(point, 'rintawa/roleplay/v2');
-      assert.equal(target, owner);
+      assert.deepEqual(target, owner);
+      assert.ok(Object.isFrozen(target));
       assert.deepEqual(JSON.parse(new TextDecoder().decode(payload)), {method:'get-roles'});
       return [new TextEncoder().encode(JSON.stringify({ok:true, value}))];
     },

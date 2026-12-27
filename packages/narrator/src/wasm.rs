@@ -6,7 +6,7 @@ use rintawa::engine::{
     asset_store, preferences, registration, runtime_tasks, user_resources, world_sessions,
 };
 use rintawa_domain_operations::guest_reply as replies;
-use rintawa_domain_operations::{Caller, Operations};
+use rintawa_domain_operations::{Caller, Operations, caller};
 use rintawa_execution_contracts::guest_admission as admission;
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::queries;
@@ -146,13 +146,6 @@ impl PersonaPublisher {
         }
     }
 }
-fn caller(p: &runtime_context::Principal) -> Caller {
-    Caller {
-        instance_id: p.instance_id.clone(),
-        component_id: p.component_id.clone(),
-        activation: p.activation,
-    }
-}
 fn selected(id: &str, version: u32, p: &runtime_context::Principal) -> bool {
     runtime_context::selected_providers(id, version)
         .is_ok_and(|v| v.len() == 1 && caller(&v[0]) == caller(p))
@@ -237,7 +230,7 @@ struct Rpc {
     operation: Option<String>,
     peer: Option<Caller>,
     target: Option<Caller>,
-    terminal: Option<Value>,
+    terminal: Option<R<Value>>,
 }
 impl Rpc {
     fn advance(
@@ -299,64 +292,20 @@ impl Rpc {
             self.operation = None;
             self.peer = None;
             self.target = None;
-            return Ok(Some(v));
+            return v.map(Some);
         }
         if rows.len() != 1 {
             return Err("outcome-unknown");
         }
-        let v: Value = serde_json::from_slice(&rows[0]).map_err(|_| "invalid-owner-response")?;
-        if v["ok"] != true {
-            return Err(match v["error"]["code"].as_str() {
-                Some("stale-context") => "stale-context",
-                Some("conflicting-initialization") => "conflicting-initialization",
-                Some("setup-closed") => "setup-closed",
-                Some("invalid-opening") => "invalid-opening",
-                Some("opening-closed") => "opening-closed",
-                Some("access-denied") => "access-denied",
-                _ => "owner-request-failed",
-            });
-        }
-        let v = v["value"].clone();
-        if let Some(op) = v["operation"].as_str() {
-            self.operation = Some(op.into());
+        let method = payload["method"].as_str().ok_or("invalid-request")?;
+        let received = crate::owner_reply::decode(&rows[0], method, &mut self.operation);
+        if self.operation.is_some() {
+            // Release only our original handle, including after a failed owner operation.
+            self.terminal = received.transpose();
             return Ok(None);
         }
-        match v["status"].as_str() {
-            Some("pending") => Ok(None),
-            Some("committed") => {
-                self.terminal = Some(v);
-                Ok(None)
-            }
-            Some("unknown") => Err("outcome-unknown"),
-            Some("failed") => {
-                host::log(
-                    host::LogLevel::Warn,
-                    &format!("Owner {contract} operation failed: {}", v["reason"]),
-                );
-                Err(match v["reason"].as_str() {
-                    Some("conflicting-initialization") => "conflicting-initialization",
-                    Some("stale-context") => "stale-context",
-                    Some("invalid-opening") => "invalid-opening",
-                    Some("opening-closed") => "opening-closed",
-                    Some("invalid-source") => "invalid-source",
-                    Some("invalid-card") => "invalid-card",
-                    Some("unsupported-card-version") => "unsupported-card-version",
-                    Some("missing-card-metadata") => "missing-card-metadata",
-                    Some("invalid-card-image") => "invalid-card-image",
-                    Some("invalid-lore") => "invalid-lore",
-                    Some("access-denied") => "access-denied",
-                    Some("message-too-large") => "message-too-large",
-                    Some("source-too-large") => "source-too-large",
-                    Some("draft-too-large") => "draft-too-large",
-                    Some("unavailable") => "unavailable",
-                    _ => "owner-write-failed",
-                })
-            }
-            _ => {
-                self.peer = None;
-                Ok(Some(v))
-            }
-        }
+        self.peer = None;
+        received
     }
 }
 impl Drop for Rpc {

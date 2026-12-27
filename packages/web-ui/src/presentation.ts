@@ -1,4 +1,4 @@
-import {indexOffers, selectOffer, compileFacet} from '@rintawa/ui/offers';
+import {claimsAuthority, indexOffers, selectOffer, compileFacet} from '@rintawa/ui/offers';
 import {readTitleImage, sectionIcons} from '@rintawa/ui/contributions';
 import { resolveView, type RestoreKey, type StageAction, type StagePanel, type View, type ViewState } from '@rintawa/bridge';
 
@@ -58,7 +58,7 @@ export function worldNavigation(view?:View|null, index?:ReturnType<typeof indexO
   const {items} = bind<Navigation>('rintawa/ui/navigation/v1', data => {
     const icon = sectionIcons.find(name => name === data.icon);
     const {order, presentation} = data;
-    if (data.scope !== 'world' || typeof data.title !== 'string' || !data.title.trim()
+    if (claimsAuthority(data) || data.scope !== 'world' || typeof data.title !== 'string' || !data.title.trim()
       || typeof order !== 'number' || !Number.isInteger(order) || Math.abs(order) > 1000 || !icon
       || (presentation !== 'stage' && presentation !== 'drawer' && presentation !== 'dialog')) return null;
     const titleImage = readTitleImage(data.titleImage);

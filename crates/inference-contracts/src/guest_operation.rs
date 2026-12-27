@@ -5,9 +5,9 @@ use rintawa_execution_contracts::{
 };
 use rintawa_guest_sdk::{host, runtime_context};
 type Result<T> = std::result::Result<T, &'static str>;
-use crate::execution::GenerationClass;
 use crate::execution::{AnalysisFailure, terminal_analysis};
-use serde_json::{Value, json};
+use crate::execution::{GenerationClass, GenerationInput};
+use serde_json::Value;
 /// One cooperative inference operation, pinned to the original provider activation.
 pub struct Inference {
     owner: runtime_context::Principal,
@@ -18,11 +18,8 @@ pub struct Inference {
     query: Option<Exchange>,
     token: Option<String>,
     step: u8,
-    model_choice: Option<crate::ModelChoice>,
-    messages: Value,
-    response_schema: Option<Value>,
+    input: GenerationInput,
     max_output_bytes: usize,
-    max_output_tokens: Option<u32>,
     result: Option<std::result::Result<String, AnalysisFailure>>,
     deadline: u64,
     cleanup_deadline: u64,
@@ -96,6 +93,15 @@ impl Inference {
         if max_output_bytes == 0 || max_output_bytes > rintawa_execution_contracts::MAX_MESSAGE {
             return Err("invalid-request");
         }
+        let input = GenerationInput {
+            messages: Some(serde_json::from_value(messages).map_err(|_| "invalid-request")?),
+            messages_resource: None,
+            preset_revision: None,
+            model_choice: None,
+            max_output_tokens,
+            response_schema,
+        };
+        input.validate()?;
         let now = host::monotonic_millis().map_err(|_| "unavailable")?;
         let random: [u8; 16] = host::random_bytes(16)
             .map_err(|_| "unavailable")?
@@ -103,7 +109,7 @@ impl Inference {
             .map_err(|_| "unavailable")?;
         Ok(Self {
             owner,
-            model_choice: None,
+            input,
             finished: false,
             class,
             retry_at: 0,
@@ -111,10 +117,7 @@ impl Inference {
             query: None,
             token: None,
             step: 0,
-            messages,
-            response_schema,
             max_output_bytes,
-            max_output_tokens,
             result: None,
             deadline: now
                 .saturating_add(u64::from(crate::execution::MAX_REQUEST_TIMEOUT_MILLIS) + 10_000),
@@ -126,17 +129,44 @@ impl Inference {
     }
     /// Override the connection or model for this operation without changing defaults.
     pub fn with_model_choice(mut self, choice: Option<crate::ModelChoice>) -> Self {
-        self.model_choice = choice;
+        self.input.model_choice = choice;
         self
     }
-    fn query(&mut self, call: ProviderRequest) -> Result<Option<Value>> {
+    fn request(&self) -> Result<ProviderRequest> {
+        let signature = self.class.signature();
+        Ok(match self.step {
+            0 => ProviderRequest::Invoke {
+                run_id: self.run_id,
+                call_id: "inference".into(),
+                operation: signature.operation.into(),
+                input_schema: signature.input_schema.into(),
+                input: serde_json::to_value(&self.input).map_err(|_| "invalid-request")?,
+            },
+            1 | 3 => ProviderRequest::Status {
+                operation: self.token.clone().expect("pending operation"),
+                after: None,
+            },
+            2 => ProviderRequest::Cancel {
+                operation: self.token.clone().expect("pending operation"),
+                after: self.cursor.clone(),
+            },
+            _ => ProviderRequest::Release {
+                operation: self.token.clone().expect("pending operation"),
+            },
+        })
+    }
+
+    fn query(&mut self) -> Result<Option<Value>> {
         let exchange = match self.query.as_mut() {
             Some(exchange) => exchange,
             None => {
-                self.query = Exchange::begin(&self.owner, &call).map_err(|error| match error {
-                    CallError::InvalidRequest => "invalid-request",
-                    _ => "inference-unavailable",
-                })?;
+                self.query =
+                    Exchange::begin(&self.owner, &self.request()?).map_err(
+                        |error| match error {
+                            CallError::InvalidRequest => "invalid-request",
+                            _ => "inference-unavailable",
+                        },
+                    )?;
                 return Ok(None);
             }
         };
@@ -167,7 +197,11 @@ impl Inference {
             let reply: rintawa_execution_contracts::ProviderReply =
                 serde_json::from_value(value.clone()).map_err(|_| "invalid-inference-response")?;
             reply.validate().map_err(|_| "invalid-inference-response")?;
-            if reply.output_schema != crate::execution::INFERENCE {
+            if reply.output_schema != crate::execution::INFERENCE
+                || (reply.status == rintawa_execution_contracts::Status::Pending
+                    && self.token.is_some()
+                    && reply.operation != self.token)
+            {
                 return Err("invalid-inference-response");
             }
         }
@@ -233,27 +267,7 @@ impl Inference {
         if self.step == 1 && cancel && self.query.is_none() {
             self.step = 2;
         }
-        let call = match self.step {
-            0 => ProviderRequest::Invoke {
-                run_id: self.run_id,
-                call_id: "inference".into(),
-                operation: self.class.operation().into(),
-                input_schema: crate::execution::INFERENCE_INPUT.into(),
-                input: json!({"messages":self.messages,"modelChoice":self.model_choice,"maxOutputTokens":self.max_output_tokens,"responseSchema":self.response_schema}),
-            },
-            1 | 3 => ProviderRequest::Status {
-                operation: self.token.clone().expect("pending operation"),
-                after: None,
-            },
-            2 => ProviderRequest::Cancel {
-                operation: self.token.clone().expect("pending operation"),
-                after: self.cursor.clone(),
-            },
-            _ => ProviderRequest::Release {
-                operation: self.token.clone().expect("pending operation"),
-            },
-        };
-        let value = match self.query(call) {
+        let value = match self.query() {
             Ok(None) => return None,
             Ok(Some(v)) => v,
             Err(e) => {
@@ -298,8 +312,8 @@ impl Inference {
                     return Some(Err(AnalysisFailure::unknown("inference-outcome-unknown")));
                 };
                 self.token = Some(t.into());
-                self.messages = Value::Null;
-                self.response_schema = None;
+                self.input.messages = None;
+                self.input.response_schema = None;
                 self.step = if cancel { 2 } else { 1 };
             }
             1 => match value["status"].as_str() {

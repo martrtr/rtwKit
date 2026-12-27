@@ -831,11 +831,7 @@ impl State {
         if canonical != v {
             return Err("invalid-request");
         }
-        let who = Caller {
-            instance_id: p.instance_id.clone(),
-            component_id: p.component_id.clone(),
-            activation: p.activation,
-        };
+        let who = rintawa_domain_operations::caller(p);
         match &c {
             Call::GetEnrollmentPolicy {} => return enrollment::inspect(&Live),
             Call::GetCognition { character_id } => {
@@ -894,10 +890,11 @@ impl State {
                     .unwrap_or(json!({"status":"pending"})));
             }
             Call::Release { operation } => {
-                self.operations
-                    .status(operation, &who)
-                    .map_err(|_| "invalid-operation")?;
-                if let Some(w) = self.operations.work_mut(operation) {
+                if let Some(w) = self
+                    .operations
+                    .pending_mut(operation, &who)
+                    .map_err(|_| "invalid-operation")?
+                {
                     w.abandoned = true;
                 }
                 self.operations
@@ -1038,11 +1035,7 @@ impl State {
         if self.operations.pending_ids().into_iter().any(|token| {
             self.operations.work_mut(&token).is_some_and(|work| matches!(work.call, Call::BeginProcess { subscription_id, .. } if subscription_id == id))
         }) { return; }
-        let who = Caller {
-            instance_id: ctx.principal.instance_id.clone(),
-            component_id: ctx.principal.component_id.clone(),
-            activation: ctx.principal.activation,
-        };
+        let who = rintawa_domain_operations::caller(&ctx.principal);
         let Ok(admitted) = self.admit(
             Call::BeginProcess {
                 subscription_id: id,

@@ -16,15 +16,27 @@ const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const decimal = (v: unknown): v is string => typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v) && BigInt(v) <= 18446744073709551615n;
 function invalid(): never { throw new DomainError('execution-protocol-error'); }
 function report(v: unknown): ExecutionReport {
-  if (!record(v) || Object.keys(v).length !== 5 || !['pending', 'completed', 'failed', 'cancelled', 'partial', 'unknown'].includes(String(v.status)) || !Array.isArray(v.progress) || v.progress.length > 32 || !('result' in v) || !('error' in v) || !(v.next === null || decimal(v.next))) invalid();
+  if (!record(v) || typeof v.status !== 'string'
+    || !['pending', 'completed', 'failed', 'cancelled', 'partial', 'unknown'].includes(v.status)
+    || !Array.isArray(v.progress) || v.progress.length > 32 || !Object.hasOwn(v,'result')
+    || !(v.next === null || decimal(v.next))) invalid();
   let previous = -1n;
+  const progress: ExecutionProgress[] = [];
   for (const row of v.progress) {
-    if (!record(row) || Object.keys(row).length !== 5 || !decimal(row.sequence) || BigInt(row.sequence) <= previous || typeof row.callId !== 'string' || typeof row.kind !== 'string' || typeof row.schema !== 'string' || !('value' in row)) invalid();
+    if (!record(row) || !decimal(row.sequence) || BigInt(row.sequence) <= previous
+      || typeof row.callId !== 'string' || typeof row.kind !== 'string' || typeof row.schema !== 'string'
+      || !Object.hasOwn(row,'value')) invalid();
     previous = BigInt(row.sequence);
+    progress.push({sequence:row.sequence, callId:row.callId, kind:row.kind, schema:row.schema, value:row.value});
   }
-  if (v.next !== (v.progress.length ? v.progress.at(-1).sequence : null)) invalid();
-  if (v.error !== null && (!record(v.error) || Object.keys(v.error).length !== 2 || typeof v.error.code !== 'string' || v.error.code.length > 256 || !['not-started', 'partial', 'unknown'].includes(String(v.error.outcome)))) invalid();
-  return v as unknown as ExecutionReport;
+  if (v.next !== (progress.at(-1)?.sequence ?? null)) invalid();
+  let error: ExecutionReport['error'] = null;
+  if (v.error !== null) {
+    if (!record(v.error) || typeof v.error.code !== 'string' || !v.error.code || v.error.code.length > 256
+      || (v.error.outcome !== 'not-started' && v.error.outcome !== 'partial' && v.error.outcome !== 'unknown')) invalid();
+    error = {code:v.error.code, outcome:v.error.outcome};
+  }
+  return {status:v.status as ExecutionReport['status'], progress, next:v.next, result:v.result, error};
 }
 function stopped(signal?: AbortSignal): void { if (signal?.aborted) throw new DOMException('Run observation stopped', 'AbortError'); }
 async function pause(signal?: AbortSignal): Promise<void> {
@@ -72,7 +84,7 @@ export class ExecutionClient {
   async cancel(operation: ExecutionOperation): Promise<void> { await this.domain.request('cancel', { operation: operation.operation }); }
   async release(operation: ExecutionOperation): Promise<void> {
     // Existing bounded cleanup handling; this does not start/replay a run.
-    await this.domain.release({ operation: operation.operation, itemIds: [] });
+    await this.domain.release(operation);
   }
   /** Follows progress on a borrowed handle; the caller owns recovery and release. */
   async observe(operation: ExecutionOperation, signal?: AbortSignal, progress?: (row: ExecutionProgress) => void): Promise<ExecutionReport> {

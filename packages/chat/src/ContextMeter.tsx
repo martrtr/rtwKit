@@ -1,7 +1,7 @@
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useState } from 'react';
-import type { Caller, Client } from '@rintawa/bridge';
-import { DomainClient, observeResource } from '@rintawa/domain';
+import type { Client } from '@rintawa/bridge';
+import { selectedDomain, observeResource } from '@rintawa/domain';
 import { Dialog, Icon } from '@rintawa/ui';
 import { messageEstimate, validLimits, type Limits, type ReplyUsage } from './context-usage';
 
@@ -18,9 +18,8 @@ export function ContextMeter({ client, entries, draft, older, last, running, has
     if (!client) return;
     const watch = observeResource({ client, points: ['rintawa/ai/connections-changed/v1'],
       read: async signal => {
-        const owners = await client.request('runtime-context.selected-providers', { id: 'rintawa.inference.text', version: 2 }) as Caller[];
-        if (owners.length !== 1) return null;
-        const domain = new DomainClient({ query: (point, payload, abort) => client.queryPeer(point, payload, owners[0], abort) }, 'rintawa/inference/context/v1');
+        const domain = await selectedDomain(client, 'rintawa.inference.text', 'rintawa/inference/context/v1', 2);
+        if (!domain) return null;
         const value = await domain.request('context-meter', {}, signal);
         return validLimits(value) ? value : null;
       }, apply: setLimits, failed: () => setLimits(null) });

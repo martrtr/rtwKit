@@ -5,7 +5,103 @@ use rintawa_execution_contracts::{Failure, Outcome, ProviderReply, Status};
 pub const INFERENCE_INPUT: &str = "rintawa.inference.request@3";
 /// Output schema of the text inference operation.
 pub const INFERENCE: &str = "rintawa.inference.result@1";
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Wire input for generation, distinct from the downstream model adapter.
+/// A missing preset revision leaves the choice open. Explicit null pins no preset.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GenerationInput {
+    /// Inline prompt, exclusive with the resource below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<crate::InferenceMessage>>,
+    /// A temporary Host resource for a larger prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_resource: Option<PromptResource>,
+    /// Optional optimistic concurrency check.
+    #[serde(
+        default,
+        deserialize_with = "present_optional_revision",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub preset_revision: Option<Option<String>>,
+    /// Null follows the provider's default.
+    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+    pub model_choice: Option<crate::ModelChoice>,
+    /// Null follows the configured token ceiling.
+    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+    pub max_output_tokens: Option<u32>,
+    /// Null requests text, otherwise a bounded object schema.
+    #[serde(deserialize_with = "rintawa_execution_contracts::required_option")]
+    pub response_schema: Option<Value>,
+}
+
+/// A reference only. The Host still enforces resource ownership and access.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptResource {
+    /// Host-issued resource ID.
+    pub id: String,
+    /// Canonical decimal UTF-8 byte count.
+    pub size: String,
+    /// Must be application/json.
+    pub media_type: String,
+    /// Must be null or absent.
+    pub name: Option<String>,
+}
+fn present_optional_revision<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(d)?))
+}
+
+impl GenerationInput {
+    /// Validate before acquiring a resource, reading a credential or sending a request.
+    /// The provider must also enforce its own limits on the resolved prompt.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match (&self.messages, &self.messages_resource) {
+            (Some(messages), None) => {
+                crate::validate_messages(messages).map_err(|_| "invalid-request")?
+            }
+            (None, Some(resource)) => {
+                resource.byte_count()?;
+            }
+            _ => return Err("invalid-request"),
+        }
+        if self
+            .model_choice
+            .as_ref()
+            .is_some_and(|choice| !choice.valid())
+        {
+            return Err("invalid-model");
+        }
+        if self
+            .max_output_tokens
+            .is_some_and(|n| n == 0 || n > i32::MAX as u32)
+        {
+            return Err("invalid-output-token-limit");
+        }
+        if let Some(schema) = &self.response_schema {
+            crate::validate_response_schema(schema).map_err(|_| "invalid-response-schema")?;
+        }
+        Ok(())
+    }
+}
+
+impl PromptResource {
+    /// Check the wire metadata before a provider takes the temporary resource.
+    pub fn byte_count(&self) -> Result<u64, &'static str> {
+        rintawa_execution_contracts::decimal(&self.size)
+            .filter(|size| {
+                (1..=crate::MAX_PROMPT_RESOURCE_BYTES as u64).contains(size)
+                    && !self.id.is_empty()
+                    && self.media_type == "application/json"
+                    && self.name.is_none()
+            })
+            .ok_or("invalid-resource")
+    }
+}
 
 /// Explicit inference admission capability, selected by the caller's owner grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +112,16 @@ pub enum GenerationClass {
     Background,
 }
 impl GenerationClass {
+    /// The exact operation contract shared by clients and independent owners.
+    pub const fn signature(self) -> rintawa_execution_contracts::Signature<'static> {
+        rintawa_execution_contracts::Signature {
+            operation: self.operation(),
+            input_schema: INFERENCE_INPUT,
+            output_schema: INFERENCE,
+            effect: rintawa_execution_contracts::Effect::Effect,
+        }
+    }
+
     /// Operation within the existing execution-call inference descriptor.
     pub const fn operation(self) -> &'static str {
         match self {
@@ -137,6 +243,46 @@ pub fn terminal_analysis(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn independent_provider_can_read_the_wire_request_without_stock_provider_types() {
+        let mut request = serde_json::json!({"messages":[{"role":"user","content":"Hello"}],
+            "modelChoice":null,"responseSchema":null,"maxOutputTokens":null});
+        for revision in [None, Some(Value::Null), Some(Value::String("rev".into()))] {
+            if let Some(revision) = revision {
+                request["presetRevision"] = revision;
+            }
+            let input: GenerationInput = serde_json::from_value(request.clone()).unwrap();
+            input.validate().unwrap();
+            assert_eq!(serde_json::to_value(input).unwrap(), request);
+        }
+        request["messagesResource"] =
+            serde_json::json!({"id":"sample","size":"10","mediaType":"application/json"});
+        assert!(
+            serde_json::from_value::<GenerationInput>(request.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        request.as_object_mut().unwrap().remove("messages");
+        serde_json::from_value::<GenerationInput>(request.clone())
+            .unwrap()
+            .validate()
+            .unwrap();
+        request["unrecognizedConstraint"] = Value::Bool(true);
+        assert!(serde_json::from_value::<GenerationInput>(request).is_err());
+    }
+
+    #[test]
+    fn extra_diagnostics_do_not_change_terminal_analysis() {
+        let reply =
+            ProviderReply::completed(INFERENCE, serde_json::json!({"text":"OK"}), Value::Null);
+        let mut data = serde_json::to_value(reply).unwrap();
+        data["diagnostic"] = serde_json::json!({"latency":13});
+        assert_eq!(
+            terminal_analysis(serde_json::from_value(data).unwrap(), 32, false).unwrap(),
+            "OK"
+        );
+    }
     #[test]
     fn known_provider_rejection_keeps_cause_outcome_and_receipt() {
         for (code, outcome) in [

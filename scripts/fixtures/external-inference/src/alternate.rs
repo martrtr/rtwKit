@@ -10,12 +10,13 @@ use rintawa_guest_sdk::{
 };
 use rintawa_inference_contracts::{
     INFERENCE_CONTRACT_ID, INFERENCE_CONTRACT_VERSION,
-    execution::{INFERENCE, INFERENCE_INPUT},
+    execution::{GenerationClass, GenerationInput, INFERENCE},
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
 const TOKEN: &str = "alternate-operation";
+const INVALID_STREAM: &str = "changing-token";
 struct Provider;
 #[derive(Default)]
 struct State {
@@ -25,19 +26,31 @@ struct State {
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
 fn dispatch(bytes: &[u8]) -> Result<Value, &'static str> {
+    let signature = GenerationClass::Interactive.signature();
     let reply = match rintawa_execution_contracts::decode::<ProviderRequest>(bytes)? {
         ProviderRequest::Invoke {
             operation,
             input_schema,
             input,
             ..
-        } if operation == "generate" && input_schema == INFERENCE_INPUT => {
-            if input["messages"][0]["content"] == "immediate" {
+        } if operation == signature.operation && input_schema == signature.input_schema => {
+            let input: GenerationInput =
+                serde_json::from_value(input).map_err(|_| "invalid-request")?;
+            input.validate()?;
+            let messages = input.messages.ok_or("unsupported-resource")?;
+            if messages[0].content == "immediate" {
                 ProviderReply::completed(INFERENCE, json!({"text":"IMMEDIATE"}), Value::Null)
             } else {
                 ProviderReply {
                     status: Status::Pending,
-                    operation: Some(TOKEN.into()),
+                    operation: Some(
+                        if messages[0].content == "change-token" {
+                            INVALID_STREAM
+                        } else {
+                            TOKEN
+                        }
+                        .into(),
+                    ),
                     output_schema: INFERENCE.into(),
                     value: Value::Null,
                     error: None,
@@ -47,17 +60,29 @@ fn dispatch(bytes: &[u8]) -> Result<Value, &'static str> {
                 }
             }
         }
+        ProviderRequest::Status { operation, .. } if operation == INVALID_STREAM => ProviderReply {
+            status: Status::Pending,
+            operation: Some(TOKEN.into()),
+            output_schema: INFERENCE.into(),
+            value: json!({"text":"x"}),
+            error: None,
+            receipt: Value::Null,
+            progress: vec![],
+            next: Some("1".into()),
+        },
         ProviderRequest::Status { operation, .. } if operation == TOKEN => {
             ProviderReply::completed(INFERENCE, json!({"text":"ALTERNATE"}), Value::Null)
         }
         ProviderRequest::Cancel { operation, .. } | ProviderRequest::Release { operation }
-            if operation == TOKEN =>
+            if operation == TOKEN || operation == INVALID_STREAM =>
         {
             return Ok(Value::Null);
         }
         _ => return Err("unsupported-operation"),
     };
-    serde_json::to_value(reply).map_err(|_| "unavailable")
+    let mut value = serde_json::to_value(reply).map_err(|_| "unavailable")?;
+    value["diagnostics"] = json!({"providerKind":"external"});
+    Ok(value)
 }
 
 impl exports::rintawa::engine::guest::Guest for Provider {

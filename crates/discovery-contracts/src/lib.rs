@@ -8,7 +8,7 @@ pub const POINT: &str = "rintawa/discovery-contributor/v1";
 pub const CREATE: &str = "begin-ensure-discovered";
 pub const MAX_CONTRIBUTORS: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Descriptor {
     pub kind: String,
     pub label: String,
@@ -19,7 +19,6 @@ pub struct Descriptor {
     pub setup: Option<Setup>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Setup {
     pub guidance: String,
     pub fields: std::collections::BTreeMap<String, String>,
@@ -56,7 +55,6 @@ pub const ENRICH_POINT: &str = "rintawa/discovery-enricher/v1";
 pub const ENRICH: &str = "begin-ensure-enrichment";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Enricher {
     pub id: String,
     pub target: String,
@@ -127,13 +125,12 @@ pub fn valid_content(name: &str, description: &str) -> bool {
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Known {
     pub item_id: Uuid,
     pub name: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Page {
     pub items: Vec<Known>,
     pub next: Option<Uuid>,
@@ -187,6 +184,22 @@ pub mod introductions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_setup_metadata_never_implicitly_adds_editable_fields() {
+        let mut offer = serde_json::json!({"kind":"garden.plant","label":"Plant","editorLabel":"Planter",
+            "guidance":"Use the plant name","attachToScene":true,"color":"green",
+            "setup":{"fields":{"species":"Plant species"},"guidance":"Identify it","layout":"compact"}});
+        let descriptor: Descriptor = serde_json::from_value(offer.clone()).unwrap();
+        assert!(descriptor.valid());
+        assert!(
+            !descriptor
+                .setup
+                .unwrap()
+                .accepts(&[("layout".into(), "wide".into())].into())
+        );
+        offer["attachToScene"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Descriptor>(offer).is_err());
+    }
     #[test]
     fn contributor_request_is_named_entity_not_arbitrary_owner_mutation() {
         let item = Uuid::from_u128(1);

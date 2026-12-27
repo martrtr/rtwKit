@@ -2,7 +2,7 @@ use crate::providers::{Catalog, Config, Connection, Provider, TranslationPost};
 use crate::{Batch, Engine, parse_reply};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{http_request as http, preferences, registration, runtime_tasks, secrets};
-use rintawa_domain_operations::{Caller, Operations, guest_reply as replies};
+use rintawa_domain_operations::{Operations, guest_reply as replies};
 use rintawa_execution_contracts::{self as x, guest_admission as admission};
 use rintawa_guest_sdk::domain::{exports, rintawa};
 use rintawa_guest_sdk::{host, queries, runtime_context, transport};
@@ -366,11 +366,7 @@ impl State {
         p: &runtime_context::Principal,
         bytes: &[u8],
     ) -> Result<Value, &'static str> {
-        let who = Caller {
-            instance_id: p.instance_id.clone(),
-            component_id: p.component_id.clone(),
-            activation: p.activation,
-        };
+        let who = rintawa_domain_operations::caller(p);
         let ctx = runtime_context::current().map_err(|_| "unavailable")?;
         let settings = p.instance_id == ctx.principal.instance_id && p.component_id == "settings";
         let request: Request = x::decode(bytes)?;

@@ -106,13 +106,13 @@ pub enum Outcome {
     Unknown,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub code: String,
     pub outcome: Outcome,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CallResult {
     pub id: String,
     pub status: Status,
@@ -123,7 +123,7 @@ pub struct CallResult {
     pub receipt: Value,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub sequence: String,
     pub call_id: String,
@@ -132,7 +132,7 @@ pub struct Progress {
     pub value: Value,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub status: Status,
     pub progress: Vec<Progress>,
@@ -174,7 +174,7 @@ pub enum ProviderRequest {
     },
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderReply {
     pub status: Status,
     #[serde(deserialize_with = "crate::required_option")]
@@ -189,7 +189,7 @@ pub struct ProviderReply {
     pub next: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderProgress {
     pub kind: String,
     pub schema: String,
@@ -263,7 +263,7 @@ impl ProviderReply {
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct OperationDescriptor {
     pub operation: String,
     pub input_schema: String,
@@ -274,15 +274,35 @@ pub struct OperationDescriptor {
     pub limits: Value,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Descriptor {
     pub contract: String,
     pub operations: Vec<OperationDescriptor>,
 }
 
+/// Exact semantics of one operation. Descriptions are public metadata, not grants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signature<'a> {
+    pub operation: &'a str,
+    pub input_schema: &'a str,
+    pub output_schema: &'a str,
+    pub effect: crate::Effect,
+}
+impl OperationDescriptor {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            operation: &self.operation,
+            input_schema: &self.input_schema,
+            output_schema: &self.output_schema,
+            effect: self.effect,
+        }
+    }
+}
 impl Descriptor {
-    pub fn validate(&self) -> Result<(), &'static str> {
-        let mut seen = std::collections::BTreeSet::new();
+    /// Validate once per received descriptor before looking up any signatures.
+    /// Lookup never substitutes a different operation, schema major or effect.
+    pub fn index(&self) -> Result<OperationIndex<'_>, &'static str> {
+        let mut seen = std::collections::BTreeMap::new();
         if self.contract != "rintawa.execution-call@1"
             || self.operations.is_empty()
             || self.operations.len() > 32
@@ -291,7 +311,7 @@ impl Descriptor {
         }
         for op in &self.operations {
             if !crate::identifier(&op.operation)
-                || !seen.insert(&op.operation)
+                || seen.insert(op.operation.as_str(), op).is_some()
                 || !crate::schema(&op.input_schema)
                 || !crate::schema(&op.output_schema)
                 || op.examples.len() > 8
@@ -303,13 +323,93 @@ impl Descriptor {
             }
         }
         crate::encode(self)?;
-        Ok(())
+        Ok(OperationIndex(seen))
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.index().map(drop)
+    }
+}
+
+/// Borrowed from one validated description, never shared across activations.
+pub struct OperationIndex<'a>(std::collections::BTreeMap<&'a str, &'a OperationDescriptor>);
+impl<'a> OperationIndex<'a> {
+    pub fn resolve(&self, expected: Signature<'_>) -> Option<&'a OperationDescriptor> {
+        self.0
+            .get(expected.operation)
+            .copied()
+            .filter(|op| op.signature() == expected)
+    }
+
+    pub fn supports(&self, binding: &crate::CallBinding, operation: &str) -> bool {
+        binding.operations.iter().any(|name| name == operation)
+            && self
+                .resolve(Signature {
+                    operation,
+                    input_schema: &binding.input_schema,
+                    output_schema: &binding.output_schema,
+                    effect: binding.effect,
+                })
+                .is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independently_named_mechanic_accepts_hints_but_not_different_semantics() {
+        let bytes = br#"{"contract":"rintawa.execution-call@1","help":"Field guide","operations":[
+          {"operation":"sample","inputSchema":"garden.soil@2","outputSchema":"garden.summary@1",
+          "effect":"read","examples":[],"limits":{},"preconditions":[],"icon":"sprout"}]}"#;
+        let mut descriptor = crate::decode::<Descriptor>(bytes).unwrap();
+        let index = descriptor.index().unwrap();
+        let expected = Signature {
+            operation: "sample",
+            input_schema: "garden.soil@2",
+            output_schema: "garden.summary@1",
+            effect: crate::Effect::Read,
+        };
+        assert!(index.resolve(expected).is_some());
+        assert!(
+            index
+                .resolve(Signature {
+                    input_schema: "garden.soil@1",
+                    ..expected
+                })
+                .is_none()
+        );
+        assert!(
+            index
+                .resolve(Signature {
+                    output_schema: "garden.summary@2",
+                    ..expected
+                })
+                .is_none()
+        );
+        assert!(
+            index
+                .resolve(Signature {
+                    effect: crate::Effect::Effect,
+                    ..expected
+                })
+                .is_none()
+        );
+        descriptor.operations.push(descriptor.operations[0].clone());
+        assert!(descriptor.index().is_err());
+        assert!(
+            crate::decode::<ExecutionRequest>(
+                br#"{"method":"cancel","operation":"abc","force":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            crate::decode::<Descriptor>(
+                br#"{"contract":"rintawa.execution-call@1","operations":[],"hint":1,"hint":2}"#
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn execution_begin_requires_exact_operation_and_recover_has_no_mutation_input() {
         assert!(crate::decode::<ExecutionRequest>(br#"{"method":"begin","profileId":"00000000-0000-0000-0000-000000000001","inputSchema":"example@1","input":null}"#).is_err());

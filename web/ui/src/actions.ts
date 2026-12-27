@@ -1,7 +1,8 @@
 /** Descriptions are inert. Peer invocation never broadcasts captured context. */
+import { claimsAuthority } from './offers.ts';
 import type { Caller, Client } from '@rintawa/bridge';
-import { viewState, parseUniqueJson } from '@rintawa/bridge';
-import { DomainClient, DomainError } from '@rintawa/domain';
+import { viewState } from '@rintawa/bridge';
+import { describePeers, DomainClient, DomainError } from '@rintawa/domain';
 import { MAX_DRAFT_BYTES, selection, type DraftContext, type DraftProposal, type Selection } from './drafts.ts';
 type ActionTarget = { key: string; id: string; label: string; order: number; point: string; provider: Caller };
 export type MessageAction = ActionTarget & { kind: 'message' };
@@ -18,26 +19,19 @@ const point = (v: unknown): v is string => typeof v === 'string' && v.length <= 
 function discover(client: Client, kind: 'message', signal?: AbortSignal): Promise<Discovered<MessageAction>>;
 function discover(client: Client, kind: 'draft', signal?: AbortSignal): Promise<Discovered<DraftAction>>;
 async function discover(client: Client, kind: Action['kind'], signal?: AbortSignal): Promise<Discovered<Action>> {
-  const replies = await client.querySourced(kind === 'draft' ? 'rintawa/chat/composer-context-actions/v1' : 'rintawa/chat/message-actions/v2', new TextEncoder().encode('{"method":"describe"}'), signal);
-  const items: Action[] = [], seen = new Set<string>(), duplicate = new Set<string>(); let rejected = 0;
-  for (const reply of replies) {
-    const owner = JSON.stringify([reply.provider.instanceId, reply.provider.componentId, reply.provider.activation]);
-    if (seen.has(owner)) { duplicate.add(owner); rejected++; continue; } seen.add(owner);
-    try {
-      if (reply.payload.length > 65536) throw Error();
-      const data: unknown = parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(reply.payload));
-      if (!object(data) || Object.keys(data).sort().join(',') !== 'actionPoint,actions' || !point(data.actionPoint) || !Array.isArray(data.actions) || data.actions.length > 16) throw Error();
-      const local = new Set<string>(), next: Action[] = [];
-      for (const value of data.actions) {
-        if (!object(value) || Object.keys(value).sort().join(',') !== (kind === 'draft' ? 'id,label,order,shareText' : 'id,label,order') || !identifier(value.id) || local.has(value.id) || typeof value.label !== 'string' || !value.label.trim() || bytes(value.label) > 128 || !Number.isInteger(value.order) || Math.abs(value.order as number) > 1000 || kind === 'draft' && typeof value.shareText !== 'boolean') throw Error();
-        local.add(value.id);
-        const target = { key: `${owner}/${value.id}`, id: value.id, label: value.label, order: value.order as number, point: data.actionPoint, provider: { ...reply.provider } };
-        next.push(kind === 'draft' ? { ...target, kind, shareText: value.shareText as boolean } : { ...target, kind });
-      }
-      items.push(...next);
-    } catch { rejected++; }
-  }
-  return { items: items.filter(item => !duplicate.has(JSON.stringify([item.provider.instanceId, item.provider.componentId, item.provider.activation]))).sort((a, b) => a.order - b.order || a.label.localeCompare(b.label) || a.key.localeCompare(b.key)), rejected };
+  const endpoint = kind === 'draft' ? 'rintawa/chat/composer-context-actions/v1' : 'rintawa/chat/message-actions/v2';
+  const { items, rejected } = await describePeers(client, endpoint, (data, provider, owner) => {
+    if (!object(data) || claimsAuthority(data) || !point(data.actionPoint) || !Array.isArray(data.actions) || data.actions.length > 16) throw Error();
+    const local = new Set<string>(), next: Action[] = [];
+    for (const value of data.actions) {
+      if (!object(value) || claimsAuthority(value) || (kind === 'message' && value.shareText !== undefined) || !identifier(value.id) || local.has(value.id) || typeof value.label !== 'string' || !value.label.trim() || bytes(value.label) > 128 || !Number.isInteger(value.order) || Math.abs(value.order as number) > 1000 || kind === 'draft' && typeof value.shareText !== 'boolean') throw Error();
+      local.add(value.id);
+      const target = { key: `${owner}/${value.id}`, id: value.id, label: value.label, order: value.order as number, point: data.actionPoint, provider };
+      next.push(kind === 'draft' ? { ...target, kind, shareText: value.shareText as boolean } : { ...target, kind });
+    }
+    return next;
+  }, signal);
+  return { items: items.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label) || a.key.localeCompare(b.key)), rejected };
 }
 export const messageActions = (client: Client, signal?: AbortSignal) => discover(client, 'message', signal);
 export const composerActions = (client: Client, signal?: AbortSignal) => discover(client, 'draft', signal);
@@ -52,34 +46,14 @@ function result(value: unknown): Result {
   return value as Result;
 }
 async function invoke(client: Client, action: ActionTarget, args: Record<string, unknown>, signal: AbortSignal): Promise<Result> {
-  const domain = new DomainClient({ query: async (point, payload, stop) => {
-    const replies = await client.queryPeer(point, payload, action.provider, stop);
-    if (replies.length === 1 && replies[0].length <= 65536) {
-      let envelope: unknown;
-      try { envelope = parseUniqueJson(new TextDecoder('utf-8',{fatal:true}).decode(replies[0])); } catch { throw new DomainError('protocol-error'); }
-      if (object(envelope) && envelope.ok === false) {
-        if (!object(envelope.error) || typeof envelope.error.code !== 'string' || Object.keys(envelope).sort().join(',') !== 'error,ok') throw new DomainError('protocol-error');
-        const outcome = envelope.error.outcome;
-        throw new DomainError(envelope.error.code, outcome === 'not-started' || outcome === 'partial' ? outcome : 'unknown');
-      }
-    }
-    return replies;
-  } }, action.point);
-  let operation: string | undefined;
-  const deadline = performance.now() + 30000;
-  try {
-    let value = result(await domain.request('invoke', { actionId: action.id, ...args }, signal));
-    while (value.status === 'pending') {
-      if (operation && value.operation !== operation) throw new DomainError('protocol-error');
-      operation = value.operation;
-      if (signal.aborted) throw new DOMException('Action observation closed', 'AbortError');
-      if (performance.now() >= deadline) throw new DomainError('action-outcome-unknown');
-      await new Promise(resolve => setTimeout(resolve, 80));
-      value = result(await domain.request('status', { operation }, signal));
-    }
-    if (value.status === 'failed') throw new DomainError(value.reason!, value.outcome ?? 'unknown');
-    return value;
-  } finally { if (operation) void domain.release({ operation, itemIds: [] }).catch(() => {}); }
+  const domain = DomainClient.forPeer(client, action.point, action.provider, 'unknown');
+  const started = result(await domain.request('invoke', { actionId: action.id, ...args }, signal));
+  const value = started.status !== 'pending' ? started : await domain.follow<Result>(started.operation!, snapshot => {
+    const state = result(snapshot);
+    return state.status === 'pending' ? {done:false} : {done:true, value:state};
+  }, 30000, signal, 80);
+  if (value.status === 'failed') throw new DomainError(value.reason!, value.outcome ?? 'unknown');
+  return value;
 }
 export async function invokeMessageAction(client: Client, action: MessageAction, context: MessageContext, signal: AbortSignal): Promise<string> {
   if (!uuid(context.conversationId) || !uuid(context.entryId) || !uuid(context.messageId) || !revision(context.expectedRevision) || !revision(context.conversationRevision) || context.sourceFormat !== 'rintawa.chat.source@4' || !uuid(context.sourceHeadEntryId)) throw new DomainError('invalid-request', 'not-started');
@@ -92,12 +66,12 @@ export async function composerApplicability(client: Client, actions: DraftAction
   for (const group of groups.values()) {
     const first = group[0];
     try {
-    const domain = new DomainClient({ query: (point, payload, stop) => client.queryPeer(point, payload, first.provider, stop) }, first.point);
+    const domain = DomainClient.forPeer(client, first.point, first.provider);
     const value = await domain.request<{ items: { id: string; enabled: boolean; reason: string | null }[] }>('applicable', { actions: group.map(a => a.id), context }, signal);
-    if (!object(value) || Object.keys(value).join(',') !== 'items' || !Array.isArray(value.items) || value.items.length > 16) throw new DomainError('protocol-error');
+    if (!object(value) || !Array.isArray(value.items) || value.items.length > 16) throw new DomainError('protocol-error');
     const seen = new Set<string>();
     for (const row of value.items) {
-      if (!object(row) || Object.keys(row).sort().join(',') !== 'enabled,id,reason' || !group.some(a => a.id === row.id) || seen.has(row.id) || typeof row.enabled !== 'boolean' || row.reason !== null && (typeof row.reason !== 'string' || bytes(row.reason) > 512)) throw new DomainError('protocol-error');
+      if (!object(row) || !group.some(a => a.id === row.id) || seen.has(row.id) || typeof row.enabled !== 'boolean' || row.reason !== null && (typeof row.reason !== 'string' || bytes(row.reason) > 512)) throw new DomainError('protocol-error');
       seen.add(row.id); result.set(group.find(a => a.id === row.id)!.key, row.enabled);
     }
     } catch (error) {

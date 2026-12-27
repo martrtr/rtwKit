@@ -25,7 +25,7 @@ function App(){
   if(!current.worldId)return;setWorld(true);
   const owner=await client.request('runtime-context.resolve-provider',{id:'rintawa.execution',version:3,instanceId:current.principal.instanceId,componentId:'backend'})as Caller|null;
   if(!owner)throw Error('Execution unavailable');
-  domain.current=new DomainClient({query:(point,payload,signal)=>client.queryPeer(point,payload,owner,signal)},'rintawa/execution-settings/v1');await load();
+  domain.current=DomainClient.forPeer(client,'rintawa/execution-settings/v1',owner);await load();
  }).catch(e=>{if(alive.current)setError(e.message);}).finally(()=>{if(alive.current)setBusy(false);});return()=>{alive.current=false;bridge.current?.dispose();};},[]);
  const save=async(profile:Profile)=>{
   if(!domain.current)return;setBusy(true);setError('');setNotice('');let operation;let terminal=false;
