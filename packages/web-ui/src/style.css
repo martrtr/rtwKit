@@ -10,11 +10,17 @@
 .view-surface { position:relative;min-width:0;min-height:0;height:100%;width:100%;flex:1; }
 .frame-container,.frame-container iframe { height:100%;width:100%;display:block; }
 .frame-container { position:relative; }
-/* Order the backdrop between the shell and the active frame. Its own modal
-   backdrop covers the frame, so no pixel is darkened twice. */
+/* The shell blurs the surrounding UI. The native dialog blurs the panel
+   and paints the theme scrim once across the entire viewport. */
+iframe:popover-open {
+  position:fixed!important;inset:0!important;width:100%!important;height:100%!important;
+  margin:0;padding:0;border:0;background:transparent;pointer-events:auto;
+}
+iframe:popover-open::backdrop { background:transparent;backdrop-filter:var(--orbit-blur) }
+/* Custom panels can also request just dimming. */
 .home-page:has(iframe[data-modal])::after{
   content:"";position:fixed;inset:0;z-index:4;pointer-events:none;
-  background:var(--orbit-scrim);backdrop-filter:var(--orbit-blur)
+  background:var(--orbit-scrim)
 }
 .home-page .frame-container>iframe[data-modal]{position:relative;z-index:5}
 .home-page .rtw-view-slot:has(>iframe[data-modal]){z-index:5!important}
@@ -92,19 +98,37 @@ button.shell-progress{pointer-events:auto}
 .home-page,.welcome{display:flex;flex-direction:column;min-height:0;height:100%;overflow:hidden}
 .home-topbar,.welcome>header{display:flex;align-items:center;gap:14px;justify-content:space-between;flex-shrink:0}
 .home-topbar,.welcome>header{padding:16px clamp(16px,4vw,80px)}
-.home-topbar{display:grid;grid-template-columns:1fr minmax(30%,54%) 1fr;min-height:86px}
-.orbit-brand,.home-button,.home-apps,.home-apps button,.orbit-avatar,.rail-button.utility{display:flex;align-items:center;justify-content:center;gap:10px;color:inherit;border:none;background:none;font:inherit}
-.orbit-brand{justify-content:flex-start;gap:16px}
-.orbit-brand button,.home-apps button,.rail-button.utility{cursor:pointer;flex:none}
-.orbit-brand .home-button{font-size:clamp(22px,2vw,34px);font-weight:830;letter-spacing:-.06em;border-left:1px solid var(--rtw-border-strong);padding-left:16px}
-.home-button .rtw-logo{height:1.2em;width:1.2em}
+.welcome>header{justify-content:flex-end}
+.home-topbar{display:grid;grid-template-columns:minmax(64px,1fr) minmax(0,max-content) minmax(max-content,1fr);min-height:86px}
+.profile-link,.global-search{
+  display:flex;align-items:center;gap:10px;border:0;background:transparent;color:inherit;
+  font:inherit;font-weight:650;border-radius:32px;cursor:pointer;padding:0;min-width:0;
+}
+.profile-link{justify-self:start;max-width:100%;padding-right:12px;font-size:18px;letter-spacing:-.025em}
+.profile-link .orbit-avatar{flex:none}
+.profile-link span:last-child,.global-search span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.profile-link:hover{background:var(--orbit-soft)}
+.home-topbar .world-actions{
+  justify-self:end;gap:4px;padding:4px;background:var(--orbit-soft);border-radius:32px;
+}
+.home-topbar .world-actions>button{
+  display:inline-flex;justify-content:center;align-items:center;flex:none;
+  width:42px;height:42px;padding:0;background:transparent;border-radius:50%;color:inherit;
+}
+.home-topbar .world-actions>.update-indicator{
+  color:var(--rtw-on-accent);background:var(--rtw-accent);border-radius:28px;
+  width:auto;min-width:42px;gap:4px;padding:0 12px;
+}
+.home-topbar .world-actions>button:hover:enabled{background:var(--rtw-selected);color:var(--rtw-selected-text)}
+.global-search span{display:none}
+.home-button,.home-apps,.home-apps button,.orbit-avatar,.rail-button.utility{display:flex;align-items:center;justify-content:center;gap:10px;color:inherit;border:none;background:none;font:inherit}
+.home-apps button,.rail-button.utility{cursor:pointer;flex:none}
 .orbit-avatar,.rail-button.utility{border-radius:50%;background:var(--rtw-selected);color:var(--rtw-selected-text);padding:0;width:44px;height:44px;overflow:hidden}
 .orbit-avatar img{width:100%;height:100%;object-fit:cover}
 .home-apps{min-width:0;overflow-x:auto;justify-content:safe center;gap:5px;padding:4px}
 .home-apps button{border-radius:30px;background:var(--rtw-hover);font-weight:650;padding:14px 18px;transition:background-color .18s,color .18s}
 .home-apps button:hover{background:var(--rtw-selected)}
 .home-apps [aria-current=page]{background:var(--rtw-accent)!important;color:var(--rtw-on-accent)}
-.home-topbar .world-actions{justify-content:flex-end;gap:6px}
 .world-topbar .home-button{transform:rotate(180deg);background:var(--rtw-hover);border-radius:50%;cursor:pointer}
 .profile-form{display:grid;gap:18px;margin-block:12px}
 .profile-form p{margin:0;color:var(--rtw-muted);line-height:1.5}
@@ -115,27 +139,30 @@ button.shell-progress{pointer-events:auto}
 .profile-photo input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .profile-photo label:focus-within{outline:2px solid var(--rtw-accent)}
 .profile-form .rtw-input{display:block;width:100%;margin-top:6px;padding:14px;background:var(--rtw-hover)}
-.welcome>header strong{font-size:26px;letter-spacing:-.06em}
 .welcome h1{margin:0 0 14px;font-size:clamp(30px,3vw,50px);line-height:1.06;letter-spacing:-.05em}
 .profile-planet{width:100%;aspect-ratio:1;cursor:grab;touch-action:none}
 .profile-planet canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 .welcome :is(.rtw-button,.rtw-input){padding:12px 18px}
-@media(max-width:980px){.orbit-brand .home-button{font-size:0;border:none;padding:0}.orbit-brand .home-button .rtw-logo{width:36px;height:36px}.home-apps button{padding:12px 14px}}
 @media(max-width:760px){
-.home-topbar{grid-template-columns:repeat(2,38px) minmax(0,1fr) auto minmax(0,1fr) repeat(2,38px);gap:0}
+.home-topbar{display:flex;gap:10px}
+.profile-link{padding:0}
+.profile-link span:last-child{display:none}
+.home-topbar .world-actions{flex:1;min-width:0;background:transparent;gap:4px;padding:0}
+.home-topbar .world-actions>button{width:40px;height:40px}
+.home-topbar .world-actions>.global-search{
+  flex:1;min-width:40px;justify-content:start;padding:0 11px;gap:8px;container:top-search / inline-size;
+  background:var(--orbit-soft);border-radius:28px;color:var(--orbit-secondary);
+}
+.global-search svg{flex:none;width:18px}
+.global-search span{display:block;font-weight:520}
+@container top-search (max-width:78px) {
+  .global-search span{display:none}
+  .global-search svg{margin-inline:auto}
+}
+.home-topbar .world-actions>.update-indicator{padding:0 9px}
 .home-apps{position:absolute;bottom:0;left:0;right:0;padding:8px 10px calc(10px + env(safe-area-inset-bottom));background:var(--rtw-background);z-index:3}
 .home-page{padding-bottom:calc(82px + env(safe-area-inset-bottom))}
 .home-apps button{flex-direction:column;flex:1 0 auto;gap:4px;font-size:12px;padding:8px 16px;border-radius:24px}
-.home-topbar :is(.orbit-brand,.world-actions){display:contents}
-.home-topbar :is(.orbit-brand,.world-actions)>button{grid-row:1;justify-self:center}
-.home-topbar .orbit-avatar{grid-column:1}
-.home-topbar .orbit-brand .home-button{grid-column:4;padding:0;border:none}
-.home-topbar .world-actions>.icon-button{grid-column:6}
-.home-topbar .world-actions>.global-search{grid-column:2}
-.home-topbar .world-actions>.icon-button:last-of-type{grid-column:7}
-.home-topbar .world-actions>.rail-button{grid-column:6}
-.home-topbar .world-actions>.rail-button~.icon-button:not(:last-of-type){grid-column:5;justify-self:end}
-.home-topbar .world-actions>.update-indicator{grid-column:3;justify-self:start;font-size:0;gap:0;width:36px;padding:0}
 .orbit-avatar,.rail-button.utility{width:36px;height:36px}
 .welcome>header{padding:10px 14px}
 }
@@ -197,7 +224,6 @@ button.shell-progress{pointer-events:auto}
  .world-topbar .world-sections button{width:50px;padding:0}
 }
 @media(max-width:430px){.world-topbar .world-title img{display:none}}
-.welcome>header strong{display:flex;gap:10px;align-items:center}
 .welcome .rtw-logo{width:34px;height:34px}
 .setup-fields h1{font-size:clamp(28px,3.2vw,45px)}
 @media(max-width:850px){
@@ -205,19 +231,12 @@ button.shell-progress{pointer-events:auto}
 
 .home-topbar,.welcome>header{height:clamp(84px,11vh,114px);min-height:0;padding:0 var(--gutter)}
 .home-page,.welcome{animation:orbit-boot .55s ease-out .18s backwards}
-.orbit-brand{gap:18px}
-.orbit-brand .home-button,.welcome>header strong{font-size:clamp(26px,2.36vw,40px);letter-spacing:-.062em;font-weight:880;gap:8px;line-height:1.42}
-.orbit-brand .home-button{padding:0 0 0 17px}
-.orbit-brand .home-button .rtw-logo,.welcome .rtw-logo{width:1.35em;height:1.35em}
 .orbit-avatar{color:var(--rtw-accent)}
-.orbit-brand button:hover{scale:1.03}
 .home-apps{gap:4px}
 .home-apps button{border-radius:10px;font-weight:620;gap:9px;padding:0 clamp(17px,1.85vw,32px);height:54px;background:var(--orbit-soft);transition:scale .24s var(--pop),background-color .22s,color .22s,border-radius .24s var(--ease)}
 .home-apps button:first-child{border-radius:30px 10px 10px 30px}
 .home-apps button:last-child{border-radius:10px 30px 30px 10px}
 .home-apps button[aria-current=page]{border-radius:32px}
-.home-topbar .world-actions{gap:0}
-.home-topbar .icon-button{width:44px;height:44px;border-radius:50%}
 .home-page>.view-surface{min-height:0}
 @media(min-width:601px){
  .rtw-dialog:has(.world-create,.template-picker,.search-results){width:min(580px,94vw)}
@@ -276,26 +295,24 @@ button.shell-progress{pointer-events:auto}
  .world-topbar .world-sections button:not(.rtw-button){height:48px}
  .world-title strong{font-size:18px}
 }
-@media(max-width:960px){.orbit-brand .home-button{font-size:23px}.orbit-brand{gap:9px}.home-apps button{padding:0 13px}}
-@media(min-width:761px) and (max-width:930px){.orbit-brand .home-button{font-size:0}.orbit-brand .home-button .rtw-logo{height:36px;width:36px}}
+@media(max-width:960px){.home-apps button{padding:0 13px}}
 @media(max-width:760px){
  .home-topbar,.welcome>header{height:69px}
  .home-page{padding-bottom:calc(79px + env(safe-area-inset-bottom))}
- .orbit-brand .home-button,.welcome>header strong{font-size:25px}
  .home-apps{padding:6px 12px calc(11px + env(safe-area-inset-bottom))}
  .home-apps button{height:60px;gap:3px;flex:1;padding:0 4px}
  .home-apps svg{width:22px;height:22px}
- .home-topbar .world-actions>.icon-button{width:36px}
  .world-create .cover-choice{gap:7px}
 }
 
-@media(max-width:400px){
- .home-topbar:has(.update-indicator,.rail-button~.icon-button:not(:last-of-type)) .home-button{font-size:0;gap:0}
- .home-topbar .orbit-brand .home-button .rtw-logo{width:30px;height:30px}
+@media(min-width:761px) and (max-width:1050px){
+  .home-topbar{grid-template-columns:minmax(64px,1fr) minmax(0,auto) max-content}
+  .home-topbar .world-actions{gap:1px}
+  .home-topbar .world-actions>button{width:38px;height:38px}
 }
-@media(max-width:325px){
- .home-topbar{padding-inline:6px;grid-template-columns:repeat(2,36px) minmax(0,1fr) auto minmax(0,1fr) repeat(2,36px)}
- .orbit-brand .home-button{font-size:21px;gap:5px}
+@media(max-width:400px){
+  .home-page .home-topbar{padding-inline:10px;gap:6px}
+  .home-topbar .world-actions{gap:2px}
 }
 
 .setup-fields h1{font-size:clamp(34px,3.25vw,46px);line-height:1.06;letter-spacing:-.05em;text-wrap:balance}
@@ -303,7 +320,6 @@ button.shell-progress{pointer-events:auto}
 .profile-photo:has(small) .orbit-avatar{grid-row:span 2}
 .profile-photo small{align-self:start;color:var(--orbit-secondary)}
 .profile-photo:has(small) label{align-self:end}
-.orbit-brand .home-button .rtw-logo,.welcome .rtw-logo{height:1.18em;width:1.18em}
 @media(max-width:850px){
  .setup-fields h1{font-size:30px}
 }
@@ -320,23 +336,15 @@ button.shell-progress{pointer-events:auto}
 .step-trail span::before{content:'';display:block;height:6px;margin-bottom:9px;border-radius:10px;background:var(--rtw-hover)}
 .step-trail span[data-done=true]::before{background:currentColor}
 .setup-card .view-surface{overflow:hidden;min-width:0}
-.first-world{align-content:start}
-.first-world:has(.world-create){padding-inline:0}
-.first-world .world-create{gap:12px}
-.first-world .world-create textarea{min-height:64px}
-.first-world h1{margin:0 0 16px}
-.first-world .orbit-row{background:var(--rtw-background)}
-.first-world .world-create footer{display:flex;justify-content:end;padding-bottom:2px}
 .template-picker .orbit-group>.orbit-row:first-of-type{border-start-start-radius:24px;border-start-end-radius:24px}
 .template-picker progress{width:100%;accent-color:var(--rtw-accent)}
 .template-picker .orbit-row b{white-space:normal;overflow-wrap:anywhere}
-.first-world small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 @media(max-width:960px){
  .setup-layout{grid-template-columns:minmax(0,660px);justify-content:center;grid-template-rows:minmax(0,16dvh) minmax(0,1fr);gap:8px;padding:4px 14px 14px}
  .setup-layout .profile-planet{width:16dvh}
  .setup-card{height:100%;border-radius:30px;padding:16px;gap:12px}
- .setup-layout:has(.setup-card>.view-surface,.first-world){grid-template-rows:minmax(0,1fr)}
- .setup-layout:has(.setup-card>.view-surface,.first-world) .profile-planet{display:none}
+ .setup-layout:has(.setup-card>.view-surface){grid-template-rows:minmax(0,1fr)}
+ .setup-layout:has(.setup-card>.view-surface) .profile-planet{display:none}
  .step-trail span{font-size:12px}
  .welcome .rtw-button{padding:8px 13px}
 }

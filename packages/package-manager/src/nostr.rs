@@ -26,6 +26,11 @@ pub fn content(installed: &Items, likes: &Items) -> String {
     json!({"installed":installed,"likes":likes}).to_string()
 }
 
+pub fn author(secret: &[u8]) -> Option<String> {
+    let key = SigningKey::from_bytes(secret).ok()?;
+    Some(hex::encode(key.verifying_key().to_bytes()))
+}
+
 pub struct Publication {
     pub id: String,
     pub message: String,
@@ -113,9 +118,13 @@ impl Tally {
             .insert(pk.to_owned(), (seconds, id.to_owned(), data.likes));
         Some(())
     }
-    pub fn counts(self) -> BTreeMap<String, usize> {
+    // The relay may still carry our previous reaction. Only count peers here.
+    pub fn counts(self, local: Option<&str>) -> BTreeMap<String, usize> {
         let mut result = BTreeMap::new();
-        for (_, _, likes) in self.events.into_values() {
+        for (author, (_, _, likes)) in self.events {
+            if Some(author.as_str()) == local {
+                continue;
+            }
             for id in likes {
                 *result.entry(id).or_default() += 1;
             }
@@ -198,7 +207,14 @@ mod tests {
         tally.record(&event(2, 4, true), 5).unwrap();
         tally.record(&event(3, 4, false), 5).unwrap();
         assert!(tally.record(&event(2, 4, true), 5).is_none());
-        assert_eq!(tally.counts()["a/item"], 1);
+        let local = author(&[3; 32]).unwrap();
+        assert_eq!(local, first["pubkey"]);
+        let mut other = Tally::default();
+        other.record(&first, 5).unwrap();
+        assert_eq!(other.counts(None)["a/item"], 1);
+        tally.record(&event(4, 5, true), 5).unwrap();
+        let peers = tally.counts(Some(&local));
+        assert_eq!(peers["a/item"], 1, "only the other active voter counts");
     }
     #[test]
     fn malformed_receipts_fail_closed() {

@@ -3,6 +3,7 @@ import { ASSET_READ_CHUNK_BYTES, decodeBytes, type AssetRef } from '@rintawa/bri
 export { MAX_ASSET_BYTES } from '@rintawa/bridge';
 export type AssetClient = { request(method: string, args: Record<string, unknown>): Promise<unknown> };
 // Persisted originals can be much larger than a sensible automatic preview.
+export const IMAGE_TYPES = ['image/png','image/jpeg','image/webp','image/gif','image/avif'];
 export const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
 export const MAX_PREVIEW_PIXELS = 64 * 1024 * 1024;
 type Entry = { users: number; promise: Promise<string>; url?: string; blob?: Blob };
@@ -20,7 +21,7 @@ export function acquireImage(client: AssetClient, reference: AssetRef): { url: P
     const created: Entry = { users: 1, promise: Promise.resolve('') };
     created.promise = (async () => {
       const size = Number(reference.size);
-      if (!['image/png','image/jpeg','image/webp','image/gif','image/avif'].includes(reference.mediaType) || !Number.isSafeInteger(size) || size <= 0 || size > MAX_PREVIEW_BYTES) throw Error('Invalid image');
+      if (!IMAGE_TYPES.includes(reference.mediaType) || !Number.isSafeInteger(size) || size <= 0 || size > MAX_PREVIEW_BYTES) throw Error('Invalid image');
       const handle = await client.request('asset-store.open-asset', { reference });
       const chunks: Uint8Array<ArrayBuffer>[] = []; let offset = 0;
       try {

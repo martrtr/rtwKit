@@ -1,15 +1,63 @@
 // Interactive artwork and physics from Rintawa-Logo.html. The host supplies the centre and hit surface.
 export function mountLogo(canvas){
+  return animateLogo(canvas, null);
+}
+
+// The illustration uses the generator's flat SVG and the real pointer solver.
+// Its coordinates are in the 512-unit logo viewBox; the hand is in CSS pixels.
+export function mountGesture(root) {
+  const svg = root.querySelector('.rtw-logo');
+  const disc = svg.querySelector('g');
+  const path = svg.querySelector(':scope > path');
+  const target = root.querySelector('.mini-target');
+  const hand = root.querySelector('.finger');
+  const original = path.getAttribute('d');
+  const coordinates = [...original.matchAll(/(-?[\d.]+)[ ,](-?[\d.]+)/g)].map(([,x,y])=>{
+    const dx=(Number(x)-224)/210, dy=(Number(y)-286)/210;
+    const i=(Math.round(Math.atan2(dy,dx)*2/Math.PI)+4)%4;
+    const a=i*Math.PI/2, c=Math.cos(a), s=Math.sin(a);
+    return [i,dx*c+dy*s,dy*c-dx*s];
+  });
+  // A panel can mount while its iframe is still hidden.
+  const scale = parseFloat(getComputedStyle(svg).width)/512;
+  const left = parseFloat(getComputedStyle(svg).left);
+  const demo = {
+    get hidden(){return !root.clientWidth},
+    get x(){return (root.clientWidth/2 + 7 - left)/scale},
+    get y(){return (target.offsetTop + target.offsetHeight/2 - 3)/scale},
+    draw(dx,dy,point) {
+      disc.setAttribute('transform','translate('+dx+' '+dy+')');
+      const points=coordinates.map(args=>point(...args).map(n=>n.toFixed(2)).join(' '));
+      path.setAttribute('d','M'+points[0]+' C'+points.slice(1).join(' ')+'Z');
+    },
+    hand(x,y,opacity,held) {
+      hand.style.transform='translate('+(left+x*scale-6)+'px,'+(y*scale-4)+'px) rotate(-24deg) scale('+(held ? .84 : 1)+')';
+      hand.style.opacity=opacity;
+      target.classList.toggle('visible',held);
+      target.classList.toggle('target',held && y*scale>=target.offsetTop);
+    }
+  };
+  const logo=animateLogo(null,demo);
+  return ()=>{logo.stop();path.setAttribute('d',original);disc.removeAttribute('transform')};
+}
+
+function animateLogo(canvas,demo){
     'use strict';
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas?.getContext('2d');
     const { PI, sin, cos, hypot, abs, min, max } = Math,
       TAU = 2 * PI;
     // Five bands from the lit rim to the shadow, then the star.
-    const style = getComputedStyle(document.documentElement)
-    const accent = style.getPropertyValue('--rtw-accent').trim() || '#5634da'
-    const tint = style.getPropertyValue('--rtw-tint').trim() || '#e6dfff'
-    const palette=[.12,.36,.63,.88,1].map((part,i)=>i===4?'color-mix(in srgb, '+accent+' 72%, black)':'color-mix(in srgb, '+accent+' '+(part*100)+'%, '+tint+')')
-    palette.push(style.getPropertyValue('--rtw-orbit-star').trim()||'#fff58b')
+    function readPalette(){
+      const style = getComputedStyle(document.documentElement)
+      const accent = style.getPropertyValue('--rtw-accent').trim() || '#5634da'
+      const tint = style.getPropertyValue('--rtw-tint').trim() || '#e6dfff'
+      const palette=[.12,.36,.63,.88,1].map((part,i)=>i===4?'color-mix(in srgb, '+accent+' 72%, black)':'color-mix(in srgb, '+accent+' '+(part*100)+'%, '+tint+')')
+      palette.push(style.getPropertyValue('--rtw-orbit-star').trim()||'#fff58b')
+      return palette;
+    }
+    let palette=readPalette();
+    const colors=new MutationObserver(()=>{palette=readPalette();paint()});
+    colors.observe(document.documentElement,{attributes:true,attributeFilter:['style']});
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const clamp = (x, low, high) => min(high, max(low, x));
     const rotate = (x, y, a) => [x * cos(a) - y * sin(a), x * sin(a) + y * cos(a)];
@@ -187,21 +235,19 @@ export function mountLogo(canvas){
       const { k, along, across } = rayAt(x, y);
       const tip = star.r.x * (1 + star.lengths[k].x);
       if (hypot(along - tip, across - flex[k].x * star.r.x) < max(16, R * 0.115)) return true;
-      return ctx.isPointInPath(starPath, (x * canvas.width) / W, (y * canvas.height) / H);
+      return !!ctx && ctx.isPointInPath(starPath, (x * canvas.width) / W, (y * canvas.height) / H);
+    }
+    function rayPoint(i,u,v) {
+      const angle=star.rotation+i*PI/2;
+      const c=cos(angle)*star.r.x, s=sin(angle)*star.r.x;
+      const t=deform(u,star.lengths[i].x);
+      v+=weight(u)*flex[i].x;
+      return [star.x.x+c*t-s*v,star.y.x+s*t+c*v];
     }
     function drawStar() {
-      const r = star.r.x,
-        path = new Path2D();
+      const path = new Path2D();
       for (let i = 0; i < 4; i++) {
-        const angle = star.rotation + (i * PI) / 2;
-        const c = cos(angle) * r,
-          s = sin(angle) * r,
-          len = star.lengths[i].x;
-        function point(u, v) {
-          const t = deform(u, len);
-          v += weight(u) * flex[i].x;
-          return [star.x.x + c * t - s * v, star.y.x + s * t + c * v];
-        }
+        const point=(u,v)=>rayPoint(i,u,v);
         if (!i) path.moveTo(...point(0.273, -0.273));
         // Sample the flank using the same deformation as the pointer constraint.
         function flank(t, side) {
@@ -287,11 +333,12 @@ export function mountLogo(canvas){
     const wakeX = spring(24, 0.32),
       wakeY = spring(24, 0.32);
     const flex = Array.from({ length: 4 }, (_, i) => spring(26 + 2 * i, 0.28));
-    const restX = -0.34,
-      restY = 0.12;
+    const restX = demo ? -52/208 : -0.34,
+      restY = demo ? 39/208 : 0.12;
     function paint() {
       const dx = globeX.x,
         dy = globeY.x;
+      if (demo) return demo.draw(dx*R,dy*R,rayPoint);
       ctx.clearRect(0, 0, W, H);
       const x = cx + dx * R,
         y = cy + dy * R,
@@ -299,7 +346,7 @@ export function mountLogo(canvas){
       if (canvas.hasAttribute('data-target')) {
         ctx.beginPath();
         ctx.arc(x,y,r+5,0,TAU);
-        ctx.strokeStyle=accent;
+        ctx.strokeStyle=getComputedStyle(canvas).getPropertyValue('--rtw-accent').trim()||palette[2];
         ctx.lineWidth=3;
         ctx.stroke();
       }
@@ -325,15 +372,17 @@ export function mountLogo(canvas){
       cx=x;cy=y;
       W = innerWidth;
       H = innerHeight;
-      const ratio = min(devicePixelRatio, 3);
-      if(canvas.width!==Math.round(W*ratio))canvas.width = Math.round(W * ratio);
-      if(canvas.height!==Math.round(H*ratio))canvas.height = Math.round(H * ratio);
-      ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+      if(!demo){
+        const ratio = min(devicePixelRatio, 3);
+        if(canvas.width!==Math.round(W*ratio))canvas.width = Math.round(W * ratio);
+        if(canvas.height!==Math.round(H*ratio))canvas.height = Math.round(H * ratio);
+        ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+      }
       R = r;
       if (!drag && !flight) {
         star.x.x = cx + R * restX;
         star.y.x = cy + R * restY;
-        star.r.x = R * 0.84;
+        star.r.x = demo ? 210 : R * 0.84;
         star.x.v = star.y.v = star.r.v = 0;
       }
       if (drag) pin();
@@ -446,7 +495,32 @@ export function mountLogo(canvas){
         bend.x = clamp(bend.x, -0.38, 0.38);
       }
     }
+    function demonstrate(ts) {
+      const t = reduced.matches ? 2 : clock % 3.4;
+      const [x,y]=rayPoint(1,1,0);
+      const event={pointerId:1,button:0,timeStamp:ts,clientX:x,clientY:y};
+      if(t<.65 || t>2.35){
+        if(drag)release({...event,type:'pointercancel'});
+        const opacity=clamp((t-.15)*3,0,1);
+        if(t<.65)demo.hand(x+110*(1-opacity),y+40*(1-opacity),opacity,false);
+        else demo.hand(demo.x,demo.y,clamp((2.58-t)*5,0,1),false);
+        return;
+      }
+      if(!drag)start(event);
+      if(!drag)return;
+      const u=clamp((t-.86)/1.07,0,1),p=u*u*(3-2*u);
+      event.clientX=drag.startX+(demo.x-drag.startX)*p;
+      event.clientY=drag.startY+(demo.y-drag.startY)*p;
+      sample(event);
+      demo.hand(event.clientX,event.clientY,1,true);
+    }
+    let still=false;
     function frame(ts) {
+      if(demo && (document.hidden || demo.hidden || (still && reduced.matches))) {
+        frameId=requestAnimationFrame(frame);
+        return;
+      }
+      still=reduced.matches;
       if (!R) {
         frameId=requestAnimationFrame(frame);
         return;
@@ -454,6 +528,7 @@ export function mountLogo(canvas){
       const dt = prev ? clamp((ts - prev) / 1000, 0.0001, 0.05) : 0.016;
       prev = ts;
       if (!reduced.matches) clock += dt;
+      if (demo) demonstrate(ts);
       const mx = drag ? (drag.x - drag.startX) / R : 0,
         my = drag ? (drag.y - drag.startY) / R : 0;
       const recent = drag ? Math.exp(-max(0, ts - drag.time - 16) / 46) : 0;
@@ -486,7 +561,7 @@ export function mountLogo(canvas){
           pitch = pitchKick.step(baseTilt, dt);
           const a = 0.051 * sin(clock * 1.35) + hover * hx * 0.14;
           star.angle.step(star.angle.x + wrap(a - star.angle.x), dt);
-          star.r.step(R * (0.838 + 0.042 * ((1 + cos(3.2 * clock)) / 2) ** 5), dt);
+          star.r.step(demo ? 210 : R * (0.838 + 0.042 * ((1 + cos(3.2 * clock)) / 2) ** 5), dt);
           star.x.step(cx + R * (restX + dx + 0.108 * hover * hx), dt);
           star.y.step(cy + R * (restY + dy + 0.116 * hover * hy + 0.015 * sin(clock * 1.7)), dt);
         }
@@ -494,7 +569,7 @@ export function mountLogo(canvas){
       animateArms(dt, vx, vy);
       if (drag) pin();
       paint();
-      if (!drag)
+      if (canvas && !drag)
         canvas.style.cursor =
           pointer && (hit(pointer.x, pointer.y) || hypot(hx, hy) < 1) ? 'grab' : 'default';
       frameId=requestAnimationFrame(frame);
@@ -578,7 +653,7 @@ export function mountLogo(canvas){
       star.angle.x = star.rotation;
       drag = null;
       pointer = null;
-      canvas.style.cursor = 'default';
+      if(canvas)canvas.style.cursor = 'default';
       pitchKick.x = baseTilt + wrap(pitch - baseTilt);
       pitchKick.v = clamp(d.vy, -5, 5) * 0.42;
       if (
@@ -604,10 +679,11 @@ export function mountLogo(canvas){
  star.x.x+=x-cx;star.y.x+=y-cy;cx=x;cy=y;paint()
  }
  }
- size(innerWidth/2,innerHeight/2,min(innerWidth*.276,innerHeight*.292,350))
+ if(demo)size(276,247,208);
+ else size(innerWidth/2,innerHeight/2,min(innerWidth*.276,innerHeight*.292,350))
  frameId=requestAnimationFrame(frame)
  return {
    position, target(active){canvas.toggleAttribute("data-target",active);paint()}, start, move, release, leave,
-   stop() { cancelAnimationFrame(frameId); }
+   stop() { colors.disconnect(); cancelAnimationFrame(frameId); }
  };
 }

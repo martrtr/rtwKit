@@ -87,6 +87,8 @@ const server=createServer((request,response)=>{if(request.method==='GET'&&reques
   emit(response,mode==='group'?'```json\n'+JSON.stringify(choice)+'\n```':JSON.stringify(choice));return;
  }
  index.output++;
+ if(mode==='classic'){emit(response,'**Guide:** The lights fade.\n\n**Ada:** Hello.\n\n**Guide:** The door opens.');return;}
+ if(mode==='direct'){emit(response,'Just us.');return;}
  if(mode==='markdown-stream'){emit(response,'![cached stream]('+origin+'/chat-fixture.png)\n\n**Live bold',false);held.set(mode,response);return;}
  if(mode==='request-timeout'&&index.output===2){emit(response,'TIMEOUT_VISIBLE_PREFIX',false);held.set(mode,response);return;}
  if(mode==='stream-pair'){emit(response,index.output===1?'[Interrupter] FIRST_LIVE_PREFIX':'[Responder]: SECOND_LIVE_PREFIX',false);held.set(mode+'-'+index.output,response);return;}
@@ -168,7 +170,7 @@ try{
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  world=await freshWorld();
- const singleWorld=['RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
+ const singleWorld=['RTWKIT_CLASSIC_ONLY','RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
  const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
@@ -271,7 +273,7 @@ try{
  const initial=await nc('get-setup');assert.equal(initial.setup.phase,'draft');
  const opening=await document('Hello {{player.name}}, I am {{narrator.name}}.');
  const instructions=await document('You are a thoughtful narrator.');
- let draft={title:'Native story',story:{narrator:{name:'Guide',description:null,personality:null,portrait:null,promptName:'Guide',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Morgan',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'A quiet room',acceptedLimitations:false};
+ let draft={...(process.env.RTWKIT_CLASSIC_ONLY==='1'?{}:{narration:'group'}),title:'Native story',story:{narrator:{name:'Guide',description:null,personality:null,portrait:null,promptName:'Guide',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Morgan',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'A quiet room',acceptedLimitations:false};
  if(process.env.RTWKIT_ENROLLMENT_ONLY==='1'){
   const bytes=Buffer.from(image64,'base64');
   const handle=await rpc(narrator,'asset-store.begin-upload',{mediaType:'image/png',name:null,expectedSize:String(bytes.length)});
@@ -306,7 +308,84 @@ try{
  assert.equal(recent.items[0].attribution.actorId,roles.narratorId);
  assert.equal(recent.conversation.participants,undefined);
  checks.push('Custom setup creates exactly Narrator and player Character, one editable Scene and attributed opening');
- if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1'){
+ if(process.env.RTWKIT_CLASSIC_ONLY==='1'){
+  assert.equal(roles.narration,'classic');
+  const [actor]=await ac('allocate',{count:1});
+  await mutate(character,ap,'begin-ensure-profile',{itemId:actor,profile:{revision:'0',name:'Ada',description:null,personality:await document('Guards the garden.'),portrait:null}});
+  await mutate(scenes,sp,'begin-add-member',{sceneId:conversationId,expectedRevision:scene.scene.revision,itemId:actor});
+  const memory=await channel('Psychology'),mp='rintawa/memory/v1';
+  const cognition=await eventually(async()=> (await call(memory,mp,'get-cognition',{characterId:actor})).state,'NPC enrollment',45000);
+  await mutate(memory,mp,'begin-configure-cognition',{characterId:actor,expectedStateRevision:cognition.revision,enabled:true,value:{...cognition.value,goals:['Protect the silver key']}});
+  const config=await cc('get-execution');
+  async function turn(id,mode){
+    const before=await cc('recent',{conversationId:id});
+    const [messageId,entryId]=await cc('allocate',{count:2});
+    await mutate(chat,cp,'begin-attributed-append',{conversationId:id,messageId,entryId,expectedConversationRevision:before.conversation.revision,expectedLastEntryId:before.conversation.lastEntryId,text:'CASE:'+mode,attachments:[],attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null}});
+    const {operation}=await call(chat,ep,'begin',{operation:randomBytes(32).toString('base64url'),profileId:config.profileId,inputSchema:config.inputSchema,input:{config:config.config,request:{conversationId:id,trigger:{kind:'message',messageId}}}});
+    let after=null;
+    try{
+      const terminal=await eventually(async()=>{
+        const result=await call(chat,ep,'status',{operation,after});
+        timeline.push(...result.progress);
+        after=result.next??after;
+        return result.status!=='pending'&&!result.progress.length&&result;
+      },'Classic turn',120000);
+      assert.equal(terminal.status,'completed',JSON.stringify(terminal));
+    }finally{await call(chat,ep,'release',{operation});}
+    return (await cc('recent',{conversationId:id})).items.slice(before.items.length+1);
+  }
+  const replies=await turn(conversationId,'classic');
+  assert.deepEqual(replies.map(r=>[r.attribution.actorId,r.message.text]),[[roles.narratorId,'The lights fade.'],[actor,'Hello.'],[roles.narratorId,'The door opens.']]);
+  assert.equal(new Set(replies.map(r=>r.messageId)).size,3);
+  assert.deepEqual(requests.map(r=>r.directing),[false]);
+  assert.ok(JSON.stringify(requests[0].body.messages).includes('Guards the garden.'));
+  assert.ok(JSON.stringify(requests[0].body.messages).includes('Protect the silver key'),'NPC cognition reaches the combined request');
+  checks.push('One classic generation publishes three separate messages with scene actor identities');
+  const [direct]=await cc('allocate',{count:1});
+  await mutate(chat,np,'begin-create',{conversationId:direct,title:'Ada',includeNarrator:false,members:[actor]});
+  assert.equal((await cc('recent',{conversationId:direct})).items.length,0);
+  assert.deepEqual(new Set((await sc('get-context-members',{itemId:direct})).items),new Set([actor,roles.playerId]));
+  const solo=await turn(direct,'direct');
+  assert.deepEqual(solo.map(r=>[r.attribution.actorId,r.message.text]),[[actor,'Just us.']]);
+  assert.equal(requests.length,2);
+  assert.ok(!JSON.stringify(requests[1].body.messages).includes('thoughtful narrator'));
+  checks.push('A direct conversation starts without a greeting or narrator instructions');
+  const [forkId]=await cc('allocate',{count:1});
+  const source=solo[0],current=(await cc('recent',{conversationId:direct})).conversation;
+  await mutate(chat,np,'begin-fork',{sourceConversationId:direct,conversationId:forkId,title:'Direct branch',expectedConversationRevision:current.revision,expectedLastEntryId:current.lastEntryId,targetEntryId:source.entryId,targetMessageId:source.messageId,expectedMessageRevision:source.message.revision,action:'fork',replacement:null});
+  assert.deepEqual(new Set((await sc('get-context-members',{itemId:forkId})).items),new Set([actor,roles.playerId]));
+  checks.push('A fork preserves the disabled narrator');
+  const native=await nc('get-narrator');
+  await mutate(narrator,np,'begin-configure',{expectedRevision:native.profile.revision,expectedWorldRevision:native.world.revision,narration:'group',profile:native.profile,scenario:native.world.scenario});
+  assert.equal((await nc('get-roles')).narration,'group');
+  assert.deepEqual((await turn(direct,'direct')).map(r=>r.attribution.actorId),[actor]);
+  checks.push('Group mode works without an active narrator');
+  await cdp.openWorld('Text Roleplay');
+  await cdp.openPanel('Chat');
+  const liveFrame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'live Chat frame',30000);
+  await cdp.selectConversation('Native story',liveFrame);
+  await eventually(()=>cdp.evaluate('!!document.querySelector(".scene-tool:enabled")',liveFrame),'Scene tool');
+  await cdp.openPanel('Scenes');
+  const scenePanel=await eventually(async()=>(await cdp.panelContexts('.scenes .scene-cast .orbit-row input:enabled'))[0],'Scene participants',30000);
+  assert.ok(await cdp.evaluate(`(()=>{
+    const row=[...document.querySelectorAll('.scene-cast .orbit-row')].find(el=>el.innerText.includes('Narrator'));
+    const toggle=row?.querySelector('input:checked:enabled');
+    if(!toggle)return false;
+    toggle.click();return true;
+  })()`,scenePanel,true));
+  await cdp.click('Save participants',scenePanel);
+  await eventually(async()=>!(await sc('get-context-members',{itemId:conversationId})).items.includes(roles.narratorId),'Narrator removed');
+  await cdp.openPanel('Scenes');
+  await cdp.openPanel('Narrator');
+  const panel=await eventually(async()=>(await cdp.panelContexts('[data-narration=classic]:enabled'))[0],'Mode selector',30000);
+  assert.equal(await cdp.evaluate("document.querySelector('[data-narration=group]').getAttribute('aria-pressed')",panel),'true');
+  await cdp.evaluate("document.querySelector('[data-narration=classic]').click()",panel,true);
+  await cdp.click('Save changes',panel);
+  await eventually(async()=>(await nc('get-roles')).narration==='classic','Mode saved',30000);
+  assert.deepEqual((await turn(conversationId,'direct')).map(r=>r.attribution.actorId),[actor]);
+  checks.push('Scene and Narrator UI persist the new cast and mode for the next turn');
+
+ }else if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1'){
   const config=await cc('get-execution');
   assert.equal(config.config.characterExpressions,true);
   const trigger={kind:'continue',expectedRevision:recent.conversation.revision,expectedHead:recent.conversation.lastEntryId};
@@ -660,8 +739,8 @@ try{
     await cdp.click('Close dialog');
     checks.push('AI provider icon opens root preview from sandboxed picker without selecting provider');
     await cdp.click('New World');await cdp.chooseTemplate('blank');
-    await eventually(()=>cdp.evaluate("!!document.querySelector('dialog:modal input[accept=\"image/png\"]')"),'world creation cover input');
-    await cdp.evaluate(`(()=>{const input=document.querySelector('dialog:modal input[accept="image/png"]'),transfer=new DataTransfer();transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image64)}),c=>c.charCodeAt(0))],'cover.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,undefined,true);
+    await eventually(()=>cdp.evaluate("!!document.querySelector('dialog:modal input[accept*=\"image/png\"]')"),'world creation cover input');
+    await cdp.evaluate(`(()=>{const input=document.querySelector('dialog:modal input[accept*="image/png"]'),transfer=new DataTransfer();transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image64)}),c=>c.charCodeAt(0))],'cover.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,undefined,true);
     await eventually(()=>cdp.evaluate("document.querySelector('.world-cover-preview img')?.naturalWidth>0"),'world cover preview');
     await cdp.evaluate("document.querySelector('.world-cover-preview').click()",undefined,true);
     await eventually(()=>cdp.evaluate("document.querySelector('.image-viewer-popup:modal img')?.naturalWidth>0"),'world creation cover viewer');

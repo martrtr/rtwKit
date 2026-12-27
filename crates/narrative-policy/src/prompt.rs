@@ -111,6 +111,9 @@ pub(super) fn response_text<'a>(
     text: &'a str,
     interrupted: bool,
 ) -> Result<&'a str, &'static str> {
+    if state.classic() {
+        return Ok(text.trim_start());
+    }
     let selection = state.selection.as_ref().ok_or("invalid-selection")?;
     let text = selection.attribution["label"]
         .as_str()
@@ -343,7 +346,8 @@ fn history(state: &State) -> Result<(Vec<HistoryRow>, bool), &'static str> {
     let before = rows.len();
     // Apply the same encounter boundary across the joined history pages
     // that the observer uses for automatic analysis. Keep the current turn.
-    if state.config.introductions.is_some()
+    if !state.classic()
+        && state.config.introductions.is_some()
         && let Some(selection) = &state.selection
         && let Some(subject) = selection.subject
         && let Some(narrator) = state
@@ -593,7 +597,7 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
         };
         let is_narrator = narrator.is_some_and(|n| n["narratorId"] == selection["subject"]);
         let mut sections = crate::preset::Sections::default();
-        sections.push("nativePrefix", json!({"role":"system","content":SYSTEM}));
+        sections.push("nativePrefix", json!({"role":"system","content":if state.classic(){super::classic::SYSTEM}else{SYSTEM}}));
         if let Some(n) = narrator
             && !n["instructions"].as_str().unwrap().is_empty()
         {
@@ -653,7 +657,15 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             .as_ref()
             .unwrap_or(&state.capture.as_ref().unwrap().subjects.items);
         let own_reply = |row: &HistoryRow| {
-            row.role == "assistant" && selected.is_some() && row.subject.as_deref() == selected
+            row.role == "assistant"
+                && if state.classic() {
+                    row.subject.as_ref().is_some_and(|id| {
+                        id.parse::<uuid::Uuid>()
+                            .is_ok_and(|actor| participants.contains(&actor))
+                    })
+                } else {
+                    selected.is_some() && row.subject.as_deref() == selected
+                }
         };
         let mut latest_player = None;
         let mut history_costs = vec![crate::preset::Excess::default(); rows.len()];
@@ -735,7 +747,18 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
                 if latest.role == "user" {
                     latest_player = Some(latest.text.as_ref());
                     let speaker = latest.label.as_deref().unwrap_or("Player");
-                    sections.push("latest",json!({"role":"user","content":format!("Latest public event — words of {speaker} (the player, NOT the selected actor): {}",latest.text)}));
+                    let content = if state.classic() {
+                        format!(
+                            "Latest public event — words of {speaker} (player): {}",
+                            latest.text
+                        )
+                    } else {
+                        format!(
+                            "Latest public event — words of {speaker} (the player, NOT the selected actor): {}",
+                            latest.text
+                        )
+                    };
+                    sections.push("latest", json!({"role":"user","content":content}));
                 } else {
                     let event = json!({"role":latest.role,"speakerId":latest.subject.as_deref().and_then(|id|aliases.get(id)),"speaker":latest.label,"ownReply":own_reply(latest),"text":latest.text.as_ref()});
                     sections.push("latest",json!({"role":"user","content":json!({"latestPublicEvent":event}).to_string()}));
@@ -785,9 +808,14 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
         if selected.is_some_and(referenced) {
             current["subject"] = selection["subject"].clone();
         }
+        if state.classic() {
+            current = state.classic_request();
+        }
         let introducing = state.narrator_introductions().is_some();
         let mut direction = selection["instruction"].as_str().unwrap_or("").to_owned();
-        if let Some(prefix) = &state.response_prefix {
+        if state.classic() {
+            direction = "Respond to the latest event, respecting who performed each action.".into();
+        } else if let Some(prefix) = &state.response_prefix {
             current["unfinishedText"] = json!(prefix);
             direction = "Continue the selected speaker’s unfinishedText from the exact interruption. Return only the missing continuation without repeating the prefix or starting another turn.".into();
         } else if !state.speakers.is_empty() {
@@ -809,7 +837,9 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             }
         }
         sections.push("nativeSuffix",json!({"role":"user","content":json!({"currentResponse":current,"direction":direction}).to_string()}));
-        let guard = if introducing {
+        let guard = if state.classic() {
+            super::classic::FORMAT
+        } else if introducing {
             INTRODUCE
         } else if is_narrator {
             NARRATOR_GUARD
@@ -824,7 +854,9 @@ pub(super) fn messages(state: &mut State) -> Result<Value, &'static str> {
             guard.to_owned()
         };
         // An imported character may also own the narrator preset.
-        let structured = state.config.character_expressions && selected.is_some();
+        let structured = state.config.character_expressions
+            && selected.is_some()
+            && (!state.classic() || participants.len() == 1);
         let schema = response_schema(structured);
         let guard = if structured {
             let mut instructions = format!(

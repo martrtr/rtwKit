@@ -118,7 +118,11 @@ fails. Do not automatically retry an ambiguous inference or mutation.
 
 Narration opt-in remains explicit for the current conversation source. Enabled
 sources can disclose the same character's relevant recollections from other
-sources; other characters' private memories remain isolated. The local recall
+sources. Group narration supplies one observer per reply. Classic narration
+includes the enabled observers' psychology and relevant memories in one prompt,
+keyed by actor ID. The model handles knowledge separation in this mode.
+Recall excerpts are shortened first when the cast shares a limited budget.
+The local recall
 ranker bounds candidates and chooses relevant authored/extracted records and
 limited literal fallback. With extraction enabled, projected recall restricts
 literal fallback to the observer’s own attributed lines. This keeps an

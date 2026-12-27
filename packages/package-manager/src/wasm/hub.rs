@@ -404,10 +404,11 @@ impl Hub {
         let mut rows = BTreeMap::new();
         for id in ids {
             let item = self.items.get(&id).ok_or("stale-release")?;
+            let liked = enabled && social.likes.contains(&id);
             rows.insert(
                 id.clone(),
                 json!({"downloads":self.downloads.get(&item.file.digest),
-                "likes":social.reactions.likes(&id),"liked":enabled && social.likes.contains(&id)}),
+                "likes":social.reactions.likes(&id, liked),"liked":liked}),
             );
         }
         Ok(json!({"rows":rows,"enabled":enabled}))

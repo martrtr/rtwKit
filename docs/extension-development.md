@@ -94,6 +94,8 @@ Home follows the browser’s preferred languages until a language is selected in
 
 The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
 
+An optional `material` alongside `theme` supplies `{seed, style, system?}`. A seed is an RGB hex color. Style is Auto, Tonal, Vibrant, Expressive, Neutral or Mono. Choosing a source preserves mode and style. Choosing a style preserves the source. When `system` is true the shell uses an available desktop or Android palette, falling back to the seed. `ui.theme.list` includes `systemPalette` for previews. It contains zero, one or five RGB colors (primary, secondary, tertiary, neutral, neutral variant). Auto style uses all available families. Other styles generate from the primary color. New profiles follow the system by default. On Linux the native browser and manual palette entries publish a temporary RGB hint to the loopback listener. The authenticated shell reads it through `ui.desktop.colors`, including in manually opened tabs. Hints expire after 60 seconds. Headless mode and direct CLI runs have no native publisher. A manual palette remains fixed.
+
 Use `Slider` from `@rintawa/ui` for numeric controls and `<input type="checkbox" className="manage-switch" role="switch">` for toggles. Import `@rintawa/ui/style.css` in the view. Keep labels, units, bounds, state and domain-specific visuals in the extension. Let the shared controls render the active theme.
 
 ```tsx
@@ -167,7 +169,14 @@ Web UI checks the local library again and keeps permission review separate.
 The shared `Dialog` reports modal state to the shell automatically. Custom
 panels can call `client.request("ui.presentation",{modal:true})` when their
 first modal opens and send `{modal:false}` after the last one closes.
-This affects shell dimming only. The panel keeps its original bounds.
+This signal alone requests dimming. The shared Dialog also sets
+`viewport: true` while open. Web UI can temporarily present one visible
+panel across the application window. The bridge keeps the underlying
+content in its original area. Only the shell controls geometry and
+system confirmations take priority. Closing the last dialog or removing
+the panel releases the presentation. No new permissions are granted.
+
+Android Back first goes to the foreground dialog or visible panel. A panel can consume the cancelable `rtw-back` window event with `preventDefault()` or mark its visible local back button with `data-rtw-back`. Otherwise the bridge dismisses a popover or requests normal dialog cancellation, then falls back to the enclosing surface. At the root the launcher handles Back. The WebView opens the photo picker for image-only file inputs and the document picker for mixed or general files.
 
 Launchable World views can publish one static navigation contribution of
 up to 1024 bytes. Web Runtime binds it to that view in the live catalog.
@@ -200,6 +209,8 @@ hidden editors mounted until removed from the list. The shared
 `StageDrawer` component handles these placements. Menu state ends when
 the stage unmounts.
 
+The visible stage can request `ui.stage-color` with `{seed:"#RRGGBB"}` for a temporary Material source or `{seed:null}` to clear it. Send only the derived color. Detachment clears the override. It never edits saved preferences, changes the selected style or overrides a custom renderer palette.
+
 Without a stage the shell
 can present each view full screen. Labels come from the view title.
 The optional settings section icon and the World navigation icon accept
@@ -217,11 +228,11 @@ permission prompts behind explicit actions so users can skip the step. The
 shell dismisses pending permission reviews when their requesting view closes.
 
 The selected global Appearance section may provide up to eight `presets`.
-Each has a localized label, a `mode` of `light` or `dark`, and `#RRGGBB` values
-for `accent`, `background`, `text` and `tint`. The visible global settings
+Each has a localized label and a `#RRGGBB` accent seed in `accent`. Mode and
+other color overrides are unnecessary. The visible global settings
 renderer can request `ui.theme.preset` with the section ID, activation, index
 and JSON preview of the parsed preset. The shell checks the live provider
-and exact preview again before saving. Custom renderers retain their own theme.
+and exact preview again before saving. Only the preset accent is selected. Index -1 with preview `system` selects the platform palette for the same live section. Custom renderers retain their own theme.
 
 A renderer is an isolated web bundle with its own HTML, CSS and JavaScript.
 For example, it can draw a WebGL scene. Its descriptor may include

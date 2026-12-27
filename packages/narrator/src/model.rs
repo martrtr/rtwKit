@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub const ROOT: &str = "d855f299-69ac-44a6-85b3-60145af62bdd";
+pub const MODE: &str = "rintawa.narrator.mode@1";
 pub const WORLD: &str = "rintawa.narrator.world@1";
 pub const SETUP: &str = "rintawa.narrator.setup@1";
 pub const PROFILE: &str = "rintawa.narrator.profile@1";
@@ -113,6 +114,8 @@ pub struct Story {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Draft {
+    #[serde(default)]
+    pub narration: Narration,
     pub title: String,
     pub story: Story,
     pub player: Character,
@@ -121,6 +124,13 @@ pub struct Draft {
     pub accepted_limitations: bool,
     #[serde(default)]
     pub analysis: Option<crate::analysis::Review>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Narration {
+    #[default]
+    Classic,
+    Group,
 }
 impl Draft {
     /// Core scans property JSON for refs, not bytes inside opaque JSON assets.
@@ -514,26 +524,45 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         .as_array_mut()
         .unwrap()
         .push(json!("assets"));
-    vec![(WORLD, world), (SETUP, setup), (PROFILE, profile)]
+    // The Host persists the exact property definitions in every started World.
+    // Keep world@1 unchanged when adding a new setting.
+    vec![
+        (WORLD, world),
+        (SETUP, setup),
+        (PROFILE, profile),
+        (MODE, json!({"type":"string","enum":["classic","group"]})),
+    ]
 }
 
 pub fn write_schema() -> Value {
     let id = json!({"type":"string","format":"uuid"});
     let rev = json!({"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20});
-    let mut schemas = schemas();
-    let profile = schemas.pop().unwrap().1;
-    let setup = schemas.pop().unwrap().1;
-    let world = schemas.pop().unwrap().1;
+    let properties: std::collections::BTreeMap<_, _> = schemas().into_iter().collect();
+    let (world, setup, profile, mode) = (
+        &properties[WORLD],
+        &properties[SETUP],
+        &properties[PROFILE],
+        &properties[MODE],
+    );
     let asset = json!({"type":"object","properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"size":{"type":"string","pattern":"^[1-9][0-9]*$"},"mediaType":{"const":"text/plain"}},"required":["digest","size","mediaType"],"additionalProperties":false});
     json!({"oneOf":[
         {"type":"object","properties":{"action":{"const":"setup"},"expectedRevision":rev,"setup":setup},"required":["action","expectedRevision","setup"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"ensure-native"},"narratorId":id,"profile":profile,"world":world},"required":["action","narratorId","profile","world"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"configure"},"narratorId":id,"expectedRevision":rev,"profile":profile,"expectedWorldRevision":rev,"scenario":{"anyOf":[asset,{"type":"null"}]}},"required":["action","narratorId","expectedRevision","profile","expectedWorldRevision","scenario"],"additionalProperties":false}
+        {"type":"object","properties":{"action":{"const":"ensure-native"},"narratorId":id,"profile":profile,"world":world,"narration":mode},"required":["action","narratorId","profile","world","narration"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"configure"},"narratorId":id,"expectedRevision":rev,"profile":profile,"narration":mode,"expectedWorldRevision":rev,"scenario":{"anyOf":[asset,{"type":"null"}]}},"required":["action","narratorId","expectedRevision","profile","expectedWorldRevision","scenario"],"additionalProperties":false}
     ]})
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn narration_preserves_the_existing_world_vocabulary() {
+        let props: std::collections::BTreeMap<_, _> = schemas().into_iter().collect();
+        assert_eq!(props[WORLD]["properties"].as_object().unwrap().len(), 5);
+        assert!(props[WORLD]["properties"].get("narration").is_none());
+        assert_eq!(props[MODE]["enum"], json!(["classic", "group"]));
+        assert_eq!(Narration::default(), Narration::Classic);
+    }
+
     use super::*;
     fn setup() -> Setup {
         Setup {

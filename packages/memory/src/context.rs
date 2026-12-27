@@ -18,7 +18,7 @@ pub(crate) fn fingerprint(value: &Value) -> Result<String> {
     let bytes = serde_json::to_vec(value).map_err(|_| "unavailable")?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
-pub(crate) fn contribution(value: &Value, subjects: &[Uuid], budget: u32) -> Result<Value> {
+fn description(value: &Value) -> Result<serde_json::Map<String, Value>> {
     if !fits(value)? {
         return Err("context-budget-exhausted");
     }
@@ -157,6 +157,56 @@ pub(crate) fn contribution(value: &Value, subjects: &[Uuid], budget: u32) -> Res
     if value["truncated"] == true {
         descriptive.insert("partialRecall".into(), json!(true));
     }
+    Ok(descriptive)
+}
+
+pub(crate) fn contribution(value: &Value, subjects: &[Uuid], budget: u32) -> Result<Value> {
+    let stamp = fingerprint(value)?;
+    if let Some(values) = value.as_array() {
+        let mut actors = serde_json::Map::new();
+        let mut truncated = false;
+        for row in values {
+            let fields = description(row)?;
+            if !fields.is_empty() {
+                truncated |= row["truncated"] == true;
+                actors.insert(
+                    row["observerId"]
+                        .as_str()
+                        .ok_or("invalid-stored-data")?
+                        .into(),
+                    Value::Object(fields),
+                );
+            }
+        }
+        let mut actors = Value::Object(actors);
+        // Retain psychology ahead of recall excerpts when sharing a prompt budget.
+        loop {
+            let text = format!(
+                "Private memory and psychology by actor ID (each is known only to its owner):\n{}",
+                actors
+            );
+            match output(text, subjects, budget, &stamp, truncated) {
+                Err("context-budget-exhausted" | "message-too-large") => {
+                    let mut reduced = false;
+                    for actor in actors.as_object_mut().unwrap().values_mut() {
+                        if let Some(records) =
+                            actor.get_mut("recollections").and_then(Value::as_array_mut)
+                            && !records.is_empty()
+                        {
+                            records.truncate(records.len() / 2);
+                            reduced = true;
+                        }
+                    }
+                    if !reduced {
+                        return Err("context-budget-exhausted");
+                    }
+                    truncated = true;
+                }
+                other => return other,
+            }
+        }
+    }
+    let descriptive = description(value)?;
     let text = if descriptive.is_empty() {
         "No disclosed private memory or psychology for the selected observer.".to_owned()
     } else {
@@ -165,7 +215,16 @@ pub(crate) fn contribution(value: &Value, subjects: &[Uuid], budget: u32) -> Res
             Value::Object(descriptive)
         )
     };
-    let output = json!({"contributions":[{"id":"subjective-memory","schema":"rintawa.context.facts@1","value":{"text":text,"sourceRefs":subjects},"provenance":{"contextStamp":fingerprint(value)?},"revision":"0"}],"complete":true,"omittedReason":value["truncated"].as_bool().filter(|v|*v).map(|_|"memory-selection-truncated")});
+    output(text, subjects, budget, &stamp, value["truncated"] == true)
+}
+fn output(
+    text: String,
+    subjects: &[Uuid],
+    budget: u32,
+    stamp: &str,
+    truncated: bool,
+) -> Result<Value> {
+    let output = json!({"contributions":[{"id":"subjective-memory","schema":"rintawa.context.facts@1","value":{"text":text,"sourceRefs":subjects},"provenance":{"contextStamp":stamp},"revision":"0"}],"complete":true,"omittedReason":truncated.then_some("memory-selection-truncated")});
     if rintawa_execution_contracts::encode(&output)?.len() > budget as usize {
         return Err("context-budget-exhausted");
     }
@@ -856,5 +915,28 @@ mod tests {
         let bounded = context_records(&g, observer, conversation, id, &sub, &compass).unwrap();
         assert_eq!(bounded["truncated"], true);
         assert_eq!(bounded["records"][0]["id"], json!(uid(1599)));
+    }
+}
+
+#[test]
+fn cast_keeps_each_actors_private_context_under_its_own_id() {
+    let actors = [Uuid::from_u128(3), Uuid::from_u128(4)];
+    let values = actors
+        .iter()
+        .zip(["Find the key", "Hide the key"])
+        .map(|(id, goal)| {
+            let mut v = context_value(*id, Uuid::from_u128(1), None, None, &[], false, 0);
+            v["cognition"] = json!({"enabled":true,"revision":"1","value":{"activeGoal":goal}});
+            v
+        })
+        .collect::<Vec<_>>();
+    let c = contribution(&json!(values), &actors, 24576).unwrap();
+    let text = c["contributions"][0]["value"]["text"].as_str().unwrap();
+    let data: Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    for (actor, v) in actors.iter().zip(values) {
+        assert_eq!(
+            data[actor.to_string()],
+            Value::Object(description(&v).unwrap())
+        );
     }
 }

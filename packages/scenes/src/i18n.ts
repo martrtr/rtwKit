@@ -2,11 +2,11 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Narrator", "Рассказчик", "Narrator", "Narrator", "Narrator", "Narrator", "Narrator", "Narrator"],
   ["Location", "Локация", "Location", "Location", "Location", "Location", "Location", "Location"],
   ["No location", "Без локации", "No location", "No location", "No location", "No location", "No location", "No location"],
   ["Participants", "Участники", "Participants", "Participants", "Participants", "Participants", "Participants", "Participants"],
   ["Find a character", "Найти персонажа", "Find a character", "Find a character", "Find a character", "Find a character", "Find a character", "Find a character"],
-  ["The narrator and player are always available.", "Рассказчик и игрок всегда доступны.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available.", "The narrator and player are always available."],
   ["Chat name", "Название чата", "Chat name", "Chat name", "Chat name", "Chat name", "Chat name", "Chat name"],
   ["Save", "Сохранить", "Save", "Save", "Save", "Save", "Save", "Save"],
   ["Start a conversation or send an empty message for the narrator’s turn.", "Начните разговор или отправьте пустое сообщение для хода рассказчика.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn.", "Start a conversation or send an empty message for the narrator’s turn."],

@@ -19,10 +19,10 @@ import { PersonaPicker, type PersonaCopy } from './PersonaPicker';
 
 type Narrator=Omit<Profile,'revision'>&{promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null};
 type Story={narrator:Narrator;scenario:AssetRef|null;openings:{id:string;text:AssetRef|null;groupOnly:boolean}[];lore:LoreRecord[];source:Record<string,unknown>|null;report:{unsupported?:string[];requiresReview?:boolean}};
-type Draft={analysis?:Review|null;title:string;story:Story;player:Profile;openingId:string|null;sceneDescription:string;acceptedLimitations:boolean};
+type Draft={narration?:"classic"|"group";analysis?:Review|null;title:string;story:Story;player:Profile;openingId:string|null;sceneDescription:string;acceptedLimitations:boolean};
 type Setup={revision:string;phase:'draft'|'finalizing'|'ready';draftRef:AssetRef|null;frozenSnapshotRef:AssetRef|null;reservedIds:{context:string}|null};
 type NativeProfile={revision:string;promptName:string|null;instructions:AssetRef|null;postHistoryInstructions:AssetRef|null;dialogueExamples:AssetRef|null;openingsRef:AssetRef|null;source:unknown};
-type Native={id:string;profile:NativeProfile;world:{revision:string;narratorId:string;playerId:string;initialContextId:string;scenario:AssetRef|null}};
+type Native={id:string;profile:NativeProfile;world:{narration?:"classic"|"group";revision:string;narratorId:string;playerId:string;initialContextId:string;scenario:AssetRef|null}};
 type Edit = { draft: Draft; texts: Record<string, string>; loreTexts: Record<string, string> };
 const sameEdit = (left: Edit | null, right: Edit) => left?.draft === right.draft && left.texts === right.texts && left.loreTexts === right.loreTexts;
 const profileTexts = ['description', 'personality'] as const;
@@ -130,7 +130,7 @@ function App(){
   useEffect(()=>{void connectPanel().then(async c=>{if(!live()){c.dispose();return;}client.current=c;domain.current=new DomainClient(c,'rintawa/narrator/v1');const characters=new DomainClient(c,'rintawa/character/v2');const r=await refresh();
     if(r.setup.phase==='ready'){
       const state=await c.getState();if(!state.editor&&!c.initialState.editor&&r.world){await openChat(r.world.initialContextId);return;}
-      const n=await domain.current.request<Native>('get-narrator');const character=await characters.request<{profile:Profile}>('get',{itemId:n.world.narratorId});const p=await characters.request<{profile:Profile}>('get',{itemId:n.world.playerId});const d=blank();d.story.narrator={name:character.profile.name,description:character.profile.description,personality:character.profile.personality,portrait:character.profile.portrait,promptName:n.profile.promptName,instructions:n.profile.instructions,postHistoryInstructions:n.profile.postHistoryInstructions,dialogueExamples:n.profile.dialogueExamples};d.player=p.profile;d.story.scenario=n.world.scenario;applyDraft(d,await readTexts(d));setNative(n);setNarratorCharacter(character.profile);setStep(1);
+      const n=await domain.current.request<Native>('get-narrator');const character=await characters.request<{profile:Profile}>('get',{itemId:n.world.narratorId});const p=await characters.request<{profile:Profile}>('get',{itemId:n.world.playerId});const d=blank();d.story.narrator={name:character.profile.name,description:character.profile.description,personality:character.profile.personality,portrait:character.profile.portrait,promptName:n.profile.promptName,instructions:n.profile.instructions,postHistoryInstructions:n.profile.postHistoryInstructions,dialogueExamples:n.profile.dialogueExamples};d.player=p.profile;d.story.scenario=n.world.scenario;d.narration=n.world.narration;applyDraft(d,await readTexts(d));setNative(n);setNarratorCharacter(character.profile);setStep(1);
     }else if(r.setup.draftRef){const d=JSON.parse(await readDocument(c,r.setup.frozenSnapshotRef??r.setup.draftRef))as Draft;applyDraft(d,await readTexts(d));if(d.story.source)setStep(1);}
     else {
       saved.current = latest.current;
@@ -389,7 +389,7 @@ function App(){
     if(step===3){d.player=await update(native.world.playerId,draft.player,d.player);setDraft(d);setNotice('Player Character saved.');return;}
     if(step===1){setNarratorCharacter(await update(native.id,narratorCharacter,d.story.narrator));setNotice('Character saved. Saving Narrator settings…');}
     const profile=step===1?{...native.profile,promptName:d.story.narrator.promptName,instructions:d.story.narrator.instructions,postHistoryInstructions:d.story.narrator.postHistoryInstructions,dialogueExamples:d.story.narrator.dialogueExamples}:native.profile;
-    await execute(domain.current!,'begin-configure',{expectedRevision:native.profile.revision,expectedWorldRevision:native.world.revision,profile,scenario:step===2?d.story.scenario:native.world.scenario},abort.current.signal);
+    await execute(domain.current!,'begin-configure',{expectedRevision:native.profile.revision,expectedWorldRevision:native.world.revision,profile,narration:step===1?(d.narration??'classic'):native.world.narration,scenario:step===2?d.story.scenario:native.world.scenario},abort.current.signal);
     setNative(await domain.current!.request<Native>('get-narrator'));setDraft(d);setNotice('Changes saved.');
   };
   const greeting = opening.greetings.find(greeting => greeting.id === opening.id)?.text;
@@ -441,7 +441,19 @@ function App(){
 
       {step===5&&<CardAnalysis review={draft.analysis} busy={busy} progress={analysisProgress} analyze={analyze} translate={openTranslation}
         change={analysis=>setDraft(previous=>({...previous,analysis}))}/>}
-      {step===1&&<><h2>{t('Narrator')}</h2><p className="setup-note">{t('Your storyteller is a full Character, whether a story guide or a virtual companion.')}</p>{characterFields('narrator')}<label>{t('Name in story text')}<input id="narrator-prompt-name" disabled={busy} placeholder={draft.story.narrator.name} value={draft.story.narrator.promptName??''} onChange={e=>setDraft(d=>({...d,story:{...d.story,narrator:{...d.story.narrator,promptName:e.target.value||null}}}))}/></label>{['instructions','postHistoryInstructions','dialogueExamples'].map(id=>textField(id))}</>}
+      {step===1&&<><h2>{t('Narrator')}</h2><h3>{t('Narration mode')}</h3>
+        <div className="narration-options" role="group" aria-label={t('Narration mode')}>
+          {(['classic','group'] as const).map(mode=>{
+            const active=(draft.narration??'classic')===mode;
+            return <button key={mode} data-narration={mode} type="button" disabled={busy} aria-pressed={active}
+              onClick={()=>setDraft(d=>({...d,narration:mode}))}>
+              <strong>{t(mode==='classic'?'Classic':'Group')}{active&&<Icon name="check"/>}</strong>
+              {t(mode==='classic'?'One model writes for everyone. Faster and best for strong models. Weaker models may mix up what each character knows.':'Each speaker gets a separate turn with their own knowledge. Better isolation, longer waits.')}
+            </button>;
+          })}
+        </div>
+        <p className="setup-note">{t('Three replies in one generation instead of three, with no speaker selection. At equal cost per request that’s 3× cheaper. Actual savings depend on tokens.')}</p>
+        <p className="setup-note">{t('Your storyteller is a full Character, whether a story guide or a virtual companion.')}</p>{characterFields('narrator')}<label>{t('Name in story text')}<input id="narrator-prompt-name" disabled={busy} placeholder={draft.story.narrator.name} value={draft.story.narrator.promptName??''} onChange={e=>setDraft(d=>({...d,story:{...d.story,narrator:{...d.story.narrator,promptName:e.target.value||null}}}))}/></label>{['instructions','postHistoryInstructions','dialogueExamples'].map(id=>textField(id))}</>}
       {step===2&&<>
         <div className="rtw-prompt-row"><h2>{t('Story')}</h2>{storyGenerator}</div>
         {!ready&&<label>{t('Story title')}<input id="story-title" required disabled={busy} value={draft.title}
@@ -481,7 +493,7 @@ function App(){
     </section><div className="setup-actions">{ready?<><Button disabled={busy} className="primary" onClick={()=>void run(saveNative)}>{t('Save changes')}</Button><Button disabled={busy} onClick={()=>void run(()=>openChat(native!.world.initialContextId))}>{t('Return to chat')}</Button></>:<>
       {saveState === 'saving' && <Status>{t('Saving draft…')}</Status>}
       {saveState === 'failed' && <Status error>{t('Draft could not be saved. Edits are still here.')}</Status>}
-      {step!==0 && <Button className="story-back" disabled={busy} onClick={()=>setStep(tabs[tabs.indexOf(step)-1])}><Icon name="arrowLeft"/>{t('Back')}</Button>}
+      {step!==0 && <Button data-rtw-back="" className="story-back" disabled={busy} onClick={()=>setStep(tabs[tabs.indexOf(step)-1])}><Icon name="arrowLeft"/>{t('Back')}</Button>}
       {step !== 4 && step !== 0 && <Button className="primary" disabled={busy} onClick={()=>void run(async()=>{await flushDraft();setStep(tabs[tabs.indexOf(step)+1]);})}>{t('Next')}<Icon name="arrow"/></Button>}
     </>}</div>
   </>}

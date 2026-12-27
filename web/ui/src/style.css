@@ -256,6 +256,16 @@ input::placeholder,textarea::placeholder { color:var(--orbit-secondary); }
   background:var(--orbit-scrim);
   backdrop-filter:var(--orbit-blur);
 }
+/* The dialog is in the native top layer. Keep its page at the original slot. */
+html[data-dialog-viewport],html[data-dialog-viewport] body { background:transparent;overflow:hidden }
+html[data-dialog-viewport] body {
+  position:fixed;
+  left:var(--rtw-panel-left);
+  top:var(--rtw-panel-top);
+  width:var(--rtw-panel-width);
+  height:var(--rtw-panel-height);
+}
+html:not([data-dialog-viewport]) .rtw-dialog[data-embedded]::backdrop { backdrop-filter:none; }
 @keyframes rtw-arrive {
   from {
     opacity: 0;
@@ -334,7 +344,7 @@ dialog .orbit-row{background:var(--rtw-background)}
 
 @media (max-width:760px) {
  .rtw-dialog{width:100%;max-height:94dvh;margin:auto auto 0;border-radius:28px 28px 0 0;padding:0 16px calc(26px + env(safe-area-inset-bottom))}
- .manage-page .rtw-dialog{margin:auto;border-radius:28px;padding-bottom:18px}
+ .manage-page .rtw-dialog{width:min(510px,94vw);margin:auto;border-radius:28px;padding-bottom:18px}
  .rtw-dialog>header{padding-top:15px}
  .orbit-row{padding:12px;gap:10px}
 }

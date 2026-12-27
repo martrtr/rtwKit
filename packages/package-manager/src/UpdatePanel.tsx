@@ -37,7 +37,7 @@ export function UpdatePanel({ updates, busy, run, close, embedded, allow }: {
   };
   return <section className="release-panel" aria-label={title}>
     <header>
-      <div className="release-symbol"><Icon name={next?'upgrade':'check'} size={23}/></div>
+      <div className="release-symbol"><Icon name={next?'download':'check'} size={23}/></div>
       <div>
         <h2>{title}</h2>
         <div className="release-tags">
@@ -75,7 +75,7 @@ export function UpdatePanel({ updates, busy, run, close, embedded, allow }: {
         error ? <Button disabled={busy} onClick={()=>void run('check-application-update')}>{t('Retry')}</Button> :
         release && <Button className="primary" disabled={busy}
           title={release.digest} onClick={()=>void run('install-application-update',{digest:release.digest})}>
-          <Icon name={downgrade?'download':'upgrade'} size={16}/>{t(downgrade?'Downgrade':switching?'Switch version':'Update Now')}
+          <Icon name="download" size={16}/>{t(downgrade?'Downgrade':switching?'Switch version':'Update Now')}
         </Button>}
       </>}
     </footer>

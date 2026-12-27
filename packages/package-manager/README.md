@@ -67,7 +67,8 @@ Relay failures are shown separately and retried automatically.
 Local imports, the recommended kit and its updates do not create Hub receipts.
 When sharing is enabled, opening the Hub requests up to 500 recent public
 snapshots from nos.lol. Likes count the latest valid signed snapshot per
-pseudonym in that sample. Reading counts does not create a key. A download
+other pseudonym in that sample plus your current local reaction. Your count
+changes immediately, even while publication is pending. Reading counts does not create a key. A download
 from the Hub is public once verified in the local library, even if you have
 not activated it. Disable sharing before downloading to keep this private.
 

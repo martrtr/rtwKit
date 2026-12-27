@@ -208,7 +208,7 @@ struct Work {
     captured: Option<SourceState>,
     deadline: u64,
     search_after: Option<Uuid>,
-    found: Option<Uuid>,
+    found: std::collections::BTreeMap<Uuid, Uuid>,
 }
 impl Drop for Work {
     fn drop(&mut self) {
@@ -997,7 +997,7 @@ impl State {
                     captured: None,
                     deadline,
                     search_after: None,
-                    found: None,
+                    found: Default::default(),
                 },
             )
             .map_err(|_| "limit-exceeded")?;
@@ -2005,22 +2005,24 @@ impl Work {
                 if !self.read_roles()? {
                     return Ok(None);
                 }
-                if self.excluded(observer_id) {
-                    return Ok(Some(
-                        json!({"status":"ready","value":crate::context::context_value(observer_id,conversation_id,None,None,&[],false,0)}),
-                    ));
-                }
+                // One subscription scan and one source check for the whole cast.
+                let observers = self
+                    .execution
+                    .as_ref()
+                    .map(|mode| mode.subjects().to_vec())
+                    .unwrap_or_else(|| vec![observer_id]);
                 if self.stage == 0 {
                     let batch = Live.page(SUBSCRIPTION, self.search_after)?;
                     let end = batch.len() < model::PAGE as usize;
                     for id in batch {
                         self.search_after = Some(id);
                         let s = model::subscription(&Live, id)?;
-                        if s.observer_id == observer_id && s.conversation_id == conversation_id {
-                            if self.found.is_some() {
-                                return Err("ambiguous-subscription");
-                            }
-                            self.found = Some(id);
+                        if s.conversation_id == conversation_id
+                            && observers.contains(&s.observer_id)
+                            && !self.excluded(s.observer_id)
+                            && self.found.insert(s.observer_id, id).is_some()
+                        {
+                            return Err("ambiguous-subscription");
                         }
                     }
                     if !end {
@@ -2028,47 +2030,71 @@ impl Work {
                     }
                     self.stage = 1;
                 }
-                let Some(id) = self.found else {
-                    return Ok(Some(
-                        json!({"status":"ready","value":crate::context::context_value(observer_id,conversation_id,None,None,&[],false,0)}),
-                    ));
-                };
-                let s = model::subscription(&Live, id)?;
-                if !s.enabled || !model::narration_enabled(&Live, id)? {
-                    return Ok(Some(
-                        json!({"status":"ready","value":crate::context::context_value(observer_id,conversation_id,None,None,&[],false,0)}),
-                    ));
-                }
-                let Some(v) = self.query(
-                    "rintawa.chat",
-                    1,
-                    "rintawa/chat/v1",
-                    json!({"method":"source-state","conversationId":conversation_id}),
-                )?
-                else {
-                    return Ok(None);
-                };
-                let cap: SourceState = model::decode(v, "invalid-source-response")?;
-                cap.validate(&s)?;
                 let recall_query = self
                     .execution
                     .as_ref()
                     .map(execution::Mode::recall_query)
                     .transpose()?
                     .unwrap_or_default();
-                let mut value = crate::context::context_records(
-                    &Live,
-                    observer_id,
-                    conversation_id,
-                    id,
-                    &s,
-                    &recall_query,
-                )?;
-                if let Some(narrator) = self.narrator()
-                    && let Some(rows) = value["cognition"]["value"]["relationships"].as_array_mut()
-                {
-                    rows.retain(|r| r["targetId"] != json!(narrator));
+                let mut values = Vec::new();
+                for observer in observers {
+                    let empty = || {
+                        crate::context::context_value(
+                            observer,
+                            conversation_id,
+                            None,
+                            None,
+                            &[],
+                            false,
+                            0,
+                        )
+                    };
+                    let Some(&id) = self.found.get(&observer) else {
+                        values.push(empty());
+                        continue;
+                    };
+                    let s = model::subscription(&Live, id)?;
+                    if s.observer_id != observer || s.conversation_id != conversation_id {
+                        return Err("stale-context");
+                    }
+                    if !s.enabled || !model::narration_enabled(&Live, id)? {
+                        values.push(empty());
+                        continue;
+                    }
+                    if self.captured.is_none() {
+                        let Some(v) = self.query(
+                            "rintawa.chat",
+                            1,
+                            "rintawa/chat/v1",
+                            json!({"method":"source-state","conversationId":conversation_id}),
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        self.captured = Some(model::decode(v, "invalid-source-response")?);
+                    }
+                    self.captured.as_ref().unwrap().validate(&s)?;
+                    let mut value = crate::context::context_records(
+                        &Live,
+                        observer,
+                        conversation_id,
+                        id,
+                        &s,
+                        &recall_query,
+                    )?;
+                    if let Some(narrator) = self.narrator()
+                        && let Some(rows) =
+                            value["cognition"]["value"]["relationships"].as_array_mut()
+                    {
+                        rows.retain(|r| r["targetId"] != json!(narrator));
+                    }
+                    values.push(value);
                 }
+                let value = if values.len() == 1 {
+                    values.pop().unwrap()
+                } else {
+                    Value::Array(values)
+                };
                 Ok(Some(json!({"status":"ready","value":value})))
             }
             Call::BeginCreateSubscription {

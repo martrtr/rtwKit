@@ -32,9 +32,10 @@ export class CDP {
   async evaluate(expression, contextId, userGesture = false) { const result = await this.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture, ...(contextId ? { contextId: contextId.id } : {}) }, contextId?.sessionId); if (result.exceptionDetails) throw new Error(redact(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)); return result.result.value; }
   async body(context) { return this.evaluate('document.body?.innerText ?? ""', context); }
   async click(text, context) {
-    if(!context&&['Start World','Stop World','New World'].includes(text)
+    if(!context && text==='New World' && !await this.evaluate('!!document.querySelector("dialog:modal")')) await this.click('Search');
+    if(!context&&['Start World','Stop World'].includes(text)
       && !await this.evaluate('!!document.querySelector("dialog:modal,dialog:modal .workspace-menu")'))await this.click('Workspace controls');
-    if(!context&&text==='Home'&&await this.evaluate('!!document.querySelector(".world-stage")'))text='Worlds';
+    if(!context&&text==='Home')text='Worlds';
     return eventually(() => this.evaluate(`(() => { const scope = [...document.querySelectorAll('dialog:modal')].at(-1) ?? document; const button = [...scope.querySelectorAll('button')].find(b => !b.disabled && b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden' && (b.getAttribute('aria-label') === ${JSON.stringify(text)} || b.title === ${JSON.stringify(text)} || b.textContent.trim() === ${JSON.stringify(text)})); if (!button) return false; button.click(); return true; })()`, context, true), `visible enabled button ${text}`); }
   async chooseTemplate(digest) {
     await eventually(()=>this.evaluate(`(()=>{
@@ -59,6 +60,7 @@ export class CDP {
     return renderer;
   }
   async openSettings() {
+    if (await this.evaluate('!!document.querySelector(".home-topbar")')) return this.click('Manage');
     if (await this.evaluate('[...document.querySelectorAll("dialog:modal h2")].some(h=>h.textContent==="Settings")')) return;
     if (!await this.evaluate('!!document.querySelector("dialog:modal .workspace-menu")')) await this.click('Workspace controls');
     await eventually(()=>this.evaluate(`(()=>{const entry=[...document.querySelectorAll('dialog:modal .workspace-menu button')].find(button=>button.textContent.trim()==='Settings');if(!entry)return false;entry.click();return true;})()`,undefined,true),'Settings workspace menu');

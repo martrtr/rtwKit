@@ -26,7 +26,7 @@ function App() {
   useLocale();
   const [client, setClient] = useState<Client | null>(null), [items, setItems] = useState<ViewContribution[]>([]), [selected, setSelected] = useState(''), [error, setError] = useState('');
   const [theme,updateTheme]=useState<ResolvedTheme>();
-  const [colors,setColors]=useState<{material:Material;selected:string}>();
+  const [colors,setColors]=useState<{material:Material;systemPalette?:string[];selected:string}>();
   useEffect(()=>{
     if(!client||!theme)return;
     let live=true;
@@ -56,6 +56,12 @@ function App() {
   const [filter,search]=useState('');
   const visible=filter.trim()?items.filter(contributionMatches(filter)):items;
   const item=items.find(item=>item.id===selected)??null;
+  useEffect(()=>{
+    if(!filter||item)return;
+    const clear=(event:Event)=>{search('');event.preventDefault()};
+    window.addEventListener('rtw-back',clear);
+    return ()=>window.removeEventListener('rtw-back',clear);
+  },[filter,item]);
   const appearance=items.find(section=>section.view.provides.some(p=>p.id==='rintawa.ui.appearance'&&p.version===1&&p.selected));
   const highlights=items.filter(row=>row.featured&&row!==appearance);
   const quick=items.filter(row=>row!==appearance&&!row.featured);
@@ -84,7 +90,7 @@ function App() {
       </div>
     </aside>
     {client&&item?<div className="active-section">
-      <button className="manage-back" onClick={()=>setSelected('')}><Icon name="arrowLeft"/>{t('Manage')}</button>
+      <button data-rtw-back="" className="manage-back" onClick={()=>setSelected('')}><Icon name="arrowLeft"/>{t('Manage')}</button>
       <Section client={client} item={item}/>
     </div>:<section className="overview">
       <h1>{t('Overview')}</h1>
@@ -100,10 +106,10 @@ function App() {
         <div className="appearance-line"><h3>{label(appearance)}</h3>
           <Button onClick={()=>setSelected(appearance.id)}><Icon name="arrow" size={18}/>{t('All themes')}</Button>
         </div>
-        {theme&&appearance.presets&&<Presets presets={appearance.presets} accent={colors?.material.seed??theme.palette.accent} style={colors?.material.style} disabled={saving||!!colors?.selected}
+        {theme&&appearance.presets&&<Presets presets={appearance.presets} mode={theme.mode} systemPalette={colors?.systemPalette} material={colors?.material} disabled={saving||!!colors?.selected}
           apply={async(index,preset)=>{
             setSaving(true);
-            try{await client.request('ui.theme.preset',{section:appearance.id,activation:appearance.view.activation,index,preview:JSON.stringify(preset)});}
+            try{await client.request('ui.theme.preset',{section:appearance.id,activation:appearance.view.activation,index,preview:preset?JSON.stringify(preset):'system'});}
             catch(failure){setError(failure instanceof Error?failure.message:t('Settings unavailable.'))}
             finally{setSaving(false)}
           }}/>}

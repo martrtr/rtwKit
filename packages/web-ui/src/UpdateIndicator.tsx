@@ -43,7 +43,7 @@ export function UpdateIndicator({ bridge, views }: { bridge: RootBridge; views: 
   const close = () => setOpen(null);
   return <>
     {target && <Button className="update-indicator" title={title} aria-label={title} onClick={() => setOpen(target)}>
-      <Icon name={badge.needsAccess?'lock':'upgrade'} size={16}/>{badge.behind}
+      <Icon name={badge.needsAccess?'lock':'download'} size={19}/>{badge.behind!==null && <span>{badge.behind}</span>}
     </Button>}
     {open && <div className="update-overlay">
       <Dialog open title={title} onClose={close}>

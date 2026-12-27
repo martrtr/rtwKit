@@ -27,15 +27,36 @@ fn endpoint(port: u16, fragment: Option<String>) -> Result<String> {
     }
     Ok(url)
 }
+#[cfg(target_os = "linux")]
+mod colors;
+
 fn main() -> Result<()> {
     println!("ready");
     io::stdout().flush()?;
+    #[cfg(target_os = "linux")]
+    let desktop = colors::Desktop::default();
     for line in io::stdin().lock().lines() {
         match serde_json::from_str(&line?)? {
             Event::Started { shell } => ensure!(shell, "No active Host shell"),
             Event::Activate => {}
             Event::Endpoint { port, fragment } => {
                 let url = endpoint(port, fragment)?;
+                #[cfg(target_os = "linux")]
+                {
+                    desktop.listen(port);
+                    if std::env::current_exe()?
+                        .with_file_name("palette.toml")
+                        .is_file()
+                    {
+                        // As in terminal mode, the user opens the link. Never
+                        // send a private fragment to a redirected log.
+                        use std::io::IsTerminal;
+                        if url.contains('#') && io::stderr().is_terminal() {
+                            eprintln!("Rintawa browser launch (private; do not share): {url}");
+                        }
+                        continue;
+                    }
+                }
                 if browser(&url).is_err() {
                     eprintln!("Could not open the browser. Launch again to retry.");
                 }

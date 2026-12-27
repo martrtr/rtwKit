@@ -124,7 +124,7 @@ export function Dialog({ open, title, onClose, children, headerActions }: { open
     syncDialogState();
     return ()=>{dialog.close();syncDialogState();};
   }, [open]);
-  return <dialog className="rtw-dialog" ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
+  return <dialog className="rtw-dialog" data-embedded={window !== window.top || undefined} ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onPointerDownCapture={event => { backdropPress.current = event.button === 0 && onBackdrop(event); }}
     onPointerCancel={() => { backdropPress.current = false; }}
     onClick={event => {
@@ -140,13 +140,14 @@ export function Status({ children, error = false }: { children: ReactNode; error
   return <p className={error?'rtw-status error':'rtw-status'} role={error?'alert':'status'}>{children}</p>;
 }
 
+export { bindPinch } from './pinch';
 export { Slider } from './Slider';
 export { SplitPane } from './SplitPane';
 export { AssetImage, uploadImage, uploadAsset } from './AssetImage';
 
 export { formatError, userError } from './errors';
 
-export { MAX_ASSET_BYTES, MAX_PREVIEW_BYTES } from "./asset-image-cache";
+export { IMAGE_TYPES, MAX_ASSET_BYTES, MAX_PREVIEW_BYTES } from "./asset-image-cache";
 export { previewImageProps, rasterIcon } from './image-preview';
 
 export { FileInput } from "./FileInput";

@@ -88,3 +88,12 @@ test('a non-public inference between drafting and publication keeps one preview'
   ]);
   assert.deepEqual(visibleReplyPreviews(state,new Set(['entry'])), []);
 });
+
+test('one cast preview disappears once the first of several messages commits', () => {
+  const state = reduce(initialReplyProgress(),
+    call(1,'model',bindings.inference), text(2,'model','**Ada:** Hi\n**Bea:** Hello'),
+    call(3,'first',bindings.output), published(4,'first','a'),
+    call(5,'second',bindings.output), published(6,'second','b'));
+  assert.equal(state.previews[0].messageId,'a');
+  assert.deepEqual(visibleReplyPreviews(state,new Set(['a'])),[]);
+});

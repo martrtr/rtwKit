@@ -9,6 +9,8 @@ pub(super) struct Service {
     operations: Operations<Read, Terminal>,
 }
 struct Read {
+    classic: bool,
+    narrator_active: bool,
     world: World,
     profile: Profile,
     budget: usize,
@@ -85,7 +87,10 @@ impl Read {
         // including incremental reads of large documents.
         let mut read_asset = false;
         while self.index < docs.len() {
-            if let Some(a) = docs[self.index] {
+            if let Some(a) = docs[self.index]
+                .as_ref()
+                .filter(|_| self.narrator_active || self.index == 3)
+            {
                 if read_asset {
                     return Ok(None);
                 }
@@ -107,10 +112,17 @@ impl Read {
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(name);
-        let instructions = if self.texts[0].trim().is_empty() {
-            DEFAULT.into()
+        let default = if self.classic {
+            "Respect the player's agency. Keep each participant's knowledge separate."
         } else {
-            expand(&self.texts[0], name, user, DEFAULT)
+            DEFAULT
+        };
+        let instructions = if !self.narrator_active {
+            String::new()
+        } else if self.texts[0].trim().is_empty() {
+            default.into()
+        } else {
+            expand(&self.texts[0], name, user, default)
         };
         let collection = json!({"contributions":[{"id":"narrator-context","schema":"rintawa.context.narrator@1","value":{"narratorId":self.world.narrator_id,"revision":self.profile.revision,"narratorName":name,"playerName":user,"instructions":instructions,"postHistoryInstructions":expand(&self.texts[1],name,user,""),"dialogueExamples":expand(&self.texts[2],name,user,""),"scenario":expand(&self.texts[3],name,user,"")},"revision":self.profile.revision,"provenance":{"world":self.world,"profile":self.profile,"names":self.names}}],"complete":true,"omittedReason":null});
         if x::encode(&collection)?.len() > self.budget {
@@ -169,7 +181,7 @@ impl Service {
         principal: &runtime_context::Principal,
         world: World,
         profile: Profile,
-        budget: usize,
+        (budget, query): (usize, &Value),
         expected_names: Option<(String, String)>,
         limits: (u64, usize),
     ) -> R<Value> {
@@ -186,6 +198,8 @@ impl Service {
                     world,
                     profile,
                     budget,
+                    classic: query["phase"] == "classic",
+                    narrator_active: query["narratorActive"] != false,
                     document: Document::default(),
                     index: 0,
                     texts: vec![],
@@ -216,14 +230,14 @@ impl Service {
                     if input_schema!=CONTEXT_INPUT{return Err("unsupported-schema")}
                     if !admission::permits("rintawa.narrator",p,&operation){return Err("access-denied")}
                     match operation.as_str(){
-                        "collect"=>{let budget=input["budgetBytes"].as_u64().filter(|n|*n>0&&*n<=57344).ok_or("invalid-context-request")?;let w=roles()?;let profile=profile(&w)?;self.admit(p,w,profile,budget as usize,None,(now,other_slots))},
+                        "collect"=>{let budget=input["budgetBytes"].as_u64().filter(|n|*n>0&&*n<=57344).ok_or("invalid-context-request")?;let w=roles()?;let profile=profile(&w)?;self.admit(p,w,profile,(budget as usize,&input["query"]),None,(now,other_slots))},
                         "revalidate"=>{
                             let c=input["captures"].as_array().filter(|a|a.len()==1).ok_or("invalid-captures")?;
                             let w:World=decode(&c[0]["provenance"]["world"])?;
                             let profile:Profile=decode(&c[0]["provenance"]["profile"])?;
                             let names:(String,String)=decode(&c[0]["provenance"]["names"])?;
                             if c[0]["id"]!="narrator-context"||c[0]["revision"]!=profile.revision||!valid(&w,&profile)?{return Err("stale-context")}
-                            self.admit(p,w,profile,57344,Some(names),(now,other_slots))
+                            self.admit(p,w,profile,(57344,&Value::Null),Some(names),(now,other_slots))
                         },
                         _=>Err("unsupported-operation"),
                     }

@@ -46,8 +46,12 @@ profiles. The storyteller also has `rintawa.narrator.profile@1`.
 `rintawa.narrator.world@1` binds roles, premise and initial conversation.
 Scenes owns membership and Chat owns history. For a new conversation,
 `begin-create` accepts an optional `members` array of up to 510 additional
-World object UUIDs. Narrator includes the player and narrator automatically.
-Forks copy the source context.
+World object UUIDs. The player is included automatically. New conversations include the narrator
+unless `includeNarrator` is false, which also skips the opening. Forks retain scene membership. The world's
+`narration` setting (also returned by `get-roles`) defaults to `classic`.
+One generation can produce several separate Chat messages for active speakers.
+Choose `group` for speaker selection and separate, private generation contexts.
+A manual speaker choice restricts that turn to the selected participant.
 
 Sources at `rintawa/world-setup/sources/v1` supply native drafts.
 [Discovery enrichers](../../docs/extension-development.md#adding-fields-to-another-extensions-objects)

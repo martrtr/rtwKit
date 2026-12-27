@@ -8,6 +8,9 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.view.ViewGroup.LayoutParams
 import android.webkit.*
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
@@ -35,10 +38,32 @@ internal val webFrontends = listOf(
 @Composable
 private fun WebShell(endpoint: Uri, ready: () -> Unit, failure: (String) -> Unit) {
     var callback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+    fun deliver(files: List<Uri>) {
         val selected = files.filter { it.scheme == "content" }
-        callback?.onReceiveValue(if (selected.isEmpty()) null else selected.toTypedArray())
+        val result = callback
         callback = null
+        result?.onReceiveValue(if (selected.isEmpty()) null else selected.toTypedArray())
+    }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { deliver(it) }
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { deliver(listOfNotNull(it)) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { deliver(it) }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { deliver(listOfNotNull(it)) }
+    var web by remember { mutableStateOf<WebView?>(null) }
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+    DisposableEffect(dispatcher, endpoint) {
+        val handler = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val target = web ?: return
+                target.evaluateJavascript("window.dispatchEvent(new Event('rtw-back',{cancelable:true}))") { unhandled ->
+                    if (web === target && unhandled != "false") {
+                        isEnabled = false
+                        try { dispatcher.onBackPressed() } finally { isEnabled = true }
+                    }
+                }
+            }
+        }
+        dispatcher.addCallback(handler)
+        onDispose { handler.remove() }
     }
     key(endpoint) {
         AndroidView(
@@ -46,12 +71,24 @@ private fun WebShell(endpoint: Uri, ready: () -> Unit, failure: (String) -> Unit
             factory = { context ->
                 WebView(context).apply {
                     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+                    web = this
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.setSupportMultipleWindows(false)
                     webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            val page = Uri.parse(url)
+                            if (page.scheme != endpoint.scheme || page.authority != endpoint.authority) return
+                            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                                val colors = listOf(android.R.color.system_accent1_500, android.R.color.system_accent2_500,
+                                    android.R.color.system_accent3_500, android.R.color.system_neutral1_500,
+                                    android.R.color.system_neutral2_500).map { "#%06x".format(context.getColor(it) and 0xffffff) }
+                                view.evaluateJavascript("window.rtwPalette=" + org.json.JSONArray(colors) +
+                                    ";window.dispatchEvent(new Event('rtw-palette'))", null)
+                            }
+                        }
                         override fun onPageCommitVisible(view: WebView, url: String) {
                             ready()
                         }
@@ -71,7 +108,23 @@ private fun WebShell(endpoint: Uri, ready: () -> Unit, failure: (String) -> Unit
                         override fun onShowFileChooser(view: WebView, result: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                             if (callback != null) return false
                             callback = result
-                            picker.launch(arrayOf("*/*"))
+                            val types = params.acceptTypes.flatMap { it.split(',') }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                            val many = params.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                            val images = types.isNotEmpty() && types.all { it.startsWith("image/") }
+                            try {
+                                if (images) {
+                                    val type = if (types.size == 1 && types.first() != "image/*")
+                                        ActivityResultContracts.PickVisualMedia.SingleMimeType(types.first())
+                                    else ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    val request = PickVisualMediaRequest(type)
+                                    if (many) photos.launch(request) else photo.launch(request)
+                                } else {
+                                    val mime = types.filter { '/' in it }.ifEmpty { listOf("*/*") }.toTypedArray()
+                                    if (many) files.launch(mime) else file.launch(mime)
+                                }
+                            } catch (_: ActivityNotFoundException) {
+                                deliver(emptyList())
+                            }
                             return true
                         }
                     }
@@ -79,6 +132,7 @@ private fun WebShell(endpoint: Uri, ready: () -> Unit, failure: (String) -> Unit
                 }
             },
             onRelease = { view ->
+                if (web === view) web = null
                 callback?.onReceiveValue(null)
                 callback = null
                 view.destroy()

@@ -88,9 +88,10 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
   const current = state?.downloading && state.kit?.packages[state.downloading];
   const button = t('Extension updates');
   const badge = (item?:Selection) => {
-    if (!api || (!item && kit && !all.rows.length && !error && !state?.error) || (item && !all.rows.some(row=>row.selection.instanceId===item.instanceId))) return null;
+    if (!api || state?.checking || !all.rows.length) return null;
+    if (item && !all.rows.some(row=>row.selection.instanceId===item.instanceId)) return null;
     const label = item ? t('Update {name}',{name:item.name}) : button;
-    const value = item ? 1 : kit ? all.rows.length : error || state?.error ? '!' : '…';
+    const value = item ? 1 : all.rows.length;
     return <Button className="extension-update-button" title={label} aria-label={label} disabled={disabled}
       onClick={event=>{
         event.stopPropagation();
@@ -103,6 +104,8 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
   };
   const toolbar = <>
     {badge()}
+    {!busy && !kit && state?.error==='permission' &&
+      <Button disabled={disabled} onClick={()=>void run(undefined,true)}><Icon name="unlock"/>{t('Allow access')}</Button>}
     <Dialog open={open} title={button} onClose={()=>setOpen(false)}>
       <div className="kit-updates">
         <div className="kit-source"><strong>{title}</strong><span>rtwKit · {channel} {kit && <code title={kit.commit}>{kit.commit.slice(0,8)}</code>}</span></div>

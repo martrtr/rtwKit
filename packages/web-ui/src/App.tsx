@@ -4,7 +4,7 @@ import {useWorldPanels} from './useWorldPanels';
 import {StageDrawer,useNotify} from '@rintawa/ui';
 import {ProfileAccess} from './ProfileAccess';
 import {useExtensions,rendererKey,rendererSetting,readRenderer} from './Extensions';
-import {contributionLabel,contributionMatches,searchTerms,viewContributions} from '@rintawa/ui/contributions';
+import {type ViewContribution,contributionLabel,contributionMatches,searchTerms,viewContributions} from '@rintawa/ui/contributions';
 import {loadProfile, readProfile,profileRequests,grantInstalled} from './profile';
 import {ProfileForm} from './ProfileForm';
 import {Welcome,Planet} from './Welcome';
@@ -12,12 +12,11 @@ import { ImageViewerPopup, type ViewerImage } from './ImageViewer';
 import { UpdateIndicator } from './UpdateIndicator';
 import { LaunchControls } from './LaunchControls';
 import { Secrets } from './Secrets';
-import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { viewState, BridgeError, RootBridge, resolveView, setActiveLocaleScope, setLocalePreference, normalizeLocale, type Caller, type View, type ViewState, type RestoreKey, type PermissionReview, type AssetRef } from '@rintawa/bridge';
+import { type TouchEvent as ReactTouchEvent, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { dismissLayer, viewState, BridgeError, RootBridge, resolveView, setActiveLocaleScope, setLocalePreference, normalizeLocale, type Caller, type View, type ViewState, type RestoreKey, type PermissionReview, type AssetRef } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
-import { FileInput, AssetImage, uploadImage, MAX_PREVIEW_BYTES, Button, Dialog, Icon, Input, Notice, Status, formatError, userError } from '@rintawa/ui';
+import { FileInput, IMAGE_TYPES, AssetImage, uploadImage, MAX_PREVIEW_BYTES, Button, Dialog, Icon, Input, Notice, Status, formatError, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
-import { Logo } from '@rintawa/ui/logo';
 import { WorldActions } from './WorldActions';
 import { WorldDetails, type World } from './WorldSettings';
 import { Surface, ViewDialog } from './Surface';
@@ -29,14 +28,14 @@ import { createWorldOnce, findCreatedWorld,type Template } from './world-creatio
 import { inspectUpdate, UpdatePermissions, type UpdateReview } from './UpdatePermissions';
 import { Permissions, permissionLabels } from './Permissions';
 import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
-import {materialPalette,isMaterial} from '@rintawa/ui/material';
-import { readMaterial, parseThemePreference, readThemePreference, writeThemePreference } from './theme-preference';
+import {materialPalette,isMaterial,orbit} from '@rintawa/ui/material';
+import { systemPalette, readMaterial, parseThemePreference, readThemePreference, writeThemePreference } from './theme-preference';
 import { cssSnippetIntent } from './css-snippets';
 import { bindHomeTheme } from './home-theme';
 import { PanelLabel } from './PanelLabel';
 
 type TemplateProfile = {artifact:string;componentId:string;slot:string;defaultSlot:boolean;subject:string};
-type TemplateInfo = { components: (TemplateComponent & {defaultSlot:boolean;enabled:boolean})[]; requestedGrants: { slot: string; componentId: string; permission: string }[]; hostRequirements: { artifact: string; componentId: string; target: string }[] };
+type TemplateInfo = { cover?:AssetRef|null; components: (TemplateComponent & {defaultSlot:boolean;enabled:boolean})[]; requestedGrants: { slot: string; componentId: string; permission: string }[]; hostRequirements: { artifact: string; componentId: string; target: string }[] };
 // RootBridge.connect() replaces the address with / during authentication.
 // Remember the runtime-issued shell ID before that happens.
 const loadedShell = location.pathname.match(/^\/shell\/([^/]+)\//)?.[1];
@@ -85,13 +84,52 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useLayoutEffect(() => { setActiveLocaleScope(selectedWorld); }, [selectedWorld]);
   const [baseTheme, setTheme] = useState(readThemePreference);
-  const theme=useMemo(()=>parseThemePreference(custom?.theme)??baseTheme,[baseTheme,custom?.theme]);
+  const [sceneColor,setSceneColor]=useState<string|null>(null);
+  const [system,setSystem]=useState(systemPalette);
+  useEffect(()=>{
+    const refresh=()=>setSystem(systemPalette());
+    let disposed=false, pending=false, last:string|null=null;
+    async function followDesktop(){
+      if(disposed||document.hidden||pending)return;
+      pending=true;
+      try{
+        const value=await bridge.client.request('ui.desktop.colors') as string|null;
+        if(disposed||value===last)return;
+        last=value;
+        Object.assign(window,{rtwPalette:value?.split(',').map(c=>'#'+c)});
+        refresh();
+      }catch{/* The runtime can be restarting. */}
+      finally{pending=false}
+    }
+    refresh();
+    window.addEventListener('rtw-palette',refresh);
+    const linux=/Linux/.test(navigator.userAgent)&&!/Android/.test(navigator.userAgent);
+    const timer=linux?window.setInterval(followDesktop,2000):undefined;
+    if(linux){
+      void followDesktop();
+      document.addEventListener('visibilitychange',followDesktop);
+    }
+    return ()=>{
+      disposed=true;
+      clearInterval(timer);
+      window.removeEventListener('rtw-palette',refresh);
+      document.removeEventListener('visibilitychange',followDesktop);
+    };
+  },[bridge]);
+  const theme=useMemo(()=>{
+    const customTheme=parseThemePreference(custom?.theme);
+    if(customTheme)return customTheme;
+    const material=readMaterial();
+    if(!sceneColor&&!material.system)return baseTheme;
+    const source=sceneColor?{seed:sceneColor,style:material.style}:material;
+    return {...baseTheme,palette:{...baseTheme.palette,...materialPalette(baseTheme.mode,source,system)}};
+  },[baseTheme,custom?.theme,sceneColor,system]);
   const [viewer,setViewer]=useState<ViewerImage|null>(null);
   const [coverPreview,setCoverPreview]=useState('');
   useEffect(()=>bridge.onImagePreview((preview,source)=>setViewer(current=>current??{preview,source})),[bridge]);
   useEffect(()=>{if(disconnected)setViewer(null);},[disconnected,bridge]);
   const [coverFile, setCoverFile] = useState<File | null>(null);
-  useEffect(()=>{if(!coverFile||coverFile.type!=='image/png'||coverFile.size>MAX_PREVIEW_BYTES){setCoverPreview('');return;}const url=URL.createObjectURL(coverFile);setCoverPreview(url);return()=>URL.revokeObjectURL(url);},[coverFile]);
+  useEffect(()=>{if(!coverFile||!IMAGE_TYPES.includes(coverFile.type)||coverFile.size>MAX_PREVIEW_BYTES){setCoverPreview('');return;}const url=URL.createObjectURL(coverFile);setCoverPreview(url);return()=>URL.revokeObjectURL(url);},[coverFile]);
   const [description,describe]=useState('');
   const [searching,setSearching]=useState(false);
   const [query,setQuery]=useState('');
@@ -112,7 +150,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   useEffect(() => () => uploadAbort.current?.abort(), []);
   const chooserPending = useRef(false);
   const [createOpen, setCreateOpen] = useState(false); const [worldName, setWorldName] = useState('');
-  const pendingCreation = useRef<{worldId:string;title:string;description:string;cover:AssetRef|null;profiles:TemplateProfile[]}|null>(null);
+  const pendingCreation = useRef<{worldId:string;title:string;description:string;cover:AssetRef|null|undefined;profiles:TemplateProfile[]}|null>(null);
   const creationInFlight = useRef(false);
   const [creationUnconfirmed,setCreationUnconfirmed] = useState(false);
   const [creationPermissions,setCreationPermissions]=useState<CreationPermission[]>([]);const [accessReady,setAccessReady]=useState(false);
@@ -237,17 +275,17 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     return ()=>{if(dialogRef.current?.target.kind==='view')setViewDialog(null);present(view,request.state)};
   }),[bridge,setViewDialog]);
   useEffect(() => {
-    if ((!createOpen&&!setup) || creationUnconfirmed || uploadBusy || templates.length) return;
+    if (!createOpen || creationUnconfirmed || uploadBusy || templates.length) return;
     const controller = new AbortController();
     templateMetadata<Template[]>(bridge.client, 'catalog', controller.signal).then(catalog => {
       if (controller.signal.aborted) return;
       setTemplates(catalog);
     }).catch(error => { if (!controller.signal.aborted) setError(errorText(error)); });
     return () => controller.abort();
-  }, [bridge, createOpen, creationUnconfirmed, uploadBusy, templates.length,setup]);
+  }, [bridge, createOpen, creationUnconfirmed, uploadBusy, templates.length]);
   useEffect(() => {
     setTemplateInfo(null); setApproved(false); setCreationPermissions([]);profileOptions([]);setAccessReady(false);
-    if ((!createOpen&&!setup) || creationUnconfirmed || uploadBusy || !template || template==='blank' || !templates.length) return;
+    if (!createOpen || creationUnconfirmed || uploadBusy || !template || template==='blank' || !templates.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     templateMetadata<TemplateInfo>(bridge.client, { digest: template }, signal).then(async info => {
@@ -265,7 +303,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       profileOptions(requested);setTemplateInfo(info); setCreationPermissions(permissions); setAccessReady(true);
     }).catch(error => { if (!signal.aborted) setError(errorText(error)); });
     return () => controller.abort();
-  }, [bridge, createOpen, template, creationUnconfirmed, uploadBusy, templates.length,setup]);
+  }, [bridge, createOpen, template, creationUnconfirmed, uploadBusy, templates.length]);
   useEffect(() => {
     if (!selectedWorld) return;
     let cancelled = false; let timer: ReturnType<typeof setTimeout>;
@@ -292,6 +330,19 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       }
     }).catch(error => setError(t('Workspace selection save failed: {error}', {error:formatError(error, undefined, t)})));
   };
+  const [coverRemoved,removeCover]=useState(false);
+  const defaultCover=coverRemoved?null:templateInfo?.cover;
+  function chooseTemplate(digest:string,catalog:Template[]){
+    setTemplates(catalog);
+    setTemplate(digest);
+    setTemplateInfo(null);
+    setAccessReady(false);
+    setWorldName(catalog.find(row=>row.digest===digest)?.name??'');
+    setCoverFile(null);
+    removeCover(false);
+    setApproved(false);
+    setError('');
+  }
   const importTemplate = async (file: File) => {
     uploadAbort.current?.abort();
     const abort = new AbortController(); uploadAbort.current = abort; setUploadBusy(true); setError(''); setUploadProgress('Uploading template…');
@@ -301,7 +352,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       const selected = catalog.find(row => row.digest === digest);
       if (!selected || selected.invalidReason) throw new Error(selected?.invalidReason ?? 'This RTW is not a World template.');
       if (!abort.signal.aborted) {
-        setTemplates(catalog); setTemplate(digest); setApproved(false);
+        chooseTemplate(digest,catalog);
       }
     } catch (failure) { if (!abort.signal.aborted) setError(errorText(failure)); }
     finally { if (uploadAbort.current === abort) { uploadAbort.current = null; setUploadBusy(false); setUploadProgress(''); } }
@@ -329,7 +380,6 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     // The durable World is known even if optional artwork or activation fails.
     pendingCreation.current=null;setCreationUnconfirmed(false);setCoverFile(null);
     setWorlds(rows=>[...rows.filter(row=>row.worldId!==world.worldId),world]);
-    if(setup)finishSetup();
     selectWorld(world.worldId);chooserPending.current=false;setCreateOpen(false);setWorldName('');
     let coverError='';
     // Template slot names are not instance IDs. Resolve each approved component
@@ -341,8 +391,8 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
           [{componentId:grant.componentId,enabled:true}]);
       }catch{notify?.({level:'error',message:tr('Could not save profile access.')})}
     }
-    if(attempt.cover||attempt.description||attempt.title!==world.title)try {
-      const updated=await bridge.client.request('world-sessions.set-metadata',{worldId:world.worldId,title:attempt.title,description:attempt.description||world.description||null,cover:attempt.cover??world.cover??null}) as World;
+    if(attempt.cover!==undefined||attempt.description||attempt.title!==world.title)try {
+      const updated=await bridge.client.request('world-sessions.set-metadata',{worldId:world.worldId,title:attempt.title,description:attempt.description||world.description||null,cover:attempt.cover===undefined?world.cover??null:attempt.cover}) as World;
       setWorlds(rows=>rows.map(row=>row.worldId===world.worldId?updated:row));
     } catch(error) { coverError=t('World created; artwork could not be confirmed. {error}', {error:formatError(error, undefined, t)}); }
     if(!world.active&&!world.pendingActive)await setWorldActive(world);
@@ -362,7 +412,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       if(!worldName.trim()||new TextEncoder().encode(worldName.trim()).length>256)throw new Error('Enter a World name of up to 256 UTF-8 bytes.');
       if(template!=='blank' && (templateInfo?.requestedGrants.length||creationPermissions.length||creationProfiles.length) && !approved)throw new Error('Allow the listed permissions in this World');
       if(uploadBusy || !template || (template!=='blank'&&(!accessReady||!templateInfo)))throw new Error('Choose an installed template.');
-      const cover=coverFile?await uploadImage(bridge.client,coverFile):null;
+      const cover=coverFile?await uploadImage(bridge.client,coverFile):coverRemoved?null:undefined;
       if(template==='blank'){
         // The empty-world operation allocates its own ID. Never retry an uncertain write.
         let world:World;
@@ -446,12 +496,12 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     }
     if(method==='ui.profile.read')return readProfile(bridge.client,source,args);
     if(method==='ui.theme.list'&&source.worldId===null&&provides(SETTINGS_RENDERER)){
-      return {material:readMaterial(),selected:themed?rendererKey(themed):''};
+      return {systemPalette:systemPalette(),material:readMaterial(),selected:themed?rendererKey(themed):''};
     }
     if(method==='ui.theme.list'||method==='ui.theme.select'){
       if(source.worldId!==null||!provides('rintawa.ui.appearance'))throw new BridgeError('permission-denied','not-started');
       const items=choicesRef.current.map(item=>({id:rendererKey(item.view),label:contributionLabel(item)}));
-      if(method==='ui.theme.list')return {items,selected:themed?rendererKey(themed):'',material:readMaterial()};
+      if(method==='ui.theme.list')return {items,selected:themed?rendererKey(themed):'',systemPalette:systemPalette(),material:readMaterial()};
       if(typeof args.id!=='string'||(args.id!==''&&!items.some(i=>i.id===args.id)))throw new BridgeError('invalid-request','not-started');
       localStorage.setItem(rendererSetting,args.id);chooseRenderer(args.id);return null;
     }
@@ -519,10 +569,12 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       const row=items.find(item=>item.id===args.section&&item.view.activation===args.activation&&item.view.worldId===null&&
         item.view.provides.some(p=>p.id==='rintawa.ui.appearance'&&p.version===1&&p.selected));
       const preset=row?.presets?.[args.index];
-      if(!preset||JSON.stringify(preset)!==args.preview)throw new BridgeError('unavailable','not-started');
+      const auto=!!row?.presets?.length&&args.index===-1&&args.preview==='system';
+      if(!auto&&(!preset||JSON.stringify(preset)!==args.preview))throw new BridgeError('unavailable','not-started');
       if(!visible())throw new BridgeError('unavailable','not-started');
-      const material={...readMaterial(),seed:preset.accent};
-      const next=parseThemePreference({mode:preset.mode,palette:materialPalette(preset.mode,material),design:readThemePreference().design});
+      const material={...readMaterial(),system:auto,seed:preset?.accent??orbit.seed};
+      const {mode,design}=readThemePreference();
+      const next=parseThemePreference({mode,palette:materialPalette(mode,material,systemPalette()),design});
       if(!next)throw new BridgeError('invalid-request','not-started');
       writeThemePreference(next,material);setTheme(next);return null;
     }
@@ -533,7 +585,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       if (!theme) throw new BridgeError('invalid-request', 'not-started');
       if(args.material!==undefined){
         if(!isMaterial(args.material))throw new BridgeError('invalid-request','not-started');
-        Object.assign(theme.palette,materialPalette(theme.mode,args.material));
+        Object.assign(theme.palette,materialPalette(theme.mode,args.material,systemPalette()));
       }
       writeThemePreference(theme,args.material);
       setTheme(theme); return null;
@@ -555,9 +607,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
           const catalog=await templateMetadata<Template[]>(bridge.client, 'catalog');
           if(!catalog.some(row=>row.digest===args.template&&!row.invalidReason))throw new BridgeError('invalid-request','not-started');
           if(!homeRenderer&&!toolVisible())throw new BridgeError('unavailable','not-started');
-          setTemplates(catalog);setTemplate(args.template);
-        } else {setTemplates([]);setTemplate('');}
-        describe('');setWorldName('');setCoverFile(null);setError('');
+          chooseTemplate(args.template,catalog);
+        } else {chooseTemplate('',[]);}
+        describe('');
         setApproved(false);setTemplateInfo(null);setAccessReady(false);setCreateOpen(true);return null;
       }catch(error){chooserPending.current=false;throw error;}
     }
@@ -610,7 +662,26 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const openApp=(view:View)=>present(view);
   const utility=primary.find(item=>item.view.provides.some(p=>p.id===SETTINGS_RENDERER&&p.selected));
   const globalSettings=selectedView(views,null,SETTINGS_RENDERER);
-  const nav=<nav className="home-apps" aria-label={tr('Home apps')}>
+  // Keep swipes on the tab bar. Content gestures belong to each view (maps, carousels, sliders).
+  const swipe=useRef<React.Touch|null>(null);
+  const tabGestures={
+    onTouchStart(event:ReactTouchEvent<HTMLElement>){
+      const bar=event.currentTarget;
+      swipe.current=event.touches.length===1&&bar.scrollWidth<=bar.clientWidth?event.touches[0]:null;
+    },
+    onTouchCancel(){swipe.current=null},
+    onTouchEnd(event:ReactTouchEvent<HTMLElement>){
+      const start=swipe.current,end=event.changedTouches[0];
+      swipe.current=null;
+      if(!start||!end||start.identifier!==end.identifier)return;
+      const dx=end.clientX-start.clientX;
+      if(Math.abs(dx)<42||Math.abs(dx)<2*Math.abs(end.clientY-start.clientY))return;
+      const tabs=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
+      const active=tabs.findIndex(button=>button.getAttribute('aria-current')==='page');
+      if(active>=0)tabs[active+(dx<0?1:-1)]?.click();
+    }
+  };
+  const nav=<nav {...tabGestures} className="home-apps" aria-label={tr('Home apps')}>
     <button aria-current={!activeHomeApp?'page':undefined} onClick={()=>setHomePresentation(null)}><Icon name="world"/>{tr('Worlds')}</button>
     {primary.map(item=><button key={item.id} aria-current={activeHomeApp?.id===item.view.id?'page':undefined} onClick={()=>openApp(item.view)}>
       <Icon name={item.icon??'grid'}/>{contributionLabel(item)}</button>)}
@@ -618,17 +689,44 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   </nav>;
   const matches = searchTerms(query);
   const foundWorlds = searching ? worlds.filter(w=>matches([w.title,w.description??''])) : [];
+  const showCreate = searching && home && matches([tr('New World'), tr('Create a world')]);
   const foundViews = searching ? [
     ...(globalSettings ? extensions.sections : []),
     ...primary.filter(app=>!extensions.sections.some(section=>section.view.id===app.view.id)),
+    ...extra.map((view):ViewContribution=>({id:view.id,view,label:view.title,order:0})),
   ].filter(contributionMatches(query,locale)) : [];
   const settingsWorld = selected?.active && selected.pendingActive !== false ? selected : null;
   const { view: dialogView, canPresent } =
     resolveDialog(viewDialog, views, selectedWorld, settingsWorld != null, worldActive);
   const shellRenderer = selectedView(views, null, 'rintawa.host.shell');
-  const {attach,change,returnToStage,panels}=useWorldPanels(bridge,views);
+  const {attach,change,returnToStage,panels}=useWorldPanels(bridge,views,setSceneColor);
   const focusedPanel=panels.find(p=>p.expanded&&!p.hidden);
   const ownsHomeRenderer = homeRenderer && homeRenderer.restoreKey.instanceId === shellRenderer?.restoreKey.instanceId;
+  const backing=useRef(false);
+  useEffect(()=>{
+    const back=(event:Event)=>{
+      if(event.defaultPrevented)return;
+      const modal=!!document.querySelector('dialog:modal');
+      const panel=focusedPanel??panels.filter(p=>!p.hidden).at(-1);
+      if(!modal&&!bridge.panelModalOpen&&home&&!activeHomeApp&&!setup){
+        if(dismissLayer())event.preventDefault();
+        return;
+      }
+      if(setup&&!modal&&!bridge.panelModalOpen&&!document.querySelector('.welcome [data-rtw-back],.welcome iframe'))return;
+      event.preventDefault();
+      if(backing.current)return;
+      backing.current=true;
+      void (async()=>{
+        if(await bridge.back(panel?.view?.id??(home?activeHomeApp:current)?.id))return;
+        if(dismissLayer()||modal||setup)return;
+        if(panel)change(panel.id,'close',panel.view);
+        else if(home)setHomePresentation(null);
+        else {setHomePresentation(null);selectWorld(null)}
+      })().finally(()=>{backing.current=false});
+    };
+    window.addEventListener('rtw-back',back);
+    return ()=>window.removeEventListener('rtw-back',back);
+  });
   function manage(id:string){
     const section=routing.current.sections.find(row=>row.view.provides.some(p=>p.id==='rintawa.ui.home.renderer'&&p.selected));
     const settings=selectedView(routing.current.views,null,SETTINGS_RENDERER);
@@ -651,15 +749,15 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     const item=[...primary,...extensions.sections].find(item=>item.view.id===view.id);
     return {id:view.id,title:item?contributionLabel(item):view.title,icon:item?.icon};
   };
-  const creation = creationUnconfirmed?<section><p>{tr('The creation request may already have saved a World. Check its exact identity before creating another.')}</p>{error&&<Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={()=>{closeCreate();if(setup)finishSetup()}}>{tr('Close and review Worlds')}</Button><Button disabled={busy} onClick={discardCreationReview}>{tr('Discard this review')}</Button><Button className="primary" disabled={busy} onClick={()=>void createWorld()}>{tr('Check created world')}</Button></footer></section>:!template?<div className="template-picker">
+  const creation = creationUnconfirmed?<section><p>{tr('The creation request may already have saved a World. Check its exact identity before creating another.')}</p>{error&&<Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Close and review Worlds')}</Button><Button disabled={busy} onClick={discardCreationReview}>{tr('Discard this review')}</Button><Button className="primary" disabled={busy} onClick={()=>void createWorld()}>{tr('Check created world')}</Button></footer></section>:!template?<div className="template-picker">
       <input ref={fileInput} className="template-file" type="file" accept=".rtw" hidden disabled={uploadBusy || busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importTemplate(file); }} />
-      <button className="orbit-row" disabled={uploadBusy} onClick={()=>setTemplate('blank')}>
+      <button className="orbit-row" disabled={uploadBusy} onClick={()=>chooseTemplate('blank',templates)}>
         <span className="orbit-tile"><Icon name="world"/></span><span><b>{tr('Blank world')}</b><small>{tr('Choose extensions yourself')}</small></span><Icon name="chevronRight" size={18}/>
       </button>
       <h3>{tr('From a template')}</h3>
       <div className="orbit-group">
       <TemplatePicker bridge={bridge} sources={primary.filter(item=>item.worldSource)} templates={templates} disabled={uploadBusy}
-        choose={(digest,catalog)=>{setTemplates(catalog);setError('');setTemplate(digest);setApproved(false)}}/>
+        choose={chooseTemplate}/>
       <button className="orbit-row" onClick={()=>fileInput.current?.click()} disabled={uploadBusy}>
         <span className="orbit-tile"><Icon name="upload"/></span><span><b>{tr('Open an RTW file')}</b><small>.rtw</small></span><Icon name="chevronRight" size={18}/>
       </button>
@@ -667,15 +765,16 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       {uploadProgress && <Status>{uploadProgress.startsWith('Uploading template… ')?tr('Uploading template… {percent}%',{percent:parseInt(uploadProgress.slice('Uploading template… '.length),10)}):tr(uploadProgress)}</Status>}
       {error&&<Status error>{tr(error)}</Status>}
     </div>:<form className="world-create" data-template={template} onSubmit={event=>{event.preventDefault();void createWorld()}}>
-      <Button disabled={busy} className="template-source" title={tr('Change template')} onClick={()=>{setTemplate('');setError('')}}><Icon name="arrowLeft"/>{template==='blank'?tr('Blank world'):templates.find(t=>t.digest===template)?.name}<Icon name="check" size={18}/></Button>
+      <Button disabled={busy} data-rtw-back="" className="template-source" title={tr('Change template')} onClick={()=>{setTemplate('');setError('')}}><Icon name="arrowLeft"/>{template==='blank'?tr('Blank world'):templates.find(t=>t.digest===template)?.name}<Icon name="check" size={18}/></Button>
       <div className="world-identity">
       <label>{tr('World name')}<Input id="world-name" value={worldName} onChange={event=>setWorldName(event.target.value)} placeholder={tr('Give your world a name')} autoFocus disabled={busy}/></label>
       <div className="cover-choice">
         {coverPreview&&coverFile?<button type="button" className="world-cover-preview" onClick={()=>setViewer({preview:{blob:coverFile,name:coverFile.name}})}>
           <img src={coverPreview} alt={tr('World cover')}/>
-        </button>:<span className="world-cover-empty"><Icon name="image" size={32}/></span>}
-        <label className="rtw-button"><Icon name="upload"/>{tr('Choose cover')}<input type="file" accept="image/png" disabled={busy} onChange={event=>setCoverFile(event.target.files?.[0]??null)}/></label>
-        {coverFile?<button type="button" className="icon-button" disabled={busy} aria-label={tr('Remove cover')} onClick={()=>setCoverFile(null)}><Icon name="trash"/></button>:<small>PNG</small>}
+        </button>:defaultCover?<span className="world-cover-preview"><AssetImage client={bridge.client} reference={defaultCover} alt={tr('World cover')}/></span>:<span className="world-cover-empty"><Icon name="image" size={32}/></span>}
+        <label className="rtw-button"><Icon name="upload"/>{tr('Choose cover')}<input type="file" accept={IMAGE_TYPES.join(',')} disabled={busy} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file){setCoverFile(file);removeCover(false)}}}/></label>
+        {coverFile||defaultCover?<button type="button" className="icon-button" disabled={busy} aria-label={tr('Remove cover')} onClick={()=>{setCoverFile(null);removeCover(true)}}><Icon name="trash"/></button>:null}
+        {templateInfo?.cover&&(coverRemoved||coverFile)&&<Button disabled={busy} onClick={()=>{setCoverFile(null);removeCover(false)}}>{tr('Restore cover')}</Button>}
       </div>
       </div>
       <label>{tr('Description')}<textarea disabled={busy} value={description} rows={2} onChange={event=>describe(event.target.value)}/></label>
@@ -684,18 +783,20 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       {templateInfo && <details className="template-requirements"><summary>{tr('Included extensions and permissions')} <span>{templateInfo.components.length}</span></summary>{templateInfo.components.map(slot => <p key={slot.slot}>{slot.packageId ?? slot.slot} {slot.version}</p>)}<ul>{creationProfiles.map(g=><li key={JSON.stringify(g)}>{g.slot}/{g.componentId} · {tr(permissionLabels['profile-read'])}</li>)}{templateInfo.requestedGrants.map(grant => <li key={`${grant.slot}/${grant.componentId}/${grant.permission}`}>{grant.slot}/{grant.componentId}: {grant.permission}{grant.permission==='published-preference-write'&&tr(' (changes shared settings for all worlds)')}</li>)}{creationPermissions.flatMap(p=>[...p.httpOrigins.map(origin=><li key={`${p.slot}/${p.componentId}/http/${origin}`}>{p.slot}/{p.componentId}: {tr('connect to {origin}',{origin})}</li>),...p.secretRead.map(path=><li key={`${p.slot}/${p.componentId}/secret/${path}`}>{p.slot}/{p.componentId}: {tr('read saved credential {path}',{path})}</li>)])}</ul></details>}
       {(!!templateInfo?.requestedGrants.length||!!creationPermissions.length||!!creationProfiles.length) && <label className="template-approval"><span>{tr('Allow the listed permissions in this World')}</span><input className="manage-switch" type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} /></label>}
       </div>
-      {error && <Status error>{tr(error)}</Status>}<footer>{!setup&&<Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button>}<Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || (template!=='blank'&&(!templateInfo || !accessReady || ((!!templateInfo.requestedGrants.length || !!creationPermissions.length||!!creationProfiles.length) && !approved)))}>{tr('Create world')}</Button></footer></form>;
-  const controls = <><UpdateIndicator bridge={bridge} views={views}/><WorldActions create={home&&!busy&&loaded?openCreate:undefined} power={selected&&!home?()=>void setWorldActive(selected):undefined} pending={busy} hostTools={selectedWorld?worldTools.map(({view})=>({...toolLabel(view),open:()=>openTool(view,selectedWorld)})):extra.map(view=>({...toolLabel(view),open:()=>openApp(view)}))} bridge={bridge} world={home ? null : selected ?? null} reviewDelete={reviewDelete} reviewed={()=>deletePrompt(null)} settings={()=>selectedWorld?manage(selectedWorld):globalSettings&&openApp(globalSettings)} refresh={refresh} deleted={removeWorld} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} /></>;
+      {error && <Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button><Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || (template!=='blank'&&(!templateInfo || !accessReady || ((!!templateInfo.requestedGrants.length || !!creationPermissions.length||!!creationProfiles.length) && !approved)))}>{tr('Create world')}</Button></footer></form>;
+  const controls = <><UpdateIndicator bridge={bridge} views={views}/><WorldActions power={selected&&!home?()=>void setWorldActive(selected):undefined} pending={busy} hostTools={selectedWorld?worldTools.map(({view})=>({...toolLabel(view),open:()=>openTool(view,selectedWorld)})):[]} bridge={bridge} world={home ? null : selected ?? null} reviewDelete={reviewDelete} reviewed={()=>deletePrompt(null)} settings={()=>selectedWorld?manage(selectedWorld):globalSettings&&openApp(globalSettings)} refresh={refresh} deleted={removeWorld} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} /></>;
   return <main className="shell" data-rtw-view="shell">
     <section className="shell-body">
-      {ready && home && setup && <Welcome bridge={bridge} profile={profile} steps={extensions.steps} save={updateProfile} finish={()=>{closeCreate();finishSetup()}} world={creation} busy={busy||uploadBusy} editing={!!template} />}
+      {ready && home && setup && <Welcome bridge={bridge} profile={profile} steps={extensions.steps} save={updateProfile} finish={finishSetup} />}
       {!ready&&<div className="orbit-loading"><Planet/></div>}
       {ready && home && !setup && <section className="home-page" aria-label={tr('Home')}><header className="home-topbar">
-        <div className="orbit-brand"><button className="orbit-avatar" title={tr('Local profile')} aria-label={tr('Local profile')} onClick={openProfile}>{profile?.avatar?<img src={profile.avatar} alt=""/>:<Icon name="user"/>}</button>
-          <button className="home-button" aria-label={tr('Home')} onClick={()=>setHomePresentation(null)}><Logo/>Rintawa</button></div>
+        <button className="profile-link" title={profile?.name || tr('Local profile')} aria-label={tr('Local profile')} onClick={openProfile}>
+          <span className="orbit-avatar">{profile?.avatar?<img src={profile.avatar} alt=""/>:<Icon name="user"/>}</span>
+          <span>{profile?.name || tr('Local profile')}</span>
+        </button>
         {nav}
         <div className="world-actions">
-          <button className="icon-button global-search" aria-label={tr('Search')} title={tr('Search')+' · Ctrl K'} onClick={()=>{setQuery('');setSearching(true)}}><Icon name="search"/></button>
+          <button className="global-search" aria-label={tr('Search')} title={tr('Search')+' · Ctrl K'} onClick={()=>{setQuery('');setSearching(true)}}><Icon name="search"/><span>{tr('Search')}</span></button>
           <LaunchControls bridge={bridge}/>
           {bridge.access==='private'&&<button className="icon-button" title={tr('Log out')} onClick={()=>void bridge.logout().then(()=>location.reload())}><Icon name="logout"/></button>}
           {controls}
@@ -703,13 +804,12 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         <Surface bridge={bridge} view={activeHomeApp ?? homeRenderer} onFrame={!activeHomeApp && ownsHomeRenderer ? bindHomeTheme : undefined} label={activeHomeApp?.title ?? tr('Home')} state={activeHomeApp&&activeHomeApp.activation===homePresentation?.activation?homePresentation.state:undefined} onClose={activeHomeApp?()=>setHomePresentation(null):undefined}/>
       </section>}
       {home&&managed&&<Dialog open title={managed.title} onClose={()=>editWorld(null)}>
-        <div className="manage-actions">
+        <WorldDetails key={managed.worldId} bridge={bridge} world={managed} saved={savedWorld}
+          onDelete={()=>{editWorld(null);deletePrompt(managed)}}>
           <Button onClick={()=>{editWorld(null);selectWorld(managed.worldId);if(!managed.active&&managed.pendingActive===null)void setWorldActive(managed)}}><Icon name="arrowUpRight"/>{tr('Open world')}</Button>
           {worldTools.map(item=><Button key={item.id} onClick={()=>openTool(item.view,managed.worldId)}><Icon name={item.icon??'package'}/>{contributionLabel(item)}</Button>)}
           {managed.active&&selectedView(views,managed.worldId,SETTINGS_RENDERER)&&<Button onClick={()=>{editWorld(null);showScoped({worldId:managed.worldId,state:{scopeTitle:managed.title}})}}><Icon name="settings"/>{tr('Extension settings')}</Button>}
-          <Button className="danger" onClick={()=>{editWorld(null);deletePrompt(managed)}}><Icon name="trash"/>{tr('Delete World')}</Button>
-        </div>
-        <WorldDetails key={managed.worldId} bridge={bridge} world={managed} saved={savedWorld}/>
+        </WorldDetails>
       </Dialog>}
       {!home&&<section className={immersive?"world-stage immersive":"world-stage"} data-focused={!!focusedPanel} data-rtw-view="workspace" data-view-title={current?.title}>
         <header className="world-topbar" hidden={panels.some(p=>!p.view&&!p.hidden&&!p.expanded&&p.side==='popup')}>
@@ -721,7 +821,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
             </button>
             {controls}
           </div>
-          {sections.length>1&&<nav className="world-sections" aria-label={selected?.title}>
+          {sections.length>1&&<nav {...tabGestures} className="world-sections" aria-label={selected?.title}>
             {tools.map(({view,nav})=><button key={view.id} aria-label={tr(view.title)} title={tr(view.title)} aria-current={(focusedPanel?focusedPanel.view?.id:current?.id)===view.id?'page':undefined}
               aria-pressed={nav?.presentation==='drawer'?panels.some(p=>p.view&&p.id===view.id&&!p.hidden):undefined}
               onClick={event=>{
@@ -793,9 +893,13 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         <input autoFocus className="rtw-input" type="search" placeholder={tr('Worlds, settings and apps')}
           aria-label={tr('Worlds, settings and apps')} value={query} onChange={e=>setQuery(e.currentTarget.value)}
           onKeyDown={e=>{
-            if(e.key==='Enter'&&!e.nativeEvent.isComposing&&query.trim()&&foundWorlds.length+foundViews.length===1)
+            if(e.key==='Enter'&&!e.nativeEvent.isComposing&&query.trim()&&foundWorlds.length+foundViews.length+Number(showCreate)===1)
               e.currentTarget.parentElement?.querySelector<HTMLButtonElement>('.orbit-row')?.click();
           }}/>
+        {showCreate&&<div className="orbit-group"><button className="orbit-row" disabled={busy}
+          onClick={()=>{setSearching(false);openCreate()}}>
+          <span className="orbit-tile"><Icon name="plus"/></span>{tr('New World')}
+        </button></div>}
         {!!foundWorlds.length&&<div className="orbit-group">
           {foundWorlds.map(w=><button key={w.worldId} className="orbit-row" onClick={()=>{
             setSearching(false);setHomePresentation(null);selectWorld(w.worldId);
@@ -812,10 +916,10 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
               {item.summary&&' · '+contributionLabel(item.summary)}</small></span><Icon name="chevronRight"/>
           </button>)}
         </div>}
-        {!foundWorlds.length&&!foundViews.length&&<Status>{tr('No results')}</Status>}
+        {!showCreate&&!foundWorlds.length&&!foundViews.length&&<Status>{tr('No results')}</Status>}
       </div>
     </Dialog>}
-    <Dialog open={createOpen&&!setup} title={tr('Create a world')} onClose={closeCreate}>{createOpen&&!setup&&creation}</Dialog>
+    <Dialog open={createOpen} title={tr('Create a world')} onClose={closeCreate}>{createOpen&&creation}</Dialog>
     {cacheLimit&&<CacheDialog limit={cacheLimit} close={()=>reviewCache('')}/>}
     {viewer&&<ImageViewerPopup image={viewer} onClose={()=>setViewer(null)}/>}
   </main>;

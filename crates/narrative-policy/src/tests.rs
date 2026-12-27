@@ -3168,3 +3168,58 @@ fn a_late_speaker_takes_priority_over_surplus_scenery() {
     assert!(proposals.iter().any(|p| p.name == "Guard" && p.speak));
     assert_eq!(text, "Gate, Hill, Inn. Guard waves.");
 }
+
+fn scene(mode: &str) -> State {
+    let mut state = review_state(vec![]);
+    state.config.max_outputs = 3;
+    let ids = [Uuid::from_u128(2), Uuid::from_u128(3)];
+    let mut cast = review_facts("cast", "unused");
+    cast.schema = "rintawa.context.candidates@1".into();
+    cast.value = json!({"subjects":ids,"labels":[{"subject":ids[0],"label":"Ada"},{"subject":ids[1],"label":"Guide"}],"next":null,"narration":{"mode":mode,"narratorId":ids[1]}});
+    state
+        .merge_collection(
+            &review_binding("cast", true, Phase::Candidates),
+            review_collection(vec![cast]),
+        )
+        .unwrap();
+    state
+}
+#[test]
+fn classic_validates_a_whole_turn_before_publishing() {
+    let mut s = scene("classic");
+    for answer in [
+        "**Ada:** Hello\n**Player:** No",
+        "**Ada:**\n**Guide:** Hi",
+        "Unmarked",
+        "**Ada:** A\n**Guide:** B\n**Ada:** C\n**Guide:** D",
+    ] {
+        assert!(s.split_response(answer).is_err());
+        assert!(s.pending_lines.is_empty());
+    }
+    s.split_response("**Ada:** Hello\n\nMore\n**Guide**: End\n**Ada:** Back")
+        .unwrap();
+    assert_eq!(s.pending_lines.len(), 3);
+    assert_eq!(
+        s.pending_lines[0],
+        (Uuid::from_u128(2), "Hello\n\nMore".to_owned())
+    );
+    s.eligible = Some(vec![Uuid::from_u128(2)]);
+    assert!(!s.narrator_active());
+    assert_eq!(
+        s.split_response("**Guide:** No"),
+        Err("invalid-classic-speaker")
+    );
+}
+#[test]
+fn classic_respects_manual_selection_and_duplicate_names() {
+    let mut s = scene("classic");
+    let actor = Uuid::from_u128(2);
+    s.labels.insert(actor, "Guide".into());
+    assert!(s.split_response("**Guide:** Ambiguous").is_err());
+    s.split_response("**S1:** Hello\n**S2:** Hi").unwrap();
+    assert_eq!(s.pending_lines[0].0, actor);
+    s.requested_subject = Some(actor);
+    assert!(!s.classic());
+    assert_eq!(s.direction_subjects(), [actor]);
+    assert!(!scene("group").classic());
+}

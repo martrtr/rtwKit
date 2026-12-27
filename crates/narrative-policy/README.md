@@ -8,7 +8,7 @@ not authority.
 
 The first `rintawa.narrative.request@1` input is `{config,request}`. Config names
 allowed binding keys, an ordered contributor list, required/optional status, phase
-(`references`, `direction`, `output`), projections and byte budgets. A contributor
+(`candidates`, `references`, `direction`, `output`), projections and byte budgets. A contributor
 receives its own projection, not earlier contributors' output. `relatedRefs` is
 separate from original `contextRefs`, so expanded references cannot accidentally
 select a different persona. Model choice is opaque and validated by the AI owner.
@@ -17,6 +17,17 @@ client disables it. `maxOutputs` is between one and four; the stock template
 chooses three public replies, including Narrator. Every explicit message or
 Continue starts a new bounded run; direction or the run budget can end it
 earlier. Reaching the limit never starts another run automatically.
+
+An optional `narration: {mode,narratorId}` on every candidates page selects
+the World mode. In `classic` the eligible cast shares one output projection
+and one model call. The prompt supplies exact `**Name:**` headings, with
+numbered aliases for ambiguous names. Each heading starts a separate message.
+An unmarked answer is valid for a solo speaker. All headings and the count
+are checked before publication. Each write uses the preceding Chat receipt
+and revalidates required sources. A conflict stops the remaining writes and
+keeps prior commits. A manually requested turn uses one eligible speaker.
+Group mode (also used by providers without a mode) retains speaker routing
+and separate output projections. Optional encounter handoffs belong to group mode.
 
 When configured, `introductions` maps `binding` and `perspective` to the
 discovery effect and read operation, with `actorKind` and `placeKind`

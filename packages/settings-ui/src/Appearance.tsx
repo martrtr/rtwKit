@@ -21,7 +21,7 @@ function App() {
   const [client, setClient] = useState<Client | null>(null);
   const [theme, setTheme] = useState(() => resolveTheme({ mode: 'dark' }));
   const [error, setError] = useState('');
-  const [renderers,setRenderers]=useState<{items:{id:string;label:string}[];selected:string;material:Material}>({items:[],selected:'',material:orbit});
+  const [renderers,setRenderers]=useState<{items:{id:string;label:string}[];selected:string;systemPalette?:string[];material:Material}>({items:[],selected:'',material:orbit});
   const [saving, setSaving] = useState(false);
   const preference = useSyncExternalStore(subscribeLocale, () => getLocalePreference(client?.worldId));
   useEffect(() => {
@@ -60,10 +60,11 @@ function App() {
     catch (error) { setError(error instanceof Error ? error.message : 'Operation unavailable.'); }
     finally { setSaving(false); }
   }
-  async function changeTheme(mode: Theme['mode'],preset?:Preset,style=renderers.material.style) {
+  async function changeTheme(mode: Theme['mode'],preset?:Preset|null,style=renderers.material.style) {
     if (!client || saving) return;
     setSaving(true); setError('');
-    const material={seed:preset?.accent??renderers.material.seed,style};
+    const material={seed:preset===null?orbit.seed:preset?.accent??renderers.material.seed,style,
+      system:preset===undefined?!!renderers.material.system:preset===null};
     try { await client.request('ui.theme.set',{theme:{mode,design:theme.design},material}); setRenderers(prev=>({...prev,material})); }
     catch (error) { setError(error instanceof Error ? error.message : 'Operation unavailable.'); }
     finally { setSaving(false); }
@@ -72,11 +73,11 @@ function App() {
   const renderer = renderers.items.find(item=>item.id===renderers.selected)?.label ?? 'Orbit';
   return <main className="manage-page appearance">
     <h1>{t('Appearance')}</h1>
-    {!world && presets.length>0 && <Presets presets={presets} accent={renderers.material.seed} style={renderers.material.style} disabled={saving||!!renderers.selected}
-      apply={(_,preset)=>void changeTheme(preset.mode,preset)}/>}
+    {!world && presets.length>0 && <Presets presets={presets} mode={theme.mode} systemPalette={renderers.systemPalette} material={renderers.material} disabled={saving||!!renderers.selected}
+      apply={(_,preset)=>void changeTheme(theme.mode,preset)}/>}
     {!world && !renderers.selected && <section className="material-styles"><h2>{t('Color style')}</h2>
       <div>{styles.map(style=>{
-        const preview=materialPalette(theme.mode,{...renderers.material,style});
+        const preview=materialPalette(theme.mode,{...renderers.material,style},renderers.systemPalette);
         return <button key={style} disabled={saving} aria-pressed={style===renderers.material.style}
           onClick={()=>void changeTheme(theme.mode,undefined,style)}>
           <span style={{background:preview.tint}}><i style={{background:preview.accent}}/><i style={{background:preview.selected}}/></span>

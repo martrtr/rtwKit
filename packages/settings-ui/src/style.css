@@ -59,14 +59,16 @@ html,body,#root{height:100%;margin:0;overflow:hidden}*{box-sizing:border-box}
 
 .appearance{padding:4px;gap:18px}
 .appearance h3{font-size:36px;letter-spacing:-.056em}
-.orbit-presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:4px}
+.orbit-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr));gap:12px;padding:4px}
 .orbit-presets button{background:var(--rtw-surface);padding:9px 9px 15px;border-radius:24px;display:grid;justify-content:stretch;gap:12px;min-width:0}
 .orbit-presets button[aria-pressed=true]{box-shadow:0 0 0 2px var(--rtw-accent)}
 .orbit-presets button:hover .sample{scale:.97}
 .orbit-presets button>span{display:flex;align-items:center;justify-content:center;gap:10px}
-.orbit-presets button .sample{display:flex;justify-content:space-evenly;gap:6%;height:96px;font-size:clamp(26px,3vw,60px);letter-spacing:-.08em;border-radius:17px;transition:scale .24s var(--pop)}
-.orbit-presets .sample span{border-radius:40px;padding:7px;width:min(39%,98px);display:flex;align-items:center}
-.orbit-presets .sample i{width:55%;aspect-ratio:1;border-radius:50%;flex:none}
+.orbit-presets button .sample{height:82px;gap:0;border-radius:18px;transition:scale .2s}
+.orbit-presets .sample i{width:min(32%,48px);aspect-ratio:1;border-radius:50%;flex:none}
+.orbit-presets .sample i+i{margin-left:-6%}
+.orbit-presets button>span:last-child{flex-wrap:wrap;gap:5px;overflow-wrap:anywhere}
+
 @media(max-width:930px){
  .quick button{padding:17px;gap:8px;font-size:18px}
  .quick button>svg:first-child{width:35px;height:35px;padding:0}
@@ -74,7 +76,9 @@ html,body,#root{height:100%;margin:0;overflow:hidden}*{box-sizing:border-box}
 }
 @media(max-width:930px){
  .orbit-presets{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
- .orbit-presets button .sample{height:72px;font-size:35px}
+ .orbit-presets button:first-child:last-child,.orbit-presets button:first-child:nth-last-child(odd){grid-column:1/-1}
+ .orbit-presets button .sample{height:64px}
+ .orbit-presets .sample i+i{margin-left:-10px}
 }
 @media(max-width:760px){
  .settings-layout{display:flex;flex-direction:column;gap:0;overflow:auto;padding-top:10px}

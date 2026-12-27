@@ -5,23 +5,54 @@ import { connectPanel, type Client, type AssetRef } from '@rintawa/bridge';
 import { AssetImage, Button, Icon, Notice, NotificationProvider, Status } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 import { receiveHomeTheme } from './home-theme';
+import { Logo } from '@rintawa/ui/logo';
+import { mountGesture } from './planet.js';
 import { mountGraph } from './orbit.js';
 import '@rintawa/ui/style.css';
 import './home.css';
 type World = {worldId:string;title:string;description:string|null;cover?:AssetRef|null;active:boolean;pendingActive:boolean|null};
+type Lesson = 'create'|'enter'|'done';
+function Guide({lesson,change,hasWorlds}:{hasWorlds:boolean;lesson:Exclude<Lesson,'done'>;change:(step:Lesson)=>void}) {
+ const create=!hasWorlds||lesson==='create';
+ const gesture=useRef<HTMLSpanElement>(null);
+ useLayoutEffect(()=>mountGesture(gesture.current!),[create]);
+ return <aside className="orbit-guide" aria-live="polite">
+  <span className="gesture" key={String(create)} ref={gesture} aria-hidden="true">
+   <span className={create?'mini-target drop':'mini-target cover'}><Icon name={create?'plus':'world'} size={17}/></span>
+   <Logo flat/>
+   <svg className="finger" viewBox="-4 -4 26 28">
+    <path d="M0 10V1a2 2 0 0 1 4 0v5a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v4q0 8-8 8-4 0-7-4l-4-5q-1-3 3-1Z"/>
+   </svg>
+  </span>
+  <div>
+   <strong><span>{create?'1':'2'} / 2</span>{t(create?'Create a world':'Open world')}</strong>
+   <p>{t(create?'Drag the star down to the + that appears.':'Drag the star onto a world to start it and enter.')}</p>
+  </div>
+  {hasWorlds&&create&&<button className="guide-next" onClick={()=>change('enter')} aria-label={t('Next')}><Icon name="chevronRight"/></button>}
+  <button aria-label={t('Skip')} onClick={()=>change('done')}><Icon name="close" size={18}/></button>
+ </aside>;
+}
 function App() {
  useLocale();
  const surface=useRef<HTMLElement>(null);
  const [mode,setMode]=useState<'graph'|'list'>('graph');
  const [reset,setReset]=useState(0);
- const [palette,setPalette]=useState('');
- const [hint,setHint]=useState(false);
+ const [lesson,setLesson]=useState<Lesson>('done');
+ const current=useRef(lesson);
+ function guide(next:Lesson){
+   current.current=next;
+   setLesson(next);
+   void client.current?.setState({mode,orbitGuide:next}).catch(()=>{});
+ }
  const client=useRef<Client|null>(null);const [worlds,setWorlds]=useState<World[]>([]),[search,setSearch]=useState(''),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
  const [actionError, setActionError] = useState('');
  const watch=useRef<Observation|null>(null);
- useEffect(()=>{let disposed=false;connectPanel(theme=>setPalette(JSON.stringify(theme.palette))).then(value=>{if(disposed){value.dispose();return;}client.current=value;
+ useEffect(()=>{let disposed=false;connectPanel().then(value=>{if(disposed){value.dispose();return;}client.current=value;
   if(value.initialState.presentedAs!=='settings')void value.getState().then(state=>{
-    if(!disposed && !state?.orbitHint) { setHint(true); void value.setState({...state,orbitHint:'1'}).catch(()=>{}); }
+    if(disposed)return;
+    const next=state?.orbitGuide;
+    current.current=next==='done'||next==='enter'?next:'create';
+    setLesson(current.current);
     if(!disposed && state?.mode==='list')setMode('list');
   }).catch(()=>{});
   watch.current=observeResource({client:value,read:async()=>await value.request('world-sessions.list-worlds') as World[],
@@ -32,13 +63,22 @@ function App() {
   const timer=setInterval(()=>void watch.current?.refresh().catch(()=>{}),1000);
   return()=>clearInterval(timer);
  },[worlds]);
- const action=(method:string,args={})=>{setActionError('');void client.current?.request(method,args).then(()=>{if(method==='ui.world-power')return watch.current?.refresh()}).catch(error=>setActionError(error.message));};
+ const action=(method:string,args={})=>{
+   setActionError('');
+   if(!manage){
+     if(method==='ui.create-world'&&current.current==='create')guide('enter');
+     if(method==='ui.open-world'&&current.current!=='done')guide('done');
+   }
+   void client.current?.request(method,args).then(()=>{
+     if(method==='ui.world-power')return watch.current?.refresh();
+   }).catch(error=>setActionError(error.message));
+ };
  const filtered=worlds.filter(world=>world.title.toLowerCase().includes(search.toLowerCase()));
  const manage=client.current?.initialState.presentedAs==='settings';
  const key=JSON.stringify(filtered.map(w=>[w.worldId,w.title]));
  useLayoutEffect(()=>{
    if(loaded&&!manage&&surface.current)return mountGraph(surface.current,action);
- },[loaded,key,mode,reset,palette,manage]);
+ },[loaded,key,mode,reset,manage]);
  const graph=!manage&&mode==='graph';
  const planet=<button aria-label={t('Create a world')} className="planet" onClick={()=>action('ui.create-world')}/>;
  const nodes=filtered.map(world=><div key={world.worldId} className='world-node'><button data-id={world.worldId} data-power={world.pendingActive!==null?"pending":world.active?"stop":"start"} aria-label={t('Open world {name}',{name:world.title})} className={graph?'node':'worldCard'}
@@ -48,7 +88,7 @@ function App() {
  </button></div>);
  function change(next:'graph'|'list'){
    setMode(next);setReset(n=>n+1);
-   void client.current?.setState({mode:next,orbitHint:'1'}).catch(()=>{});
+   void client.current?.setState({mode:next,orbitGuide:current.current}).catch(()=>{});
  }
  const target=manage?worlds.find(row=>row.worldId===client.current?.initialState.worldId):undefined;
  if(manage)return <main className="manage-page manage-worlds">
@@ -78,17 +118,30 @@ function App() {
   </div>
  </main>;
  return <main className="home-content" data-rtw-view="home" ref={surface}>
-  <header><h1>{t('Your worlds')}</h1>
+  <header>
+   <div className="worlds-heading">
+    <h1>{t('Your worlds')}</h1>
+    {loaded&&<button className="planet-help" type="button"
+      title={t('How to use the planet')} aria-label={t('How to use the planet')}
+      aria-expanded={lesson!=='done'} onClick={()=>{
+       if(lesson!=='done')return guide('done');
+       if(graph)setReset(n=>n+1);
+       guide('create');
+      }}>?</button>}
+   </div>
    <div className="seg">
    <button aria-label={t('Graph')} aria-pressed={graph} onClick={()=>change('graph')}><Icon name="network"/></button>
    <button aria-label={t('List')} aria-pressed={!graph} onClick={()=>change('list')}><Icon name="list"/></button></div>
   </header>
   <Notice level="error" message={actionError}/>
   {error&&<><Status error>{t(error)}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>{t('Retry reads')}</Button></>}
-  {!loaded?<Status>{t('Loading worlds…')}</Status>:graph?<div id="space"><svg id="links" aria-hidden="true"/>{planet}{nodes}</div>:<div className="shelf"><div>{planet}</div><div>{nodes}</div></div>}
+  {!loaded?<Status>{t('Loading worlds…')}</Status>:graph?
+   <div className="orbit-fit">
+    <div id="space"><svg id="links" aria-hidden="true"/>{planet}{nodes}</div>
+   </div>:<div className="shelf"><div>{planet}</div><div>{nodes}</div></div>}
   <canvas aria-hidden="true"/>
-  {loaded&&!nodes.length?<Button className="primary empty" onClick={()=>search?setSearch(''):action('ui.create-world')}>{t(search?'No worlds found':'Create a world')}</Button>:
-   hint&&<small className="orbit-hint"><Icon name="hand"/>{t('Drag a world to the planet to enter')}</small>}
+  {loaded&&lesson!=='done'&&<Guide lesson={lesson} hasWorlds={!!nodes.length} change={guide}/>}
+  {loaded&&!nodes.length&&<Button className="primary empty" onClick={()=>search?setSearch(''):action('ui.create-world')}>{t(search?'No worlds found':'Create a world')}</Button>}
   <div className="drop make"><Icon name="plus"/>{t('Create a world')}</div>
   <div className="drop-actions" aria-hidden="true">
    <div className="drop configure"><Icon name="settings"/>{t('Settings')}</div>

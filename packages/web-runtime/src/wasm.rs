@@ -229,6 +229,7 @@ struct State {
     sockets: HashMap<u64, Socket>,
     sessions: Sessions,
     retired: HashMap<Owner, Resources>,
+    desktop: http::DesktopColors,
     launched: Option<Owner>,
     cursor: usize,
 }
@@ -1153,6 +1154,7 @@ impl State {
             Call::GrantHttpOrigin {scope_id,instance_id,component_id,origin}=>{host_result(runtime_policy::grant_http_origin(scope_id,instance_id,component_id,origin))?;Value::Null}
             Call::WebSettings => self.web_settings()?,
             Call::SetWebSettings(_) => return Err(Failure::reject("invalid-request")),
+            Call::DesktopColors=>json!(self.desktop.current(time)),
             Call::LauncherSettings=>match host_result(runtime_policy::launcher_settings())?{
                 None=>Value::Null,
                 Some(options)=>json!({"selected":options.selected,"approved":options.approved,"stale":options.stale}),
@@ -1501,9 +1503,12 @@ impl State {
                     socket.closing = true;
                 }
                 Ok(Some((head, _))) if !head.websocket => {
-                    socket.output = self
-                        .static_file(&head.path, port, socket)
-                        .unwrap_or_else(http::rejected);
+                    socket.output = if let Some(request) = head.desktop {
+                        self.desktop.respond(request, time)
+                    } else {
+                        self.static_file(&head.path, port, socket)
+                            .unwrap_or_else(http::rejected)
+                    };
                     socket.closing = true;
                 }
                 Ok(None) => {}

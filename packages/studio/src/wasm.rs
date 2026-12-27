@@ -38,8 +38,14 @@ struct Work {
     version: Option<String>,
     error: Option<String>,
     issues: std::collections::BTreeMap<String, String>,
+    // Rebuild all stages each project until the shell reviews the set.
     #[serde(skip)]
-    next_target: Option<usize>,
+    staged: bool,
+    #[serde(skip)]
+    remaining: Vec<Target>,
+    selected: usize,
+    #[serde(skip)]
+    scopes: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Target {
@@ -192,7 +198,7 @@ impl State {
             .iter()
             .any(|p| p.work.building || p.work.queued || p.work.due.is_some())
     }
-    fn batch_items(&self, scope: &str) -> Reply {
+    fn batch_items(&self, scope: &str, path: Option<&str>) -> Reply {
         let list = scoped_composition::list_activations(scope).map_err(error)?;
         let grants = scoped_runtime_policy::list_components(scope).map_err(error)?;
         let mut items = Vec::new();
@@ -202,10 +208,17 @@ impl State {
                 .iter()
                 .filter(|p| p.subject.as_ref() == Some(&a.subject) && p.work.error.is_none());
             let Some(p) = candidates.next() else { continue };
-            let digest = p.work.digest.as_deref().ok_or("build-first")?;
             if candidates.any(|other| other.work.digest != p.work.digest) {
                 return Err("ambiguous-project".into());
             }
+            if path.is_some_and(|path| path != p.path)
+                || (!p.work.staged
+                    && (!p.work.issues.contains_key(&a.instance_id)
+                        || !p.builds.contains(&a.digest)))
+            {
+                continue;
+            }
+            let digest = p.work.digest.as_deref().ok_or("build-first")?;
             if a.digest == digest {
                 continue;
             }
@@ -219,6 +232,21 @@ impl State {
         let method = field(&v, "method")?;
         match method {
             "status" => {
+                // Publish the review in the same snapshot that reports completion.
+                // Discovery can require consent even without an apply attempt.
+                let busy = self.building()
+                    || self.queued_tool.is_some()
+                    || matches!(self.pending, Some((_, Job::Tool | Job::Build(_))));
+                if !busy
+                    && self.batch.is_none()
+                    && self
+                        .projects
+                        .iter()
+                        .any(|p| p.work.staged || !p.work.issues.is_empty())
+                {
+                    self.revision += 1;
+                    self.batch = Some(self.revision);
+                }
                 let selected = v["path"]
                     .as_str()
                     .filter(|path| self.projects.iter().any(|p| p.path == *path))
@@ -238,7 +266,7 @@ impl State {
                     .collect::<Vec<_>>();
                 return Ok(
                     json!({"projects":rows,"available":runtime_policy::native_action_available(ACTION),"instance":owner,
-                    "batch":self.batch,"busy":self.batch.is_some() && self.building() || self.queued_tool.is_some() || matches!(self.pending,Some((_,Job::Tool|Job::Build(_)))),"tool":self.tool,
+                    "batch":self.batch,"busy":busy,"tool":self.tool,
                     "restart":composition::baseline_status().ok().flatten().map(|c|c.message)}),
                 );
             }
@@ -257,6 +285,7 @@ impl State {
                 self.batch = Some(self.revision);
                 for p in &mut self.projects {
                     p.work = Work {
+                        staged: true,
                         queued: true,
                         ..Default::default()
                     };
@@ -267,7 +296,7 @@ impl State {
                 if self.batch.is_none() || self.batch != v["batch"].as_u64() || self.building() {
                     return Err("stale-build".into());
                 }
-                return self.batch_items(field(&v, "scope")?);
+                return self.batch_items(field(&v, "scope")?, v["path"].as_str());
             }
             "worlds" => {
                 return Ok(json!(
@@ -362,13 +391,17 @@ impl State {
                     return Err("native-action-unbound".into());
                 }
                 self.batch = None;
-                self.get(path)?.work.queued = true;
+                let work = &mut self.get(path)?.work;
+                work.staged = false;
+                work.queued = true;
                 return Ok(Value::Null);
             }
             "review" => {
-                return Ok(p
-                    .review(field(&v, "scope")?, v["slot"].as_str(), owner)?
-                    .dialog);
+                let scope = field(&v, "scope")?;
+                if !p.scopes.iter().any(|s| s == scope) {
+                    return Err("selection-changed".into());
+                }
+                return Ok(p.review(scope, v["slot"].as_str(), owner)?.dialog);
             }
             "follow" => {
                 let digest = field(&v, "digest")?;
@@ -444,7 +477,9 @@ impl State {
                             };
                             if let Some(old) = p.work.stamp.replace(next.into())
                                 && old != next
+                                && !p.work.queued
                             {
+                                p.work.staged = false;
                                 p.work.due = Some(now + 750);
                                 self.batch = None;
                             }
@@ -452,7 +487,6 @@ impl State {
                     }
                 }
                 Job::Build(path) => {
-                    let follow = self.batch.is_none();
                     let Ok(p) = self.get(&path) else { return };
                     p.work.building = false;
                     if result["stale"] == true {
@@ -460,40 +494,47 @@ impl State {
                         return;
                     }
                     let previous = p.builds.last().cloned();
-                    if let Err(e) = p.finish(&result, follow) {
-                        p.work.error = Some(e)
+                    if let Err(e) = p.finish(&result) {
+                        p.work.error = Some(e);
                     } else if previous.as_ref() != p.builds.last()
                         && let Err(e) = save(&self.projects)
                     {
-                        self.get(&path).unwrap().work.error = Some(e)
+                        let p = self.get(&path).unwrap();
+                        p.work.building = false;
+                        p.work.error = Some(e);
                     }
                 }
             }
         }
-        // Bound each cooperative callback to one instance. A blocked World cannot stall the rest.
-        if let Some(index) = self
-            .projects
-            .iter()
-            .position(|p| p.work.next_target.is_some())
-        {
-            let p = &mut self.projects[index];
-            let i = p.work.next_target.take().unwrap();
-            let target = &p.targets[i];
-            let mut changed = false;
-            match p.apply(target, owner) {
-                Ok(Some(digest)) => {
-                    p.targets[i].digest = digest;
-                    changed = true;
+        // Discover one scope or recheck and switch one instance per callback.
+        if let Some(p) = self.projects.iter_mut().find(|p| p.work.building) {
+            if let Some(target) = p.work.remaining.pop() {
+                match p.apply(&target, owner) {
+                    Ok(Some(digest)) => {
+                        p.work.selected += 1;
+                        if let Some(link) = p
+                            .targets
+                            .iter_mut()
+                            .find(|t| t.scope == target.scope && t.instance == target.instance)
+                        {
+                            link.digest = digest;
+                            let path = p.path.clone();
+                            if let Err(e) = save(&self.projects) {
+                                self.get(&path).unwrap().work.error = Some(e);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        p.work.issues.insert(target.instance, e);
+                    }
                 }
-                Ok(None) => {}
-                Err(e) => {
-                    p.work.issues.insert(target.instance.clone(), e);
+            } else if let Some(scope) = p.work.scopes.pop() {
+                if let Err(e) = p.discover_targets(&scope) {
+                    p.work.issues.insert(scope, e);
                 }
-            }
-            p.work.building = i + 1 < p.targets.len();
-            p.work.next_target = p.work.building.then_some(i + 1);
-            if changed && let Err(e) = save(&self.projects) {
-                self.projects[index].work.error = Some(e)
+            } else {
+                p.work.building = false;
             }
             return;
         }
@@ -513,6 +554,7 @@ impl State {
         {
             let path = p.path.clone();
             p.work = Work {
+                staged: p.work.staged,
                 building: true,
                 stamp: p.work.stamp.take(),
                 ..Default::default()
@@ -559,9 +601,6 @@ struct Review {
 }
 impl Project {
     fn review(&self, scope: &str, slot: Option<&str>, owner: &str) -> Result<Review, String> {
-        if !self.scopes.iter().any(|s| s == scope) {
-            return Err("selection-changed".into());
-        }
         if scope != "host"
             && !world_sessions::list_worlds()
                 .map_err(error)?
@@ -599,7 +638,7 @@ impl Project {
             needs_consent,
         })
     }
-    fn finish(&mut self, r: &Value, follow: bool) -> Result<(), String> {
+    fn finish(&mut self, r: &Value) -> Result<(), String> {
         if let Some(err) = r["error"].as_str() {
             return Err(err.into());
         }
@@ -620,15 +659,64 @@ impl Project {
         self.work.name = Some(info.name);
         self.work.version = Some(info.version);
         self.work.stamp = Some(field(r, "stamp")?.into());
-        self.work.building = follow && !self.targets.is_empty();
-        self.work.next_target = self.work.building.then_some(0);
+        if !self.work.staged && (self.builds.len() > 1 || !self.targets.is_empty()) {
+            let worlds = world_sessions::list_worlds().map_err(error)?;
+            self.work.scopes.push("host".into());
+            self.work
+                .scopes
+                .extend(worlds.into_iter().map(|w| format!("world:{}", w.world_id)));
+            self.work.building = true;
+        }
+        Ok(())
+    }
+    fn discover_targets(&mut self, scope: &str) -> Result<(), String> {
+        for a in scoped_composition::list_activations(scope).map_err(error)? {
+            if Some(&a.subject) != self.subject.as_ref() {
+                continue;
+            }
+            let linked = self
+                .targets
+                .iter_mut()
+                .find(|t| t.scope == scope && t.slot == a.slot);
+            if Some(&a.digest) == self.work.digest.as_ref() {
+                // Shell-reviewed switches happen outside this worker. Reconcile
+                // the displayed link against the actual instance on startup.
+                if let Some(t) = linked.filter(|t| t.instance == a.instance_id) {
+                    t.digest = a.digest;
+                }
+                self.work.selected += 1;
+                continue;
+            }
+            let linked = linked.as_deref();
+            // Preserve external overrides. A reviewed batch can leave links pointing
+            // at an older digest even though the last build is in use.
+            let last = self.builds.iter().rev().nth(1);
+            if linked.is_some_and(|t| {
+                t.instance != a.instance_id || (t.digest != a.digest && last != Some(&a.digest))
+            }) {
+                self.work
+                    .issues
+                    .insert(a.instance_id, "selection-changed".into());
+                continue;
+            }
+            if linked.is_none() && !self.builds.contains(&a.digest) {
+                continue;
+            }
+            self.work.remaining.push(Target {
+                scope: scope.to_owned(),
+                instance: a.instance_id,
+                digest: a.digest,
+                slot: a.slot,
+            });
+        }
         Ok(())
     }
     fn apply(&self, target: &Target, owner: &str) -> Result<Option<String>, String> {
         let review = self.review(&target.scope, target.slot.as_deref(), owner)?;
-        if !review.previous.is_some_and(|a| {
-            a.instance_id == target.instance && a.digest == target.digest && a.enabled
-        }) {
+        if !review
+            .previous
+            .is_some_and(|a| a.instance_id == target.instance && a.digest == target.digest)
+        {
             return Err("selection-changed".into());
         }
         let digest = self.work.digest.as_deref().ok_or("build-first")?;
@@ -674,6 +762,12 @@ fn review_item(
                 })
                 .map(|g| g.granted.as_slice())
                 .unwrap_or_default();
+            // Shell and listener replacements can require restart and exact
+            // execution requirement updates. Only a reviewed selection can do that.
+            needs_consent |= scope == "host"
+                && c.requested
+                    .iter()
+                    .any(|r| matches!(r.as_str(), "loopback-listen" | "runtime-policy-write"));
             needs_consent |= c
                 .requested
                 .iter()

@@ -1,19 +1,44 @@
-.world-page-form { max-width:780px; padding:clamp(18px,4vw,48px); margin:auto; }
-.world-page-form fieldset { display:grid; gap:16px; border:0; padding:0; margin:0; min-width:0; }
-.world-page-form legend { margin-bottom:16px; }
-.world-page-form label { display:grid; gap:6px; font-size:13px; }
-.world-page-form footer { display:flex; align-items:center; gap:12px; margin-top:16px; }
-.world-page-form input,.world-page-form textarea { min-width:0; }
-.world-page-form textarea { resize:vertical; width:100%; box-sizing:border-box; font:inherit; background:var(--rtw-surface); color:var(--rtw-text); border:var(--rtw-border-width,1px) solid var(--rtw-border); border-radius:var(--rtw-radius-input); padding:10px; }
-.world-page-form .remove-cover { display:flex; align-items:center; }
-@media(max-width:650px) {
-
-  .world-page-form { padding:16px; }
+@media(min-width:651px) {
+  .rtw-dialog:has(>.world-page-form) { width:min(640px,94vw) }
 }
-
-.settings-cover-preview { width:160px; max-width:100%; height:76px; border-radius:var(--rtw-radius-input); }
-
-.world-page-form{padding:22px}
-.world-page-form fieldset{border-radius:26px;background:var(--rtw-background);padding:22px}
-.world-page-form legend{font-size:20px;letter-spacing:-.03em;font-weight:650}
-.world-page-form :is(input,textarea){background:var(--rtw-surface)}
+.rtw-dialog:has(>.world-page-form) { padding-bottom:0; scroll-padding-block:84px }
+.rtw-dialog:has(>.world-page-form)>header h2 { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.world-page-form { gap:16px; container-type:inline-size }
+.world-page-form fieldset { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; border:0; margin:0; padding:0; min-width:0 }
+.world-banner {
+  position:relative; isolation:isolate; border-radius:24px; background:var(--rtw-selected);
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:6px; padding:12px; min-height:100px;
+}
+.world-banner[data-filled=true] { min-height:clamp(128px,34cqi,200px); align-content:end; justify-content:end }
+.world-banner img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; z-index:-1 }
+.world-banner .rtw-button { background:var(--rtw-surface); color:var(--rtw-text); padding:0 15px; min-height:44px }
+.world-banner .rtw-button[aria-label] { width:44px; padding:0 }
+.world-links { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr)); gap:4px }
+.world-links .rtw-button { padding:12px 8px; border-radius:12px; flex-direction:column; gap:6px; font-size:14px; line-height:1.2 }
+.world-links .rtw-button:first-child { border-radius:24px 12px 12px 24px }
+.world-links .rtw-button:last-child { border-radius:12px 24px 24px 12px }
+.world-links svg { color:var(--rtw-accent) }
+.world-page-form label { display:grid; gap:7px; font-size:14px; font-weight:620 }
+.world-page-form :is(input:not([type=file]),textarea) {
+  box-sizing:border-box; width:100%; min-width:0; padding:14px 16px; border:0; border-radius:18px;
+  background:var(--rtw-background); color:inherit; font:inherit; font-size:16px; font-weight:450; line-height:1.45; resize:vertical;
+}
+.world-page-form footer {
+  position:sticky; bottom:0; padding-block:8px calc(18px + env(safe-area-inset-bottom)); margin:0; align-items:center;
+  justify-content:space-between; gap:8px; background:var(--rtw-surface)
+}
+.world-page-form .primary:disabled { background:var(--orbit-soft); color:var(--rtw-text); opacity:.72 }
+.world-page-form .world-delete { background:transparent; color:var(--rtw-error); padding-inline:8px }
+.world-page-form .rtw-button { white-space:normal; overflow-wrap:anywhere; min-width:0; height:auto }
+@container(max-width:462px) {
+  .world-links { grid-template-columns:1fr }
+  .world-links .rtw-button { justify-content:start; flex-direction:row; gap:12px; padding:11px 16px }
+  .world-links .rtw-button:first-child { border-radius:22px 22px 10px 10px }
+  .world-links .rtw-button:last-child { border-radius:10px 10px 22px 22px }
+  .world-page-form footer { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) }
+  .world-page-form footer .rtw-button { padding:7px 6px; font-size:14px; line-height:1.25 }
+  .world-page-form footer svg { flex:none }
+  .world-page-form fieldset { gap:12px }
+  .world-page-form textarea { min-height:72px }
+}
+.world-links .rtw-button:only-child { border-radius:24px }

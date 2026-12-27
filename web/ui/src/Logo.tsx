@@ -65,13 +65,14 @@ function shape(
   </path>;
 }
 
-export const Logo = memo(function Logo({className = ''}: {className?: string}) {
+export const Logo = memo(function Logo({className = '', flat = false}: {className?: string; flat?: boolean}) {
   const ref = useRef<SVGSVGElement>(null);
   const jump = useRef<SVGAnimateElement>(null);
   const clip = useId();
   const [detail, setDetail] = useState(0);
   const [motion, setMotion] = useState(false);
   useEffect(() => {
+    if(flat)return;
     const node = ref.current!;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const resize = new ResizeObserver(([entry]) => {
@@ -92,8 +93,8 @@ export const Logo = memo(function Logo({className = ''}: {className?: string}) {
       document.removeEventListener('visibilitychange', update);
       reduced.removeEventListener('change', update);
     };
-  }, []);
-  const paths = useMemo(() => shapes.map(layer => shape(layer, detail, motion, jump)), [detail, motion]);
+  }, [flat]);
+  const paths = useMemo(() => shapes.map(layer => shape(layer, flat ? 0 : detail, !flat && motion, jump)), [detail, motion, flat]);
   return <svg className={`rtw-logo ${className}`} ref={ref} viewBox="0 0 512 512" aria-hidden="true">
     <defs><clipPath id={clip}><circle cx="276" cy="247" r="208"/></clipPath></defs>
     <g clipPath={`url(#${clip})`}>

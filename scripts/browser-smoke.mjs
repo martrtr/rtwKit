@@ -76,7 +76,8 @@ try {
   const homeContext = () => eventually(async () => (await cdp.panelContexts('.home-content'))[0], 'Home renderer');
   await cdp.waitShell(); let homePanel = await homeContext(); await cdp.waitText('Your worlds', homePanel);
   assert.equal(await cdp.evaluate('getComputedStyle(document.body).backgroundColor'), 'rgb(247, 245, 255)', 'Orbit background');
-  assert.equal(await cdp.evaluate('!!document.querySelector(".orbit-brand svg.rtw-logo")'),true);
+  assert.equal(await cdp.evaluate('!!document.querySelector(".home-topbar .rtw-logo")'),false);
+  assert.equal(await cdp.evaluate('!!document.querySelector(".profile-link .orbit-avatar")'),true);
   assert.equal(await cdp.evaluate('location.hash'), '', 'Bootstrap fragment removed');
   assert.equal(await cdp.evaluate('typeof sessionStorage.getItem("rintawa.session") === "string"'), true);
   assert.equal(await cdp.evaluate('document.querySelector(".home-apps [aria-current=page]").textContent.trim()'), 'Worlds');
@@ -168,7 +169,7 @@ try {
   await eventually(() => cdp.evaluate(`(() => {
     const form = document.querySelector('dialog:modal form');
     return !!(form &&
-      form.querySelector('input[type="file"][accept="image/png"]') && form.querySelector('#world-name'));
+      ['png','jpeg','webp','gif','avif'].every(type=>form.querySelector('input[type="file"][accept*="image/'+type+'"]')) && form.querySelector('#world-name'));
   })()`), 'World creation template, name and cover controls');
   await cdp.click('Cancel');
   await cdp.createEmptyWorld('Acceptance World A');

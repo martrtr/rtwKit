@@ -12,7 +12,7 @@ export function ProviderPage({inline,open,title,onClose,headerActions,children}:
   if (!inline) return <Dialog {...{open,title,onClose,headerActions}}>{children}</Dialog>;
   if (!open) return null;
   return <section className="ai-inline" aria-label={title}>
-    <header>{headerActions || <button type="button" className="icon-button" aria-label={t('Back')} onClick={onClose}><Icon name="arrowLeft"/></button>}<h2>{title}</h2></header>
+    <header>{headerActions || <button data-rtw-back="" type="button" className="icon-button" aria-label={t('Back')} onClick={onClose}><Icon name="arrowLeft"/></button>}<h2>{title}</h2></header>
     {children}
   </section>;
 }

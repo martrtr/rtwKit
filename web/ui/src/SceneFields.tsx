@@ -5,7 +5,8 @@ import {Icon,Status} from './index';
 import {discover,search,type Item} from './catalogs';
 
 /** Only edit ids presented by a live catalog. Other memberships stay untouched. */
-export function SceneFields({client,members,change,disabled,t}:{
+export function SceneFields({client,members,change,disabled,t,narratorToggle}:{
+  narratorToggle?:{checked:boolean;change:(checked:boolean)=>void};
   client:Client;members:string[];change:(ids:string[])=>void;disabled:boolean;t:(s:string)=>string
 }){
   const [query,filter]=useState('');
@@ -41,6 +42,7 @@ export function SceneFields({client,members,change,disabled,t}:{
     return ()=>abort.abort();
   },[client]);
   const people=data.characters?.filter(c=>c.itemId!==roles?.playerId&&c.itemId!==roles?.narratorId);
+  const narratorName=data.characters?.find(p=>p.itemId===roles?.narratorId)?.label;
   const locations=data.locations?.filter(p=>members.includes(p.itemId))??[];
   return <>
     {data.locations&&<label className="scene-field">{t('Location')}
@@ -54,10 +56,15 @@ export function SceneFields({client,members,change,disabled,t}:{
     </label>}
     {people&&<div className="manage-stack scene-cast">
       <h3>{t('Participants')}</h3>
-      {roles&&<small>{t('The narrator and player are always available.')}</small>}
       {people.length>6&&<label className="manage-search"><Icon name="search"/><input type="search" placeholder={t('Find a character')} aria-label={t('Find a character')}
         value={query} onChange={e=>filter(e.currentTarget.value)}/></label>}
       <div className="orbit-group">
+        {roles&&<label className="orbit-row">
+          <span><b>{t('Narrator')}</b>{narratorName&&narratorName!==t('Narrator')&&<small>{narratorName}</small>}</span>
+          <input type="checkbox" className="manage-switch" disabled={disabled}
+            checked={narratorToggle?.checked??members.includes(roles.narratorId)}
+            onChange={e=>narratorToggle?narratorToggle.change(e.target.checked):change(e.target.checked?[...members,roles.narratorId]:members.filter(id=>id!==roles.narratorId))}/>
+        </label>}
         {people.filter(p=>people.length<=6||p.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(p=>
           <label className="orbit-row" key={p.itemId}>
             <span>{p.label}</span>

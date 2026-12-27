@@ -2,6 +2,9 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB.", "Выберите PNG, JPEG, WebP, GIF или AVIF до 64 МиБ.", "Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB.", "Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB.", "Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB.", "Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB.", "Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB.", "Choose a PNG, JPEG, WebP, GIF or AVIF image up to 64 MiB."],
+  ["Image dimensions exceed the preview limit.", "Слишком большое разрешение изображения.", "Image dimensions exceed the preview limit.", "Image dimensions exceed the preview limit.", "Image dimensions exceed the preview limit.", "Image dimensions exceed the preview limit.", "Image dimensions exceed the preview limit.", "Image dimensions exceed the preview limit."],
+  ["Cannot decode this image.", "Не удалось прочитать изображение.", "Cannot decode this image.", "Cannot decode this image.", "Cannot decode this image.", "Cannot decode this image.", "Cannot decode this image.", "Cannot decode this image."],
   ["Transfer native permissions", "Перенести нативные разрешения", "Transfer native permissions", "Transfer native permissions", "Transfer native permissions", "Transfer native permissions", "Transfer native permissions", "Transfer native permissions"],
   ["Update not confirmed. Earlier changes may have been saved.", "Не удалось подтвердить обновление. Предыдущие изменения могли сохраниться.", "Update not confirmed. Earlier changes may have been saved.", "Update not confirmed. Earlier changes may have been saved.", "Update not confirmed. Earlier changes may have been saved.", "Update not confirmed. Earlier changes may have been saved.", "Update not confirmed. Earlier changes may have been saved.", "Update not confirmed. Earlier changes may have been saved."],
   ["Review updates", "Проверить обновления", "Review updates", "Review updates", "Review updates", "Review updates", "Review updates", "Review updates"],
@@ -69,7 +72,8 @@ export const messages = catalogFromRows([
   ["Graph", "Граф", "Graph", "Graph", "Graph", "Graph", "Graph", "Graph"],
   ["List", "Список", "List", "List", "List", "List", "List", "List"],
   ["Manage", "Управление", "Manage", "Manage", "Manage", "Manage", "Manage", "Manage"],
-  ["Drag a world to the planet to enter", "Потяните мир к планете, чтобы войти", "Drag a world to the planet to enter", "Drag a world to the planet to enter", "Drag a world to the planet to enter", "Drag a world to the planet to enter", "Drag a world to the planet to enter", "Drag a world to the planet to enter"],
+  ["Drag the star down to the + that appears.", "Потяните звезду вниз и отпустите на появившемся плюсе.", "Ziehe den Stern nach unten auf das erscheinende Plus.", "Faites glisser l’étoile vers le bas sur le + qui apparaît.", "Arrastra la estrella hacia abajo hasta el + que aparece.", "Arraste a estrela para baixo até o + que aparecer.", "向下拖动星星，松开到出现的加号上。", "星を下にドラッグして、表示される＋の上で離します。"],
+  ["Drag the star onto a world to start it and enter.", "Перетащите звезду на мир, чтобы запустить его и войти.", "Ziehe den Stern auf eine Welt, um sie zu starten und zu betreten.", "Déposez l’étoile sur un monde pour le lancer et y entrer.", "Arrastra la estrella a un mundo para iniciarlo y entrar.", "Arraste a estrela até um mundo para iniciar e entrar.", "拖动星星到世界上即可启动并进入。", "星をワールドにドラッグして起動し、入ります。"],
   ["Profile access", "Доступ к профилю", "Profile access", "Profile access", "Profile access", "Profile access", "Profile access", "Profile access"],
   ["Revoke", "Отозвать", "Revoke", "Revoke", "Revoke", "Revoke", "Revoke", "Revoke"],
   ["Allow", "Разрешить", "Allow", "Allow", "Allow", "Allow", "Allow", "Allow"],
@@ -115,6 +119,7 @@ export const messages = catalogFromRows([
   ["World details", "Свойства мира", "Weltdetails", "Propriétés du monde", "Propiedades del mundo", "Propriedades do mundo", "世界属性", "ワールドの詳細"],
   ["Extension settings", "Настройки расширений", "Erweiterungseinstellungen", "Réglages des extensions", "Ajustes de extensiones", "Configurações das extensões", "扩展设置", "拡張機能の設定"],
   ["Start this world to edit its extension settings.", "Запустите мир, чтобы изменить настройки его расширений.", "Starte diese Welt, um ihre Erweiterungen zu konfigurieren.", "Démarrez ce monde pour configurer ses extensions.", "Inicia el mundo para configurar sus extensiones.", "Inicie o mundo para configurar suas extensões.", "启动世界以编辑扩展设置。", "拡張機能を設定するにはワールドを起動してください。"],
+  ["Restore cover", "Вернуть обложку", "Titelbild wiederherstellen", "Restaurer la couverture", "Restaurar portada", "Restaurar capa", "恢复封面", "表紙を復元"],
   ["Remove cover", "Убрать обложку", "Titelbild entfernen", "Retirer la couverture", "Quitar portada", "Remover capa", "移除封面", "表紙を削除"],
   ["Save changes", "Сохранить изменения", "Änderungen speichern", "Enregistrer les modifications", "Guardar cambios", "Salvar alterações", "保存更改", "変更を保存"],
   ["Previous passage", "Предыдущий фрагмент", "Vorheriger Abschnitt", "Passage précédent", "Pasaje anterior", "Trecho anterior", "上一段", "前の段落"],
@@ -292,7 +297,7 @@ export const messages = catalogFromRows([
   ["World stopped", "Мир остановлен", "Welt angehalten", "Monde arrêté", "Mundo detenido", "Mundo parado", "世界已停止", "ワールドが停止しています"],
   ["Worlds", "Миры", "Welten", "Mondes", "Mundos", "Mundos", "世界", "ワールド"],
   ["Worlds unavailable.", "Миры недоступны.", "Welten nicht verfügbar.", "Mondes indisponibles.", "Mundos no disponibles.", "Mundos indisponíveis.", "世界列表不可用。", "ワールドを利用できません。"],
-  ["Your first world starts here", "Создайте свой первый мир", "Ihre erste Welt beginnt hier", "Votre premier monde commence ici", "Tu primer mundo empieza aquí", "Seu primeiro mundo começa aqui", "从这里创建你的第一个世界", "ここから最初のワールドを作成"],
+  ["How to use the planet", "Как управлять планетой", "So bedienst du den Planeten", "Comment utiliser la planète", "Cómo usar el planeta", "Como usar o planeta", "如何操作星球", "惑星の操作方法"],
   ["Your worlds", "Мои миры", "Ihre Welten", "Vos mondes", "Tus mundos", "Seus mundos", "你的世界", "自分のワールド"],
   ["{count} bytes", "{count} байт", "{count} Byte", "{count} octets", "{count} bytes", "{count} bytes", "{count} 字节", "{count} バイト"],
   ["{name} requests a saved credential.", "{name} запрашивает сохранённые учётные данные.", "{name} fordert gespeicherte Zugangsdaten an.", "{name} demande un identifiant enregistré.", "{name} solicita una credencial guardada.", "{name} solicita uma credencial salva.", "{name} 请求使用已保存的凭据。", "{name} が保存済み認証情報を要求しています。"],

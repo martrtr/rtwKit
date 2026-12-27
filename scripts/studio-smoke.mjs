@@ -106,8 +106,15 @@ try {
   }, 'selected Studio build');
   const click = (text) => cdp.click(text, panel);
   const openProbe = async () => {
-    await cdp.click('Workspace controls');
-    await cdp.click('Probe');
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".home-topbar [aria-label=\\"Workspace controls\\"]").length'), 0);
+    await cdp.click('Search');
+    await cdp.setInput('.search-results input', 'Probe');
+    await eventually(() => cdp.evaluate(`(() => {
+      const results = document.querySelectorAll('.search-results .orbit-row');
+      if (results.length !== 1 || results[0].querySelector('b')?.textContent !== 'Probe') return false;
+      results[0].click();
+      return true;
+    })()`, undefined, true), 'launch Probe from search');
   };
   await click('Add project');
   await cdp.setInput('.folder', project, panel);
@@ -136,7 +143,7 @@ try {
     );
   }
   for (let i = 0; i <= worlds.length; i++) {
-    await click('Apply and follow');
+    await click('Apply build');
     await cdp.waitText('Allow all additional permissions');
     await cdp.evaluate('document.querySelector(".update-consent input").click()');
     await cdp.click('Install');
@@ -148,6 +155,18 @@ try {
   await waitSelected();
   const selected = async () =>
     /subject = "example.probe"[\s\S]*?artifact = "(sha256:\w+)"/.exec(await readFile(profile, 'utf8'))?.[1];
+  // Rebuild, watch and startup must find prior local builds without Follow.
+  const unlink = '.studio main [data-scope="world:' + worlds[0] + '"]';
+  await eventually(() => cdp.evaluate(`(() => {
+    const box = document.querySelector('${unlink}:checked:enabled');
+    if (!box) return false;
+    box.click();
+    return true;
+  })()`, panel, true), 'explicit link enabled');
+  await eventually(
+    () => cdp.evaluate(`!!document.querySelector('${unlink}:not(:checked):enabled')`, panel),
+    'explicit link removed',
+  );
   const first = await selected();
   assert.ok(first);
   await checkWorlds(first);
@@ -169,6 +188,18 @@ try {
   await cdp.waitText('Review builds', panel);
   assert.equal(await selected(), first);
   await checkWorlds(first);
+  // A manual build needing consent opens review without a second click.
+  // Declining leaves the old build active and review remains available.
+  await writeFile(join(project, 'manifest.toml'),
+    manifest.replace('"background-task"', '"background-task","asset-read"'));
+  await click('Rebuild');
+  await cdp.waitText('Review updates');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".selection-group").length'), 3);
+  await cdp.click('Cancel');
+  await cdp.waitText('Review builds', panel);
+  assert.equal(await selected(), first);
+  await checkWorlds(first);
+  await writeFile(join(project, 'manifest.toml'), manifest);
   await click('Rebuild');
   const changed = async (before) =>
     eventually(
@@ -273,7 +304,35 @@ try {
     return true;
   })()`, pm), 'package details open');
   await cdp.waitText('Local build', pm);
+  // Dialogs inside a nested Manage slot use the application viewport.
+  const checkDialog = async (context, width, height) => {
+    await eventually(() => cdp.evaluate(`(() => {
+      const frame = document.querySelector('iframe:popover-open');
+      return frame && frame.clientWidth === ${width} && frame.clientHeight === ${height} &&
+        getComputedStyle(frame, '::backdrop').backdropFilter !== 'none';
+    })()`), 'shell backdrop covers the window');
+    await eventually(() => cdp.evaluate(`(() => {
+      const dialog = document.querySelector('dialog:modal');
+      if (!dialog || getComputedStyle(dialog, '::backdrop').backdropFilter === 'none') return false;
+      const r = dialog.getBoundingClientRect();
+      return Math.abs(r.left + r.right - ${width}) < 2 && Math.abs(r.top + r.bottom - ${height}) < 2;
+    })()`, context), 'centered panel dialog');
+  };
+  await checkDialog(pm, 1360, 860);
   await cdp.click('Close dialog', pm);
+  await cdp.manageSection('Storage');
+  const storage = await eventually(async () => (await cdp.panelContexts('.storage'))[0], 'Storage');
+  await cdp.click('Review cleanup', storage);
+  await checkDialog(storage, 1360, 860);
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 360, height: 745, deviceScaleFactor: 1, mobile: false,
+  });
+  await checkDialog(storage, 360, 745);
+  await cdp.click('Cancel', storage);
+  await eventually(() => cdp.evaluate('!document.querySelector("iframe:popover-open")'), 'panel restored');
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1360, height: 860, deviceScaleFactor: 1, mobile: false,
+  });
   await openProbe();
   const probe = await eventually(async () => (await cdp.panelContexts('.probe'))[0], 'Probe');
   await cdp.waitText('third', probe);

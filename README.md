@@ -91,9 +91,10 @@ snippets for the current page while keeping their switches saved.
 
 The [Linux and Windows installers](https://github.com/martrtr/rintawa/tree/dev#install-on-windows)
 offer the [recommended dev kit](https://github.com/martrtr/rtwKit/releases/tag/recommended-dev).
-It installs Web UI, Settings and Packages. Choose Text Roleplay in the setup
-wizard or in **Create a world** to download the template from Hub. You can
-also import a local template from an RTW file.
+It installs Web UI, Settings and Packages. After setup, drag the star down
+to **+** in Worlds, or select **Create a world**. Choose Text Roleplay to
+download the template from Hub, or import a local RTW file. Drag the star
+onto a world to open it.
 CI builds changed RTWs, checks the Core interface, starts an isolated Home
 and signs a separate index for each platform. Desktop Web UI includes a
 platform-specific browser launcher. Android ARM64 and x86-64 share a portable
@@ -167,10 +168,13 @@ run `rintawa native revoke rintawa.rtwkit.studio backend rtw.project`.
    there. Studio builds the working tree, including untracked files, excluding
    dotfiles. Projects with `rtwkit.toml` run their declared build command and
    require their usual toolchain.
-2. Use **Apply and follow** for each destination. Packages groups local
-   and downloaded builds by manifest ID. One rebuild updates all approved
-   instances. Changing the selection elsewhere pauses that instance only. New permissions and native action bindings require
-   review.
+2. Use **Apply build** for a first installation. Rebuilds also discover
+   previous builds of the same project in General and stopped Worlds, even
+   without an explicit link. Slots and disabled state are preserved. Studio
+   skips unrelated builds and leaves missing installations alone. Use
+   **Review builds** to resume a cancelled review or approve background
+   builds. Manual **Rebuild** opens the review for that project automatically
+   when a World must stop or the change needs a restart or permission approval.
 3. Press **Rebuild** after edits or enable **Rebuild after saving files**.
    Startup builds are enabled by default. Closing the panel leaves automation
    running. Disconnecting the folder leaves both your files and the installed

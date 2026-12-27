@@ -35,6 +35,7 @@ struct Cast {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Roles {
+    narration: Option<String>,
     narrator_id: Uuid,
     player_id: Uuid,
     revision: String,
@@ -247,7 +248,10 @@ impl Work {
                 after,
                 budget_bytes,
             } => self.cast_page(roles, Some(cast), *after, *budget_bytes),
-            Mode::Collect(input) if input.subjects.len() > 1 => {
+            Mode::Collect(input)
+                if input.subjects.len() > 1 || input.query["phase"] == "classic" =>
+            {
+                let classic = input.query["phase"] == "classic";
                 let player = profile(roles.player_id)?;
                 let narrator = profile(roles.narrator_id)?;
                 let prompt_name = roles
@@ -271,18 +275,31 @@ impl Work {
                     } else {
                         "NPC"
                     };
-                    let traits = crate::context::short_traits(
-                        &expand(actor.description.as_ref())?,
-                        &expand(actor.personality.as_ref())?,
-                    );
-                    roster
-                        .push(json!({"subject":id,"label":actor.name,"role":role,"traits":traits}));
+                    let description = expand(actor.description.as_ref())?;
+                    let personality = expand(actor.personality.as_ref())?;
+                    roster.push(if classic {
+                        json!({"subject":id,"name":actor.name,"role":role,"description":description,"personality":personality})
+                    }else{
+                        let traits=crate::context::short_traits(&description,&personality);
+                        json!({"subject":id,"label":actor.name,"role":role,"traits":traits})
+                    });
                     stamps.push(stamp(*id)?);
                     refs.push(*id);
                 }
-                let text = json!({"speakerTraits":roster}).to_string();
+                let text = if classic {
+                    json!({"cast":roster,"player":{"subject":roles.player_id,"name":player.name,
+                        "description":expand(player.description.as_ref())?,
+                        "personality":expand(player.personality.as_ref())?}})
+                } else {
+                    json!({"speakerTraits":roster})
+                }
+                .to_string();
                 let out = contribution(
-                    "character-direction",
+                    if classic {
+                        "character-context"
+                    } else {
+                        "character-direction"
+                    },
                     "rintawa.context.facts@1",
                     json!({"text":text,"sourceRefs":refs}),
                     json!({"profiles":stamps,"rolesRevision":roles.revision,"playerId":roles.player_id,"narratorId":roles.narrator_id}),
@@ -312,14 +329,15 @@ impl Work {
                 let ap = expand(actor.personality.as_ref())?;
                 let pd = expand(player.description.as_ref())?;
                 let pp = expand(player.personality.as_ref())?;
-                let narrator_facts = if id == roles.narrator_id {
-                    None
-                } else {
-                    Some((
-                        expand(narrator.description.as_ref())?,
-                        expand(narrator.personality.as_ref())?,
-                    ))
-                };
+                let narrator_facts =
+                    if id == roles.narrator_id || input.query["narratorActive"] == false {
+                        None
+                    } else {
+                        Some((
+                            expand(narrator.description.as_ref())?,
+                            expand(narrator.personality.as_ref())?,
+                        ))
+                    };
                 let narrator_ref = narrator_facts
                     .as_ref()
                     .map(|(d, p)| (&narrator, d.as_str(), p.as_str()));
@@ -385,9 +403,6 @@ impl Work {
         if members.len() > 512 {
             return Err("context-too-large");
         }
-        if !members.contains(&roles.narrator_id) {
-            return Err("missing-narrator");
-        }
         // A scene may contain mechanics and other generic items. Only items
         // carrying a native Character profile are speaking candidates.
         let _ = profile(roles.narrator_id)?;
@@ -449,7 +464,7 @@ impl Work {
         let out = contribution(
             "character-candidates",
             "rintawa.context.candidates@1",
-            json!({"subjects":subjects,"labels":labels,"next":next}),
+            json!({"subjects":subjects,"labels":labels,"next":next,"narration":{"mode":roles.narration.as_deref().unwrap_or("classic"),"narratorId":roles.narrator_id}}),
             json!({"cast":cast}),
         );
         if x::encode(&out)?.len() > budget as usize {

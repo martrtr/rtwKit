@@ -5,6 +5,7 @@ use rintawa_inference_contracts::execution::{INFERENCE, INFERENCE_INPUT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod classic;
 mod introductions;
 pub use introductions::Introductions;
 use rintawa_discovery_contracts::introductions as intro;
@@ -124,6 +125,8 @@ struct ContextSource {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct State {
+    narration: Option<classic::Narration>,
+    pending_lines: std::collections::VecDeque<(uuid::Uuid, String)>,
     requested_subject: Option<uuid::Uuid>,
     response_prefix: Option<String>,
     config: Config,
@@ -247,6 +250,8 @@ impl State {
             Stage::Capture
         };
         Ok(Self {
+            narration: None,
+            pending_lines: Default::default(),
             requested_subject: input.requested_subject,
             response_prefix: input.response_prefix,
             config: input.config,
@@ -553,7 +558,17 @@ impl State {
                 return Err("unsupported-contribution-schema");
             }
             let value = &c.value;
-            if value.as_object().is_none_or(|v| v.len() != 3) {
+            let narration = value
+                .get("narration")
+                .map(parse::<classic::Narration>)
+                .transpose()?;
+            if self.eligible.is_some() && self.narration != narration {
+                return Err("stale-context");
+            }
+            self.narration = narration;
+            if value.as_object().is_none_or(|v| {
+                v.len() != 3 + usize::from(self.narration.is_some()) || !v.contains_key("next")
+            }) {
                 return Err("invalid-candidates");
             }
             let subjects = x::codec::canonical_uuid_vec(value["subjects"].clone())
@@ -774,7 +789,7 @@ impl State {
     }
     fn projected(&self, b: &ContextBinding, phase: Phase) -> Value {
         let source = self.capture.as_ref().unwrap();
-        let subjects = if phase == Phase::Output {
+        let subjects = if phase == Phase::Output && !self.classic() {
             self.selection
                 .as_ref()
                 .and_then(|s| s.subject)
@@ -790,7 +805,7 @@ impl State {
         json!({"capture":if b.projection.capture{source.capture.clone()}else{Value::Null},
             "subjects":if b.projection.subjects{subjects}else{vec![]},
             "contextRefs":({let mut refs=if b.projection.context_refs{source.context_refs.items.clone()}else{vec![]};if b.projection.related_refs{for id in &self.related_refs{if !refs.contains(id){refs.push(*id)}}}refs}),
-            "query":if phase==Phase::Candidates{json!({"phase":"candidates"})}else if b.projection.history{json!(source.history.items)}else{Value::Null},"budgetBytes":b.budget_bytes})
+            "query":if phase==Phase::Candidates{json!({"phase":"candidates"})}else if b.projection.history{json!(source.history.items)}else if phase==Phase::Output && self.narration.is_some(){json!({"phase":if self.classic(){"classic"}else{"output"},"narratorActive":self.narrator_active()})}else{Value::Null},"budgetBytes":b.budget_bytes})
     }
     fn plan_context(&mut self, phase: Phase) -> Result<x::Next, &'static str> {
         if phase == Phase::Direction
@@ -823,6 +838,13 @@ impl State {
             return Ok(x::Next::Fail {
                 code: "no-eligible-subject".into(),
             });
+        }
+        if phase == Phase::Direction && self.classic() {
+            // This anchor is used for preset expansion only. Actual attribution
+            // comes from the validated speaker headings in the response.
+            let anchor = self.classic_anchor()?;
+            self.select_line(anchor);
+            return self.plan_context(Phase::Output);
         }
         let limit = match phase {
             Phase::Direction | Phase::Output => self.batch_limit,
@@ -1054,7 +1076,7 @@ impl State {
                 let selection = self.selection.as_ref().unwrap();
                 let mut attribution = selection.attribution.clone();
                 for c in self.context.iter().flat_map(|source| &source.contributions) {
-                    if c.schema == "rintawa.context.narrator@1" {
+                    if c.schema == "rintawa.context.narrator@1" && self.narrator_active() {
                         if !attribution.is_object() {
                             attribution = json!({});
                         }
@@ -1142,6 +1164,8 @@ impl State {
         self.capture = None;
         self.context.clear();
         self.eligible = None;
+        self.narration = None;
+        self.pending_lines.clear();
         self.labels.clear();
         self.related_refs.clear();
         self.reference_pages.clear();
@@ -1507,7 +1531,14 @@ impl State {
                         },
                     });
                 }
-                self.answer = Some(text.into());
+                if self.classic() {
+                    if let Err(code) = self.split_response(text) {
+                        return Ok(x::Next::Fail { code: code.into() });
+                    }
+                    self.take_line()?;
+                } else {
+                    self.answer = Some(text.into());
+                }
                 self.interrupted = stop || result.status != x::Status::Completed;
                 if self.interrupted && !stop {
                     self.failure = Some(
@@ -1612,6 +1643,16 @@ impl State {
                 }
                 if stop || self.interrupted {
                     self.stage = Stage::Done;
+                } else if self.classic() {
+                    if self.pending_lines.is_empty() {
+                        self.stage = Stage::Done;
+                    } else {
+                        self.capture.as_mut().unwrap().capture =
+                            next.filter(|n| !n.is_null()).ok_or("invalid-capture")?;
+                        self.take_line()?;
+                        self.expression = None;
+                        self.stage = Stage::Revalidate;
+                    }
                 } else if !self.proposals.is_empty() {
                     let binding = &self.config.introductions.as_ref().unwrap().binding;
                     let input = json!({"conversationId":value["conversationId"],"entryId":value["entryId"],

@@ -22,6 +22,7 @@ type Row = {
   work: {
     name: string | null;
     version: string | null;
+    selected: number;
     issues: Record<string, string>;
     queued: boolean;
     building: boolean;
@@ -71,7 +72,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
   const [destinations, choose] = useState(['host']);
   const [slots, show] = useState<{ scope: string; values: (string | null)[] }>();
   const rail = useRef<HTMLElement>(null);
-  const pendingBatch = useRef<number | null>(null);
+  const pendingReview = useRef<number | string | null>(null);
   const [hub, edit] = useState(false);
   const row = state?.projects.find((p) => p.config.path === selected) ?? state?.projects[0];
   const config = row?.config,
@@ -171,22 +172,31 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
       await api.request('follow', { path, scope, slot: slot ?? null, digest: item.artifact });
     });
   const pending = state?.projects.filter(p => p.work.queued || p.work.building).length ?? 0;
-  async function reviewBatch({batch, projects}: Snapshot) {
+  async function reviewBatch({batch, projects}: Snapshot, projectPath?: string) {
     if (!batch) return;
-    const skipped = projects.filter(p => p.work.error).map(p => p.config.subject ?? basename(p.config.path));
-    if (skipped.length === projects.length) throw Error(t('All builds failed.', 'Не удалось собрать ни один проект.'));
+    const requested = projects.filter(p => !projectPath || p.config.path === projectPath);
+    const skipped = requested.filter(p => p.work.error).map(p => p.config.subject ?? basename(p.config.path));
+    if (skipped.length === requested.length) throw Error(t('All builds failed.', 'Не удалось собрать ни один проект.'));
     const groups = [];
     for (const scopeId of [...(await api.request<World[]>('worlds')).map(w => w.scope), 'host']) {
-      const items = await api.request<Review['item'][]>('batch-items', {batch, scope:scopeId});
+      const items = await api.request<Review['item'][]>('batch-items', {batch, scope:scopeId, path:projectPath});
       if (items.length) groups.push({scopeId, items});
     }
+    if (projectPath && !groups.length) return;
     const ok = await client.request('ui.review-update', {groups, restart:true, skipped});
     if (ok === null) throw Error(t('Update Web UI first.', 'Сначала обновите Web UI.'));
   }
   useEffect(() => {
-    if (!state?.batch || state.batch !== pendingBatch.current || state.busy || busy || offline) return;
-    pendingBatch.current = null;
-    void run(() => reviewBatch(state));
+    const request = pendingReview.current;
+    if (request === null || !state || state.busy || busy || offline) return;
+    pendingReview.current = null;
+    if (typeof request === 'string') {
+      const result = state.projects.find(p => p.config.path === request)?.work;
+      if (result && !result.error && Object.keys(result.issues).length)
+        void run(() => reviewBatch(state, request));
+    } else if (state.batch === request) {
+      void run(() => reviewBatch(state));
+    }
   }, [state, busy, offline]);
   useEffect(() => {
     const el = rail.current;
@@ -260,6 +270,8 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     if (work?.building) return t('Building…', 'Сборка…');
     if (work?.queued) return t('Build queued', 'Сборка в очереди');
     if (work?.error) return t('Check build', 'Проверьте сборку');
+    if (work && Object.keys(work.issues).length) return t('Review required', 'Нужно подтверждение');
+    if (work?.selected) return t('Build selected', 'Сборка выбрана') + ' · ' + work.selected;
     if (complete) return t('Build selected', 'Сборка выбрана');
     if (!work?.digest) return t('Ready to build', 'Готово к сборке');
     return config?.scopes.length
@@ -273,7 +285,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
         {row && state && <div className="studio-actions">
           {connect}
           <Button className="primary rebuild-all" disabled={blocked || !state.available || !!pending}
-            onClick={() => run(async () => { pendingBatch.current = await api.request<number>('build-all'); })}>
+            onClick={() => run(async () => { pendingReview.current = await api.request<number>('build-all'); })}>
             <Icon name="refresh" size={17}/>
             {state.batch && pending ? t('Building', 'Сборка') + ' · ' + (state.projects.length - pending) + '/' + state.projects.length :
               t('Rebuild all and restart', 'Пересобрать всё и перезапустить')}
@@ -365,7 +377,10 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
               <Button
                 className="primary rebuild"
                 disabled={blocked || !state?.available}
-                onClick={() => run(() => api.request('build', { path }))}
+                onClick={() => run(async () => {
+                  await api.request('build', { path });
+                  pendingReview.current = config.path;
+                })}
               >
                 <Icon name="refresh" size={17} />
                 {work.building ? t('Building…', 'Сборка…') : t('Rebuild', 'Пересобрать')}
@@ -399,22 +414,12 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                       <pre>{buildError}</pre>
                     </details>
                   )}
+                  <small>{t(
+                    'Rebuild updates previous local builds in General and all Worlds. Choose a destination below for a new installation.',
+                    'После сборки Studio обновит предыдущие локальные сборки в общих настройках и во всех мирах. Для новой установки выберите место ниже.',
+                  )}</small>
                   <strong>{t('Install in', 'Установить в')}</strong>
                   {scopes(config.scopes, (scopes) => void configure({ scopes }))}
-                  {!config.scopes.length && work.digest && (
-                    <small>{t(
-                      'Choose a destination, then select Apply and follow to test this build.',
-                      'Выберите место установки и нажмите «Применить и отслеживать», чтобы протестировать сборку.',
-                    )}</small>
-                  )}
-                  {work.digest && !complete && config.scopes.length > 0 && (
-                    <p>
-                      {t(
-                        'Confirm each destination once. Further compatible builds apply automatically.',
-                        'Подтвердите каждую точку установки один раз. Следующие совместимые сборки применятся автоматически.',
-                      )}
-                    </p>
-                  )}
                   {config.scopes.map((scope) => {
                     const targets = config.targets.filter((a) => a.scope === scope);
                     return (
@@ -429,7 +434,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                             >
                               {targets.length
                                 ? t('Choose instance', 'Выбрать экземпляр')
-                                : t('Apply and follow', 'Применить и отслеживать')}
+                                : t('Apply build', 'Применить сборку')}
                             </Button>
                           )}
                         </header>
@@ -459,14 +464,6 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                       </div>
                     );
                   })}
-                  {config.targets.length > 0 && (
-                    <small>
-                      {t(
-                        'Unchecking stops future updates and keeps the installed copy.',
-                        'Снятие галочки остановит обновления и сохранит установленную копию.',
-                      )}
-                    </small>
-                  )}
                 </section>
                 <section>
                   <strong>{t('Automation', 'Автоматизация')}</strong>

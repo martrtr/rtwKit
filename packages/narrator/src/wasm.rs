@@ -53,6 +53,20 @@ fn setup() -> R<Setup> {
     s.validate()?;
     Ok(s)
 }
+fn narration(snapshot: bool) -> R<Narration> {
+    load(ROOT, MODE, snapshot)?
+        .as_ref()
+        .map(decode)
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+fn world_view(mut world: Value) -> R<Value> {
+    if !world.is_object() {
+        return Err("invalid-stored-data");
+    }
+    world["narration"] = json!(narration(false)?);
+    Ok(world)
+}
 fn roles() -> R<World> {
     if setup()?.phase != "ready" {
         return Err("setup-incomplete");
@@ -452,12 +466,15 @@ enum Write {
         narrator_id: Uuid,
         profile: Profile,
         world: World,
+        narration: Narration,
     },
     Configure {
         narrator_id: Uuid,
         expected_revision: String,
         profile: Profile,
         expected_world_revision: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        narration: Option<Narration>,
         scenario: Option<Asset>,
     },
 }
@@ -781,7 +798,7 @@ impl Finalize {
             3=>{
                 if self.openings_asset.is_none(){if self.openings_upload.is_none(){let bytes=serde_json::to_vec(&d.story.openings).map_err(|_|"invalid-draft")?;if bytes.len()>4*1024*1024{return Err("openings-too-large")}self.openings_upload=Some(AssetUpload{bytes,offset:0,handle:None});}
 if let Some(a)=self.openings_upload.as_mut().unwrap().advance()?{self.openings_asset=Some(a);self.openings_upload=None;}return Ok(None)}
-                if self.ticket.is_none(){let n=&d.story.narrator;let profile=Profile{revision:"0".into(),prompt_name:n.prompt_name.clone(),instructions:n.instructions.clone(),post_history_instructions:n.post_history_instructions.clone(),dialogue_examples:n.dialogue_examples.clone(),openings_ref:self.openings_asset.clone(),source:d.story.source.clone()};self.profile=Some(profile.clone());self.ticket=Some(submit(Write::EnsureNative{narrator_id:ids.narrator,profile,world:World{revision:"0".into(),narrator_id:ids.narrator,player_id:ids.player,initial_context_id:ids.context,scenario:d.story.scenario.clone()}})?);return Ok(None)}poll(&mut self.ticket)?
+                if self.ticket.is_none(){let n=&d.story.narrator;let profile=Profile{revision:"0".into(),prompt_name:n.prompt_name.clone(),instructions:n.instructions.clone(),post_history_instructions:n.post_history_instructions.clone(),dialogue_examples:n.dialogue_examples.clone(),openings_ref:self.openings_asset.clone(),source:d.story.source.clone()};self.profile=Some(profile.clone());self.ticket=Some(submit(Write::EnsureNative{narrator_id:ids.narrator,profile,narration:d.narration,world:World{revision:"0".into(),narrator_id:ids.narrator,player_id:ids.player,initial_context_id:ids.context,scenario:d.story.scenario.clone()}})?);return Ok(None)}poll(&mut self.ticket)?
             }
             4=>self.rpc.advance("rintawa.scenes",2,"rintawa/scenes/v2",json!({"method":"begin-ensure-context","itemId":ids.context,"title":d.title,"description":d.scene_description,"members":members(),"copyFrom":null}))?.is_some(),
             5=>self.rpc.advance("rintawa.chat",1,"rintawa/chat/v1",json!({"method":"begin-ensure-create","conversationId":ids.context,"title":d.title}))?.is_some(),
@@ -870,7 +887,18 @@ impl Lifecycle {
         let w = roles()?;
         match self.stage {
             0 => {
-                let mut members = vec![w.narrator_id, w.player_id];
+                let mut members = vec![w.player_id];
+                // Forks inherit the source membership, including an absent narrator.
+                if self.source.is_none()
+                    && self
+                        .request
+                        .get("includeNarrator")
+                        .map(decode::<bool>)
+                        .transpose()?
+                        .unwrap_or(true)
+                {
+                    members.push(w.narrator_id);
+                }
                 if self.source.is_none()
                     && let Some(extra) = self.request.get("members")
                 {
@@ -878,7 +906,11 @@ impl Lifecycle {
                     if additional.len() > 510 {
                         return Err("context-too-large");
                     }
-                    members.extend(additional);
+                    members.extend(
+                        additional
+                            .into_iter()
+                            .filter(|id| *id != w.narrator_id && *id != w.player_id),
+                    );
                 }
                 if self
                     .rpc
@@ -916,7 +948,7 @@ impl Lifecycle {
                 }
                 Ok(None)
             }
-            _ if self.source.is_none() => {
+            _ if self.source.is_none() && self.request["includeNarrator"] != false => {
                 if self.opening.is_none() {
                     self.opening = Some(OpeningWork::new(self.id, None, "0".into(), None)?);
                 }
@@ -1033,7 +1065,9 @@ impl State {
             "get-setup" => {
                 let mut state = json!(setup()?);
                 state.as_object_mut().unwrap().remove("assets");
-                Ok(json!({"setup":state,"world":load(ROOT,WORLD,false)?}))
+                Ok(
+                    json!({"setup":state,"world":load(ROOT,WORLD,false)?.map(world_view).transpose()?}),
+                )
             }
             "list-player-personas" => {
                 let context = runtime_context::current().map_err(|_| "unavailable")?;
@@ -1054,13 +1088,13 @@ impl State {
                     &load(&w.narrator_id.to_string(), PROFILE, false)?.ok_or("missing-narrator")?,
                 )?;
                 Ok(
-                    json!({"narratorId":w.narrator_id,"playerId":w.player_id,"revision":w.revision,"promptName":p.prompt_name}),
+                    json!({"narration":narration(false)?,"narratorId":w.narrator_id,"playerId":w.player_id,"revision":w.revision,"promptName":p.prompt_name}),
                 )
             }
             "get-narrator" => {
                 let w = roles()?;
                 Ok(
-                    json!({"id":w.narrator_id,"profile":load(&w.narrator_id.to_string(),PROFILE,false)?.ok_or("missing-narrator")?,"world":w}),
+                    json!({"id":w.narrator_id,"profile":load(&w.narrator_id.to_string(),PROFILE,false)?.ok_or("missing-narrator")?,"world":world_view(json!(w))?}),
                 )
             }
             "status" => {
@@ -1284,6 +1318,7 @@ impl State {
                                 .as_str()
                                 .ok_or("invalid-request")?
                                 .into(),
+                            narration: decode(&v["narration"])?,
                             scenario: decode(&v["scenario"])?,
                         };
                         self.begin(
@@ -1400,6 +1435,7 @@ impl exports::rintawa::engine::world_system::Guest for Narrator {
                     narrator_id,
                     profile,
                     world,
+                    narration,
                 } => {
                     if old.phase != "finalizing"
                         || old.reserved_ids.as_ref().is_none_or(|r| {
@@ -1414,16 +1450,18 @@ impl exports::rintawa::engine::world_system::Guest for Narrator {
                     world.validate()?;
                     let p = serde_json::to_value(profile).map_err(|_| "invalid-profile")?;
                     let w = serde_json::to_value(world).map_err(|_| "invalid-profile")?;
+                    let mode = json!(narration);
                     for (id, key, value) in [
                         (narrator_id.to_string(), PROFILE, &p),
                         (ROOT.into(), WORLD, &w),
+                        (ROOT.into(), MODE, &mode),
                     ] {
                         if load(&id, key, true)?.is_some_and(|old| old != *value) {
                             return Err("conflicting-initialization");
                         }
                     }
                     Ok(
-                        json!({"changes":[model::set(narrator_id,PROFILE,p),model::set(root,WORLD,w)]}),
+                        json!({"changes":[model::set(narrator_id,PROFILE,p),model::set(root,WORLD,w),model::set(root,MODE,mode)]}),
                     )
                 }
                 Write::Configure {
@@ -1431,6 +1469,7 @@ impl exports::rintawa::engine::world_system::Guest for Narrator {
                     expected_revision,
                     mut profile,
                     expected_world_revision,
+                    narration,
                     scenario,
                 } => {
                     if old.phase != "ready" {
@@ -1458,9 +1497,14 @@ impl exports::rintawa::engine::world_system::Guest for Narrator {
                     {
                         return Err("setup-closed");
                     }
-                    Ok(
-                        json!({"changes":[model::set(narrator_id,PROFILE,profile),model::set(root,WORLD,w)]}),
-                    )
+                    let mut changes = vec![
+                        model::set(narrator_id, PROFILE, profile),
+                        model::set(root, WORLD, w),
+                    ];
+                    if let Some(mode) = narration {
+                        changes.push(model::set(root, MODE, mode));
+                    }
+                    Ok(json!({"changes":changes}))
                 }
             }
         })();

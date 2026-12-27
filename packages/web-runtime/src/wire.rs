@@ -191,6 +191,7 @@ pub enum Call {
     Unmount(String),
     WebSettings,
     SetWebSettings(WebSettings),
+    DesktopColors,
     LauncherSettings,
     SelectLauncher(String, bool),
     StopLauncher,
@@ -222,6 +223,7 @@ impl Call {
                 | Self::Unmount(_)
                 | Self::WebSettings
                 | Self::SetWebSettings(_)
+                | Self::DesktopColors
                 | Self::LauncherSettings
                 | Self::SelectLauncher(_, _)
                 | Self::StopLauncher
@@ -826,6 +828,10 @@ impl Request {
                 Call::WebSettings
             }
             "ui.web-runtime.apply" => Call::SetWebSettings(args::<WebSettings>(value)?),
+            "ui.desktop.colors" => {
+                empty(value)?;
+                Call::DesktopColors
+            }
             "ui.launcher.settings" => {
                 empty(value)?;
                 Call::LauncherSettings
@@ -1090,6 +1096,7 @@ mod tests {
     #[test]
     fn launcher_is_shell_only_and_accepts_no_commands() {
         for (method, payload) in [
+            ("ui.desktop.colors", json!({})),
             ("ui.launcher.settings", json!({})),
             ("ui.launcher.stop", json!({})),
             (

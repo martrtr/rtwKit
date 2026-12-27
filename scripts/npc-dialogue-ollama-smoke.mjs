@@ -111,7 +111,7 @@ try{
  const initial=await nc('get-setup');assert.equal(initial.setup.phase,'draft');
  const opening=await document('В комнате тихо. За окном шумит дождь.');
  const instructions=null;
- const draft={title:'Разговор Каи и Кор',story:{narrator:{name:'Рассказчик (исекай гой)',description:null,personality:null,portrait:null,promptName:'Рассказчик (исекай гой)',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Март',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'Комната, за окном идёт дождь. Кая и Кор стоят у окна.',acceptedLimitations:false};
+ const draft={narration:'group',title:'Разговор Каи и Кор',story:{narrator:{name:'Рассказчик (исекай гой)',description:null,personality:null,portrait:null,promptName:'Рассказчик (исекай гой)',instructions,postHistoryInstructions:null,dialogueExamples:null},scenario:null,openings:[{id:'primary',text:opening,groupOnly:false}],lore:[],source:null,report:{unsupported:[]}},player:{revision:'0',name:'Март',description:null,personality:null,portrait:null},openingId:'primary',sceneDescription:'Комната, за окном идёт дождь. Кая и Кор стоят у окна.',acceptedLimitations:false};
  const draftRef=await document(JSON.stringify(draft),'application/json');
  await mutate(narrator,np,'begin-save-draft',{expectedRevision:initial.setup.revision,draft:draftRef});
  const saved=await nc('get-setup');assert.equal(saved.setup.phase,'draft');

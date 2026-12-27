@@ -2,7 +2,7 @@ import { t } from './i18n.ts';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import type {Client} from '@rintawa/bridge';
 import {TargetPicker} from './TargetPicker';
-import { Dialog, Icon, Slider } from '@rintawa/ui';
+import { bindPinch, Dialog, Icon, Slider } from '@rintawa/ui';
 
 type Mood = { valence: number; activation: number; dominance: number; stress: number };
 import { layoutRelationships, RelationshipSimulation, type Relation, type GraphRelation } from './relationship-view';
@@ -229,6 +229,10 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
   useEffect(()=>{
     const el=svg.current;
     if(!el)return;
+    const stopPinch=bindPinch(el,endDrag,(ratio,x,y)=>{
+      const matrix=el.getScreenCTM();
+      if(matrix)zoomBy(ratio,new DOMPoint(x,y).matrixTransform(matrix.inverse()));
+    });
     const wheel=(e:WheelEvent)=>{
       e.preventDefault();
       if(drag.current)return;
@@ -239,7 +243,7 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
       zoomBy(Math.exp(-delta*.002),p);
     };
     el.addEventListener('wheel',wheel,{passive:false});
-    return ()=>{el.removeEventListener('wheel',wheel);stopZoom();};
+    return ()=>{stopPinch();el.removeEventListener('wheel',wheel);stopZoom();};
   },[]);
   const beginDrag = (event:React.PointerEvent<SVGElement>,node?:string) => {
     if(event.button!==0&&event.button!==1)return;

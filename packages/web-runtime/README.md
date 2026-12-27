@@ -62,7 +62,11 @@ on future starts. The listener stays on IPv4 loopback.
 Web UI includes an optional native component named `browser`. Its build script
 packages the system browser opener for the build machine or the Rust target
 selected by `RTWKIT_BROWSER_TARGET`. Web Runtime announces its loopback listener
-when a shell is selected. The browser component opens the URL.
+when a shell is selected. The browser component opens the URL. On Linux, select
+`System colors · manual browser` in the launcher to follow desktop colors
+without opening a tab. Both entries publish only a temporary RGB hint
+for the authenticated shell. Choose Auto in Appearance to use it. A direct
+`rintawa run` or Headless launch does not start a native color reader.
 
 Install Web Runtime and Web UI normally. Use the Web UI instance and the
 reviewed digest reported by the CLI. This program runs with your OS privileges.
@@ -73,12 +77,16 @@ rintawa launcher select INSTANCE/browser
 rintawa-launcher
 ```
 
+For manual browser mode on Linux, substitute `palette` for `browser` in
+both commands. With private access enabled, start `rintawa-launcher` in
+a terminal to see the private link. It is omitted from redirected output.
+
 After a Web UI upgrade, approve the new digest before launching it. Use
 `rintawa launcher list` to check for stale approvals. The selected shell needs
 `runtime-policy-write` to use **Launch and exit**. Only the native CLI can grant
 trust. Choosing an approved component can optionally restart the running Host.
 
-Closing a tab leaves the Host running. Launch the shortcut again to open
+Closing a tab leaves the Host running. In system browser mode launch the shortcut again to open
 another tab. In private mode this generates a fresh bootstrap. Routine token
 renewals do not open tabs. A full set of four live sessions cannot admit a
 fifth. A new admission may replace a disconnected session.

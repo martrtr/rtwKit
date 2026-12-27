@@ -89,14 +89,13 @@ impl Social {
         } else {
             likes.remove(&id);
         }
+        let now = host::monotonic_millis().map_err(super::error)?;
         preferences::set(LIKES, &serde_json::json!(likes).to_string()).map_err(super::error)?;
         self.likes = likes;
         settings_changed();
         self.scan = None;
         // Do not replace an event with another one in the same UTC second.
-        self.next = host::monotonic_millis()
-            .map_err(super::error)?
-            .saturating_add(1500);
+        self.next = now.saturating_add(1500);
         Ok(())
     }
 
@@ -204,12 +203,24 @@ impl Social {
         let content = nostr::content(&self.installed, &self.likes);
         let fingerprint = hex::encode(Sha256::digest(content.as_bytes()));
         let prior = preferences::get(ACK).ok()?;
-        if prior.as_ref() == Some(&fingerprint)
-            || (prior.is_none() && self.installed.is_empty() && self.likes.is_empty())
-        {
+        let synced = prior.as_ref() == Some(&fingerprint);
+        if prior.is_none() && self.installed.is_empty() && self.likes.is_empty() {
+            return Some(());
+        }
+        // Restore the publisher identity for previously acknowledged likes.
+        // A public catalog read never asks the host to create a key.
+        if synced && (self.reactions.author.is_some() || preferences::get(LIKES).ok()?.is_none()) {
             return Some(());
         }
         let key = Zeroizing::new(secrets::get_or_create("nostr").ok()?);
+        if self.reactions.author.is_none() {
+            self.reactions.author = Some(nostr::author(&key)?);
+            // Keep the last peer sample visible during the first publication.
+            self.reactions.next = 0;
+        }
+        if synced {
+            return Some(());
+        }
         let event = Publication::sign(
             &content,
             host::unix_millis().ok()? / 1000,
@@ -244,6 +255,7 @@ fn socket() -> Option<u64> {
 // A short public read when a catalog page is visible. No key or inventory is required.
 #[derive(Default)]
 pub struct Reactions {
+    author: Option<String>,
     next: u64,
     reading: Option<Subscription>,
     counts: Option<std::collections::BTreeMap<String, usize>>,
@@ -309,10 +321,13 @@ impl Reactions {
             remaining: 500,
         });
     }
-    pub fn likes(&self, id: &str) -> Option<usize> {
+    pub fn likes(&self, id: &str, liked: bool) -> usize {
         self.counts
             .as_ref()
-            .map(|map| map.get(id).copied().unwrap_or_default())
+            .and_then(|map| map.get(id))
+            .copied()
+            .unwrap_or_default()
+            + usize::from(liked)
     }
     pub fn tick(&mut self, now: u64) {
         let Some(sub) = &mut self.reading else { return };
@@ -323,7 +338,7 @@ impl Reactions {
         match sub.poll(now) {
             Some(false) => return,
             Some(true) => {
-                self.counts = Some(std::mem::take(&mut sub.tally).counts());
+                self.counts = Some(std::mem::take(&mut sub.tally).counts(self.author.as_deref()));
             }
             None => {}
         }

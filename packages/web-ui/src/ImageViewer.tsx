@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import type { Client, ImagePreview } from '@rintawa/bridge';
 import { contributionLabel, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import {bindPinch} from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 import { initialTransform, fitImage, constrainImage, zoomImage, canPanImage } from './image-viewport';
 
@@ -85,6 +86,17 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
   },[]);
   useEffect(()=>{
     const element=stage.current!;
+    const stopPinch=bindPinch(element,()=>{
+      drag.current=null;suppressClick.current=true;setReturning(false);
+    },(ratio,clientX,clientY)=>{
+      if(menu)return;
+      const rect=element.getBoundingClientRect();
+      const x=clientX-rect.left-rect.width/2,y=clientY-rect.top-rect.height/2;
+      setTransform(old=>{
+        const zoom=Math.max(.1,Math.min(32,old.zoom*ratio));
+        return constrainImage(zoomImage(old,zoom,x,y),fitted,viewport);
+      });
+    });
     const wheel=(event:WheelEvent)=>{
       event.preventDefault();
       if(menu)return;
@@ -100,8 +112,14 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
       });
     };
     element.addEventListener('wheel',wheel,{passive:false});
-    return ()=>element.removeEventListener('wheel',wheel);
+    return ()=>{stopPinch();element.removeEventListener('wheel',wheel)};
   },[menu,dimensions,viewport]);
+  useEffect(()=>{
+    if(!menu)return;
+    const dismiss=(event:Event)=>{event.preventDefault();setMenu(null)};
+    window.addEventListener('rtw-back',dismiss,true);
+    return ()=>window.removeEventListener('rtw-back',dismiss,true);
+  },[menu]);
   useEffect(()=>{
     if(!menu||!source||!preview.reference)return;
     const stop=new AbortController();setActions([]);

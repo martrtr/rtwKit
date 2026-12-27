@@ -3,6 +3,7 @@ pub const MAX_HTTP_BYTES: usize = 16 * 1024;
 pub struct Head {
     pub path: String,
     pub websocket: bool,
+    pub desktop: Option<String>,
 }
 
 pub fn parse_head(bytes: &[u8], port: u16) -> Result<Option<(Head, usize)>, &'static str> {
@@ -21,7 +22,8 @@ pub fn parse_head(bytes: &[u8], port: u16) -> Result<Option<(Head, usize)>, &'st
         return Err("headers too large");
     }
     let path = request.path.ok_or("missing path")?;
-    if request.method != Some("GET")
+    let publishing = request.method == Some("PUT") && path == "/desktop-colors";
+    if (!publishing && request.method != Some("GET"))
         || request.version != Some(1)
         || !path.starts_with('/')
         || path.starts_with("//")
@@ -65,9 +67,41 @@ pub fn parse_head(bytes: &[u8], port: u16) -> Result<Option<(Head, usize)>, &'st
         Head {
             path: path.to_owned(),
             websocket,
+            desktop: if publishing {
+                let value = field("x-rtw-colors")?.ok_or("missing colors")?;
+                if field("origin")?.is_some()
+                    || !matches!(value.split(',').count(), 1 | 5)
+                    || !value
+                        .split(',')
+                        .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Err("invalid desktop colors");
+                }
+                Some(value.to_owned())
+            } else {
+                None
+            },
         },
         length,
     )))
+}
+
+// Untrusted cosmetic hint only. There is no public HTTP read route.
+// Manual and launcher-opened tabs read it through the authenticated shell.
+#[derive(Default)]
+pub struct DesktopColors(Option<(u64, String)>);
+impl DesktopColors {
+    pub fn respond(&mut self, colors: String, time: u64) -> Vec<u8> {
+        self.0 = Some((time.saturating_add(60_000), colors));
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".to_vec()
+    }
+
+    pub fn current(&self, time: u64) -> Option<&str> {
+        self.0
+            .as_ref()
+            .filter(|(expiry, _)| *expiry > time)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// Input must remain in the validated artifact namespace, including encoded segments.
@@ -164,6 +198,24 @@ pub fn rejected() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_colors_are_bounded_and_expire() {
+        let parse = |method: &str, headers: &str| {
+            let request =
+                format!("{method} /desktop-colors HTTP/1.1\r\nHost: 127.0.0.1:42\r\n{headers}\r\n");
+            parse_head(request.as_bytes(), 42)
+                .ok()?
+                .and_then(|(head, _)| head.desktop)
+        };
+        let mut store = DesktopColors::default();
+        assert!(parse("PUT", "X-RTW-Colors: 000000,123456\r\n").is_none());
+        assert!(parse("PUT", "X-RTW-Colors: abc123\r\nOrigin: null\r\n").is_none());
+        assert!(parse("GET", "").is_none());
+        store.respond(parse("PUT", "X-RTW-Colors: E3B9E5\r\n").unwrap(), 0);
+        assert_eq!(store.current(0), Some("E3B9E5"));
+        assert_eq!(store.current(60_000), None);
+    }
+
     #[test]
     fn root_redirect_contains_only_relative_shell_path() {
         let response = String::from_utf8(shell_redirect("fixture", "index.html")).unwrap();

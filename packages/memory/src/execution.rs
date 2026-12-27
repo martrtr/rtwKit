@@ -1,4 +1,4 @@
-//! Generic context uses the owner's existing paged, private, single-source reader.
+//! Generic context uses the owner's existing paged, private, per-observer reader.
 use super::*;
 use rintawa_execution_contracts::{self as x, context::*};
 #[derive(Clone, Deserialize)]
@@ -16,6 +16,9 @@ pub(super) struct Mode {
     expected: Option<String>,
 }
 impl Mode {
+    pub(super) fn subjects(&self) -> &[Uuid] {
+        &self.input.subjects
+    }
     pub(super) fn recall_query(&self) -> Result<crate::recall::RecallQuery> {
         crate::recall::RecallQuery::from_projection(&self.input.query)
     }
@@ -92,7 +95,7 @@ impl State {
         };
         match x::decode::<x::ProviderRequest>(bytes)? {
             x::ProviderRequest::Describe => Ok(
-                json!({"contract":"rintawa.execution-call@1","operations":(["collect","revalidate"].map(|operation|json!({"operation":operation,"inputSchema":CONTEXT_INPUT,"outputSchema":CONTEXT,"effect":"read","examples":[],"preconditions":["explicit owner ACL; existing private single-observer source contract"],"limits":{"sharedOperations":16,"contextBytes":crate::context::MAX_CONTEXT_BYTES}})))}),
+                json!({"contract":"rintawa.execution-call@1","operations":(["collect","revalidate"].map(|operation|json!({"operation":operation,"inputSchema":CONTEXT_INPUT,"outputSchema":CONTEXT,"effect":"read","examples":[],"preconditions":["explicit owner ACL; private observer projections within one scene"],"limits":{"sharedOperations":16,"contextBytes":crate::context::MAX_CONTEXT_BYTES}})))}),
             ),
             x::ProviderRequest::Status { operation, .. } => Ok(self
                 .operations
@@ -181,7 +184,7 @@ impl State {
                     if input.subjects.is_empty() {
                         return Ok(serde_json::to_value(x::ProviderReply::completed(CONTEXT,json!({"contributions":[],"complete":true,"omittedReason":"no-selected-subject"}),Value::Null)).unwrap());
                     }
-                    if input.subjects.len() != 1
+                    if input.subjects.len() > 512
                         || input.context_refs.is_empty()
                         || input.budget_bytes == 0
                         || input.budget_bytes > 57344

@@ -9,8 +9,8 @@ type World = { worldId: string; title: string; active: boolean; pendingActive: b
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Operation unavailable';
 const cancelled = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
-export function WorldActions({create,power,pending,reviewDelete,reviewed,bridge, world, refresh, deleted, stopping, fail, settings, hostTools }: {reviewDelete:World|null;reviewed:()=>void;
-  create?:()=>void; power?:()=>void; pending:boolean; bridge: RootBridge; world: World | null;
+export function WorldActions({power,pending,reviewDelete,reviewed,bridge, world, refresh, deleted, stopping, fail, settings, hostTools }: {reviewDelete:World|null;reviewed:()=>void;
+  power?:()=>void; pending:boolean; bridge: RootBridge; world: World | null;
   refresh: () => Promise<unknown>;
   hostTools: {id:string;title:string;icon?:ViewContribution['icon'];open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
@@ -100,20 +100,17 @@ export function WorldActions({create,power,pending,reviewDelete,reviewed,bridge,
   const menuAction = (work: () => void | Promise<void>) => { setMenu(false); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
   return <>
     <Notice level="error" message={error} />
-    <button onClick={()=>setMenu(true)} aria-haspopup="dialog" type="button" className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')}><Icon name="ellipsis"/></button>
+    {world&&<button onClick={()=>setMenu(true)} aria-haspopup="dialog" type="button" className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')}><Icon name="ellipsis"/></button>}
     {createPortal(<>
-    {menu&&<Dialog open title={world?.title??'Rintawa'} onClose={()=>setMenu(false)}>
+    {world&&menu&&<Dialog open title={world.title} onClose={()=>setMenu(false)}>
       <div className="orbit-group workspace-menu">
-        {create&&<button className="orbit-row" onClick={()=>menuAction(create)}><Icon name="plus"/>{t('New World')}</button>}
-        {world&&power&&<button className="orbit-row world-power" disabled={pending||world.pendingActive!==null}
+        {power&&<button className="orbit-row world-power" disabled={pending||world.pendingActive!==null}
           onClick={()=>menuAction(power)}><Icon name="power"/><span>{t(world.active?'Stop World':'Start World')}</span></button>}
         <button className="orbit-row" onClick={()=>menuAction(settings)}><Icon name="settings"/><span>{t('Settings')}</span><Icon name="chevronRight"/></button>
         {hostTools.map(tool=><button key={tool.id} className="orbit-row" onClick={()=>menuAction(tool.open)}>
           <Icon name={tool.icon??'grid'}/><span>{tool.title}</span><Icon name="chevronRight"/></button>)}
-        {world&&<>
-          <button className="orbit-row" onClick={()=>menuAction(()=>{setError('');setJob({world,phase:'review'})})}><Icon name="download"/>{t('Export World…')}</button>
-          <button className="orbit-row danger" onClick={()=>menuAction(()=>{setError('');setRemove(world)})}><Icon name="trash"/>{t('Delete World…')}</button>
-        </>}
+        <button className="orbit-row" onClick={()=>menuAction(()=>{setError('');setJob({world,phase:'review'})})}><Icon name="download"/>{t('Export World…')}</button>
+        <button className="orbit-row danger" onClick={()=>menuAction(()=>{setError('');setRemove(world)})}><Icon name="trash"/>{t('Delete World…')}</button>
       </div>
     </Dialog>}
     <Dialog open={!!remove} title={t('Delete World')} onClose={() => { if (!busy) { setRemove(null); setError(''); } }}>

@@ -22,6 +22,10 @@ type Props=Connection & {
 type Metrics={enabled:boolean;rows:Record<string,{
   downloads:number|null;likes:number|null;liked:boolean;
 }>};
+function withReaction(score:Metrics['rows'][string],liked:boolean){
+  const likes=Math.max(0,(score.likes??Number(score.liked))+Number(liked)-Number(score.liked));
+  return {...score,liked,likes};
+}
 const pageSize=12;
 function kind(type:string){
   switch(type){
@@ -167,10 +171,56 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     return ()=>{stop.abort();detach();};
   },[client,api]);
   const [metrics,setMetrics]=useState<Metrics>();
-  const [liking,setLiking]=useState(false);
+  const [pendingLikes,setPendingLikes]=useState<Record<string,boolean>>({});
+  const reactionRevision=useRef(0);
   const [failure,setFailure]=useState('');
   const {state,count,error,run}=hub;
   const busy=disabled || hub.busy;
+  const scroll=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    if(!query||detail||destination)return;
+    const clear=(event:Event)=>{
+      if(document.querySelector('dialog:modal'))return;
+      setQuery('');setPage(0);event.preventDefault();
+    };
+    window.addEventListener('rtw-back',clear);
+    return ()=>window.removeEventListener('rtw-back',clear);
+  },[query,detail,destination]);
+  const [touchInput,setTouchInput]=useState(()=>navigator.maxTouchPoints>0);
+  const [pull,pulled]=useState(0);
+  const [refreshing,refresh]=useState(false);
+  const reload=useRef(()=>run());
+  reload.current=()=>run();
+  const canPull=!busy&&!refreshing&&!detail&&!destination&&error!=='permission';
+  useEffect(()=>{
+    const el=scroll.current;
+    if(!el||!canPull)return;
+    const events=new AbortController();
+    const {signal}=events;
+    let start:Touch|undefined,amount=0;
+    const reset=()=>{start=undefined;amount=0;pulled(0)};
+    el.addEventListener('touchstart',e=>{
+      setTouchInput(true);reset();
+      if(el.scrollTop<=0&&e.touches.length===1&&!(e.target as Element).closest('input,select,video,dialog'))start=e.touches[0];
+    },{signal,passive:true});
+    el.addEventListener('touchmove',e=>{
+      if(!start)return;
+      const finger=e.touches[0],dy=finger.clientY-start.clientY;
+      if(e.touches.length!==1||dy<0||el.scrollTop>0||Math.abs(finger.clientX-start.clientX)>dy){reset();return}
+      if(e.cancelable)e.preventDefault();
+      amount=Math.min(1,dy/88);
+      pulled(amount);
+    },{signal,passive:false});
+    el.addEventListener('touchcancel',reset,{signal});
+    el.addEventListener('touchend',()=>{
+      if(amount===1){
+        refresh(true);
+        void reload.current().finally(()=>refresh(false));
+      }
+      reset();
+    },{signal});
+    return ()=>{events.abort();pulled(0)};
+  },[canPull]);
   const items=hub.items.filter(item=>item.compatible).sort((a,b)=>Number(b.update)-Number(a.update)||a.row.card.name.localeCompare(b.row.card.name,locale));
   const types=Array.from(new Set(items.map(item=>item.row.content))).sort();
   const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query));
@@ -192,30 +242,39 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
   }
   const selected=items.find(item=>item.row.id===detail);
-  const ids=visible.map(item=>item.row.id).join(',');
+  const ids=[...visible,...(!compact&&featured?[featured]:[])].map(item=>item.row.id).join(',');
   const keys=useMemo(()=>Array.from(new Set([...(ids?ids.split(','):[]),...(detail?[detail]:[])])),[ids,detail]);
   useEffect(()=>{
     if(!keys.length)return;
     const watch=observeResource({client,interval:4000,points:['rintawa/packages/update-changed/v1'],
-      read:signal=>domainRead<Metrics>(api,'hub-metrics',{ids:keys},signal),
-      apply:setMetrics,failed:()=>setMetrics(undefined)});
+      read:async signal=>({revision:reactionRevision.current,data:await domainRead<Metrics>(api,'hub-metrics',{ids:keys},signal)}),
+      // A poll started before the write may complete after the acknowledgement.
+      apply:({revision,data})=>{if(revision===reactionRevision.current)setMetrics(data)},
+      failed:()=>setMetrics(undefined)});
     return ()=>watch.close();
   },[api,client,keys,state?.sequence,state?.outcome?.digest]);
   const like=async(id:string,enabled:boolean)=>{
-    setLiking(true);setFailure('');
+    setPendingLikes(current=>({...current,[id]:enabled}));setFailure('');
     try{
       await api.request('set-hub-like',{id,enabled});
-      setMetrics(await domainRead<Metrics>(api,'hub-metrics',{ids:keys}));
+      reactionRevision.current++;
+      setMetrics(current=>current?.rows[id]?{
+        ...current,rows:{...current.rows,[id]:withReaction(current.rows[id],enabled)}
+      }:current);
     }catch{setFailure('Could not save this reaction.');}
-    finally{setLiking(false);}
+    finally{setPendingLikes(current=>{const next={...current};delete next[id];return next;});}
   };
-  function stats({row}:Entry){
-    const score=metrics?.rows[row.id];
+  function stats({row}:Entry,featured=false){
+    const saved=metrics?.rows[row.id];
+    const pending=pendingLikes[row.id];
+    const score=saved && pending!==undefined ? withReaction(saved,pending) : saved;
+    if(featured && !metrics?.enabled)return null;
     return <div className="hub-stats">
-      <span title={t('GitHub download requests')}><Icon name="download" size={14}/>{score?.downloads?.toLocaleString(locale)??'—'}</span>
-      {metrics?.enabled && <button type="button" aria-label={t('Like {item}',{item:row.card.name})} aria-pressed={!!score?.liked}
-        disabled={liking || !score} onClick={()=>void like(row.id,!score?.liked)}>
-        <Icon name="heart" size={15}/>{score?.likes?.toLocaleString(locale)??'—'}
+      {!featured && <span title={t('GitHub download requests')}><Icon name="download" size={14}/>{score?.downloads?.toLocaleString(locale)??'—'}</span>}
+      {metrics?.enabled && <button className="hub-reaction" type="button" aria-label={t('Like {item}',{item:row.card.name})} aria-pressed={!!score?.liked}
+          disabled={pending!==undefined || !score} onClick={()=>void like(row.id,!score?.liked)}>
+        <Icon name="heart" size={21}/>
+        <span className="hub-total" aria-live="polite">{score?.likes?.toLocaleString(locale)??'—'}</span>
       </button>}
     </div>;
   }
@@ -257,19 +316,27 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   const problem=(failure || error) && <Status error>{failure?t(failure):updateError(error)}</Status>;
   const ready=!!state&&state.sequence!=='0';
-  return <LiveCatalog.Provider value={ready}><section className="package-hub" aria-label="RTW Hub">
+  return <LiveCatalog.Provider value={ready}><section className="package-hub" ref={scroll} aria-label="RTW Hub">
+    {(pull>0||refreshing)&&<div className="hub-pull" role="status" aria-label={t('Checking for updates…')}>
+      <span style={{transform:'translateY('+((pull||1)*78-58)+'px) rotate('+pull*180+'deg)'}} data-loading={refreshing}><i/></span>
+    </div>}
     <div className="hub-body">
       <div className="hub-filters"><h1>{t('Hub')}</h1>
         <label className="package-search"><Icon name="search" size={17}/>
           <input type="search" placeholder={t('Search packages…')} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setPage(0)}}} aria-label={t('Search packages')} value={query} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
         </label>
-        <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
-          <Icon name={compact?'grid':'list'} size={16}/>
-        </Button>
-        <Button disabled={busy} title={t(error==='permission'?'Allow access':'Check for updates')}
-          aria-label={t(error==='permission'?'Allow access':'Check for updates')} onClick={()=>void run(undefined,error==='permission')}>
-          <Icon name={error==='permission'?'unlock':'refresh'}/>{error==='permission'&&t('Allow access')}
-        </Button>
+        <div className="hub-controls">
+          <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
+            <Icon name={compact?'grid':'list'} size={20}/>
+          </Button>
+          {error!=='permission'&&<Button className="hub-refresh" data-touch={touchInput} disabled={busy} title={t('Check for updates')}
+            aria-label={t('Check for updates')} onClick={()=>void run()}>
+            <Icon name="refresh" size={20}/>
+          </Button>}
+        </div>
+        {error==='permission'&&<Button disabled={busy} onClick={()=>void run(undefined,true)}>
+          <Icon name="unlock"/>{t('Allow access')}
+        </Button>}
       </div>
       <nav className="hub-types">
         {['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
@@ -279,7 +346,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           </button>)}
       </nav>
       {!selected && problem}
-      {busy && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
+      {busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
       {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3><p>{t('Try a different name, version or type.')}</p></div>}
       {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
         <div className="hub-reels" ref={rail} onScroll={({currentTarget:el})=>{
@@ -304,6 +371,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
                   </div>}
                 </div>
                 <div className="hub-feature-info">
+                  {stats(item,true)}
                   <button className="hub-open" onClick={()=>{setPosition(current);setDetail(item.row.id)}}>
                     <Avatar item={item} client={client} api={api}/>
                     <span className="hub-byline">{kind(item.row.content)} · {item.row.id.split('/')[0]}</span>

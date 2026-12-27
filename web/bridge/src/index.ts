@@ -190,7 +190,7 @@ export class Rpc {
 export type StagePanel = {id:string; side:'left'|'right'|'popup'; expanded:boolean; hidden:boolean};
 export type StageAction = 'toggle'|'close'|'expand';
 type StageLayout = {left:number; right:number; panels:StagePanel[]};
-type StageBinding = {change:(id:string,action:StageAction)=>void; layout?:StageLayout};
+type StageBinding = {color?:(seed:string|null)=>void; change:(id:string,action:StageAction)=>void; layout?:StageLayout};
 
 export class Client {
   #stagePanels:StagePanel[]=[];
@@ -522,9 +522,25 @@ export class Client {
 
 function forgetSession(): void { try { sessionStorage.removeItem('rintawa.session'); } catch { /* Server rejects/revokes the credential independently. */ } }
 
+// Consume one navigation layer per platform Back. Use the same controls as a tap.
+export function dismissLayer():boolean {
+  const modal=document.querySelector<HTMLDialogElement>('dialog:modal:focus-within') ??
+    Array.from(document.querySelectorAll<HTMLDialogElement>('dialog:modal')).at(-1);
+  const scope=modal??document;
+  const menu=Array.from(scope.querySelectorAll<HTMLElement>('[popover]')).find(el=>el.matches(':popover-open'));
+  if(menu){menu.hidePopover();return true}
+  const back=Array.from(scope.querySelectorAll<HTMLButtonElement>('[data-rtw-back]')).find(el=>
+    el.getClientRects().length&&!el.closest('[inert],[hidden]'));
+  if(back){back.click();return true}
+  if(!modal)return false;
+  if(typeof modal.requestClose==='function')modal.requestClose();
+  else if(modal.dispatchEvent(new Event('cancel',{cancelable:true})))modal.close();
+  return true;
+}
+
 let panelClient:Client|undefined;
 export function syncDialogState(){
-  if(panelClient) void panelClient.request('ui.presentation',{modal:!!document.querySelector('dialog:modal')}).catch(()=>{});
+  if(panelClient) void panelClient.request('ui.presentation',{modal:!!document.querySelector('dialog:modal'),viewport:!!document.querySelector('.rtw-dialog:modal')}).catch(()=>{});
 }
 export async function notifyShell(level:string,message:string) {
   if(!panelClient)return false;
@@ -571,9 +587,21 @@ export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Pale
         const value = event.data;
         if (record(value) && value.v === 1 && value.type === 'theme') {
           try { present(value.theme, value.revision); } catch { dispose(); }
+        } else if (record(value) && value.v === 1 && value.type === 'back') {
+          const reply=event.ports[0];
+          reply?.postMessage(!window.dispatchEvent(new Event('rtw-back',{cancelable:true}))||dismissLayer());
+          reply?.close();
         } else if (record(value) && value.v === 1 && value.type === 'locale') {
           try { presentLocale(value.locale, value.preference); } catch { dispose(); }
         } else if (record(value) && value.v === 1 && value.type === 'visibility' && typeof value.visible === 'boolean') client.visibilityChanged(value.visible);
+        else if (record(value) && value.v === 1 && value.type === 'dialog-layout') {
+          const root = document.documentElement;
+          root.toggleAttribute('data-dialog-viewport', !!value.bounds);
+          for (const key of ['left','top','width','height']) {
+            const size = record(value.bounds) && value.bounds[key];
+            root.style.setProperty('--rtw-panel-' + key, typeof size === 'number' ? size + 'px' : '');
+          }
+        }
         else if (record(value) && value.v === 1 && value.type === 'stage-layout') client.stageLayout(value.layout as StageLayout);
         else if (record(value) && value.v === 1 && value.type === 'permissions-changed') client.permissionsChanged();
         else if (record(value) && value.v === 1 && value.type === 'slot-message' && typeof value.slot === 'string' && viewState(value.state)) client.slotMessage(value.slot,value.state);
@@ -599,6 +627,72 @@ export class RootBridge {
   #rpc: Rpc;
   #channel: string;
   #frames = new Set<FrameBinding>();
+  #dialogOwner?: FrameBinding;
+  get panelModalOpen(){return !!this.#dialogOwner}
+
+  async back(viewId?:string):Promise<boolean>{
+    const modal=document.querySelector('dialog:modal:focus-within')??document.querySelector('dialog:modal');
+    const owner=this.#dialogOwner;
+    const candidates=[...this.#frames].reverse().filter(binding=>{
+      if(!binding.port||binding.closed||!this.#frameVisible(binding)||binding.frame.closest('[inert]'))return false;
+      if(modal)return modal.contains(binding.frame);
+      if(owner)return owner===binding;
+      let root=binding;
+      while(root.parent)root=root.parent;
+      return viewId?root.view.id===viewId:true;
+    });
+    for(const binding of candidates){
+      if(binding.closed||!binding.port)continue;
+      const handled=await new Promise<boolean>(resolve=>{
+        const {port1,port2}=new MessageChannel();
+        const done=(used:boolean)=>{clearTimeout(timer);port1.close();resolve(used)};
+        const timer=setTimeout(()=>done(false),350);
+        port1.onmessage=event=>done(event.data===true);
+        binding.port!.postMessage({v:1,type:'back'},[port2]);
+      });
+      if(handled||binding.closed)return true;
+    }
+    return !!owner&&!modal;
+  }
+  #dialogTick = 0;
+
+  #presentDialog(binding: FrameBinding, open: boolean) {
+    const { frame } = binding;
+    if (!open) {
+      if (this.#dialogOwner !== binding) return;
+      cancelAnimationFrame(this.#dialogTick);
+      this.#dialogOwner = undefined;
+      frame.removeAttribute('popover');
+      binding.port?.postMessage({ v: 1, type: 'dialog-layout', bounds: null });
+      return;
+    }
+    if (this.#dialogOwner || !frame.showPopover || !frame.isConnected ||
+        frame.closest('[inert]') || document.querySelector('dialog:modal') && !frame.closest('dialog:modal')) return;
+
+    // Promote the existing sandbox without reparenting it (which reloads the document).
+    // Its container continues tracking the original slot, including during resizing.
+    let previous: DOMRect | undefined;
+    const layout = () => {
+      const host = frame.parentElement;
+      if (!host || !frame.isConnected || host.closest('[inert]')) {
+        this.#presentDialog(binding, false);
+        return;
+      }
+      const bounds = host.getBoundingClientRect();
+      // Slots briefly disappear while their owner publishes a new layout.
+      if (bounds.width && bounds.height && (!previous || bounds.x !== previous.x || bounds.y !== previous.y ||
+          bounds.width !== previous.width || bounds.height !== previous.height)) {
+        binding.port?.postMessage({ v: 1, type: 'dialog-layout', bounds: bounds.toJSON() });
+        previous = bounds;
+      }
+      this.#dialogTick = requestAnimationFrame(layout);
+    };
+    frame.popover = 'manual';
+    frame.showPopover();
+    this.#dialogOwner = binding;
+    layout();
+  }
+
   #visibilityTimer?: ReturnType<typeof setTimeout>;
   #visibilityWatch = () => {
     clearTimeout(this.#visibilityTimer); this.#visibilityTimer = undefined;
@@ -622,17 +716,17 @@ export class RootBridge {
   }
   #theme: ResolvedTheme = resolveTheme({ mode: 'dark' });
   // Only the exact mounted foreground frame may reserve space for local menus.
-  attachStage(frame:HTMLIFrameElement,change:StageBinding['change']){
+  attachStage(frame:HTMLIFrameElement,change:StageBinding['change'],color?:StageBinding['color']){
     const binding=[...this.#frames].find(b=>b.frame===frame&&!b.parent&&!b.closed);
     if(!binding)throw new BridgeError('unavailable','not-started');
-    const stage:StageBinding={change};
+    const stage:StageBinding={change,color};
     binding.stage=stage;
     return {
       update(layout:StageLayout){
         stage.layout=layout;
         binding.port?.postMessage({v:1,type:'stage-layout',layout});
       },
-      close(){delete binding.stage},
+      close(){if(binding.stage===stage){delete binding.stage;color?.(null)}},
     };
   }
   #themeRevision = 0;
@@ -901,10 +995,19 @@ export class RootBridge {
   }
   async #callFrame(binding: FrameBinding, method: string, args: Record<string, unknown>): Promise<unknown> {
     if(method==='ui.presentation'){
-      if(typeof args.modal!=='boolean'||Object.keys(args).length!==1)throw new BridgeError('invalid-request','not-started');
-      // The shell decides how to layer its own surfaces. Panels never position
-      // themselves outside their allocated rectangle or receive focus privileges.
-      if(!args.modal||this.#frameVisible(binding))binding.frame.toggleAttribute('data-modal',args.modal);
+      if (typeof args.modal !== 'boolean' || ('viewport' in args && typeof args.viewport !== 'boolean') ||
+          Object.keys(args).some(key => key !== 'modal' && key !== 'viewport')) throw new BridgeError('invalid-request','not-started');
+      if (!args.modal || this.#frameVisible(binding)) {
+        this.#presentDialog(binding, args.modal && args.viewport === true);
+        binding.frame.toggleAttribute('data-modal', args.modal && this.#dialogOwner !== binding);
+      }
+      return null;
+    }
+    if(method==='ui.stage-color'){
+      if(!binding.stage?.color||binding.closed||!this.#frameVisible(binding)||
+        (args.seed!==null&&(typeof args.seed!=='string'||!/^#[\da-f]{6}$/i.test(args.seed))))
+        throw new BridgeError('invalid-request','not-started');
+      binding.stage.color(args.seed);
       return null;
     }
     if(method==='ui.stage-panel'){
@@ -1093,6 +1196,7 @@ export class RootBridge {
     return null;
   }
   #detach(binding: FrameBinding): void {
+    this.#presentDialog(binding, false);
     binding.closed = true;
     binding.permissionLifetime?.abort();
     clearTimeout(binding.bootstrap);

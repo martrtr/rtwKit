@@ -1,4 +1,4 @@
-import {materialPalette,styles} from '../src/material.ts';
+import {imageSeed,materialPalette,styles} from '../src/material.ts';
 import {Contrast,Hct,argbFromHex} from '@material/material-color-utilities';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,7 +90,9 @@ test('Manage accepts localized overview data only from the live section',async()
     viewContributions({querySourced:async()=>[reply(payload)]},point,'title',undefined,views);
   const {items:[row]}=await discover(data);
   assert.equal(contributionLabel(row.summary,'ru'),'Сборка');
-  assert.equal(row.presets[0].accent,preset.accent);
+  const seed={label:preset.label,accent:preset.accent,translations:undefined};
+  assert.deepEqual(row.presets,[seed]);
+  assert.deepEqual((await discover({...data,presets:[seed]})).items[0].presets,[seed]);
   assert.equal(row.featured,true);
   assert.equal((await discover(data,'rintawa/ui/navigation/v1')).rejected,1);
   assert.equal((await discover(data,undefined,[])).rejected,1);
@@ -147,4 +149,34 @@ test('settings search uses only published descriptions and bounded keywords of l
   assert.equal((await read([data],[])).items.length,0);
   for(const keywords of [false,[''],[7],['я'.repeat(65)],Array(129).fill('x')])
     assert.equal((await read([{...data,keywords}])).rejected,1);
+});
+
+test('platform color families are optional and independent of mode and style',()=>{
+  const colors=['#97cfde','#a7cdd7','#a7bd96','#12151a','#41494a'];
+  for(const mode of ['dark','light']){
+    const source={seed:'#5634da',style:'Auto',system:true};
+    const auto=materialPalette(mode,source,colors);
+    assert.notEqual(auto.positive,materialPalette(mode,source,colors.slice(0,1)).positive);
+    assert.deepEqual(materialPalette(mode,source,[]),materialPalette(mode,{...source,system:false},colors));
+    for(const style of styles){
+      const derived=materialPalette(mode,{...source,style},[colors[0]]);
+      assert.deepEqual(derived,materialPalette(mode,{seed:colors[0],style}));
+      if(style!=='Auto')assert.deepEqual(derived,materialPalette(mode,{...source,style},colors));
+    }
+  }
+});
+
+test('location artwork supplies a color only from visible pixels',()=>{
+  const original=globalThis.document;
+  const data=new Uint8ClampedArray(64*64*4);
+  const ctx={drawImage(){},getImageData:()=>({data})};
+  try{
+    globalThis.document={createElement:()=>({getContext:()=>ctx})};
+    assert.equal(imageSeed({}),null);
+    for(let i=0;i<data.length;i+=4)data.set(i<32?[255,0,0,255]:[0,0,255,0],i);
+    assert.equal(imageSeed({}),'#ff0000');
+  }finally{
+    if(original===undefined)delete globalThis.document;
+    else globalThis.document=original;
+  }
 });

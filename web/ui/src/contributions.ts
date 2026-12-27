@@ -1,7 +1,7 @@
 import { getLocale, parseUniqueJson, type Client, type View } from '@rintawa/bridge';
 export const sectionIcons=['globe','grid','settings','bolt','world','diamond','notes','download','book','branch','chat','user','pin','heart','smile','lock','package','database','bot','palette','circleUserRound','terminal','usersRound','feather','slidersHorizontal'] as const;
 type Localized={label:string;translations?:Record<string,string>};
-export type Preset = Localized & {mode:'light'|'dark';accent:string;background:string;text:string;tint:string};
+export type Preset = Localized & {accent:string};
 type Summary={keywords?:string[];profileLink?:boolean;summary?:Localized;featured?:boolean;presets?:Preset[]};
 export type ViewContribution = Summary & { tabId?: string; worldSource?:boolean; icon?: typeof sectionIcons[number]; id: string; label: string; translations?: Record<string, string>; order: number; view: View; characterRoles?: string[]; theme?:unknown };
 const characterViews = 'rintawa/character/detail-views/v1';
@@ -65,13 +65,14 @@ function overview(data:Record<string,unknown>):Summary{
   if(data.presets!==undefined){
     if(!Array.isArray(data.presets)||data.presets.length>8)throw new TypeError('Invalid preset count');
     result.presets=data.presets.map(value=>{
-      if(!object(value)||(value.mode!=='light'&&value.mode!=='dark'))throw new TypeError('Invalid preset');
+      if(!object(value)||(value.mode!==undefined&&value.mode!=='light'&&value.mode!=='dark'))throw new TypeError('Invalid preset');
       const color=(key:string)=>{
         const hex=value[key];
         if(typeof hex!=='string'||!/^#[a-fA-F0-9]{6}$/.test(hex))throw new TypeError('Invalid color');
         return hex;
       };
-      return {...localized(value),mode:value.mode,background:color('background'),text:color('text'),accent:color('accent'),tint:color('tint')};
+      for(const key of ['background','text','tint'])if(value[key]!==undefined)color(key);
+      return {...localized(value),accent:color('accent')};
     });
   }
   return result;

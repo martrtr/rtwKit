@@ -2,7 +2,7 @@ import {useCallback,useLayoutEffect,useMemo,useState} from 'react';
 import type {RootBridge,View,StageAction} from '@rintawa/bridge';
 import {changePanels,stagePlacement,type WorldPanel} from './presentation';
 
-export function useWorldPanels(bridge:RootBridge,views:View[]){
+export function useWorldPanels(bridge:RootBridge,views:View[],color:(seed:string|null)=>void){
   const [open,setOpen]=useState<WorldPanel[]>([]);
   const [width,setWidth]=useState(innerWidth);
   const [stage,setStage]=useState<ReturnType<RootBridge['attachStage']>|null>(null);
@@ -10,14 +10,14 @@ export function useWorldPanels(bridge:RootBridge,views:View[]){
     setOpen(previous=>changePanels(previous,{id,view},action,innerWidth>=1160));
   },[]);
   const attach=useCallback((frame:HTMLIFrameElement)=>{
-    const connection=bridge.attachStage(frame,change);
+    const connection=bridge.attachStage(frame,change,color);
     setStage(connection);
     return ()=>{
       connection.close();
       setStage(null);
       setOpen([]);
     };
-  },[bridge,change]);
+  },[bridge,change,color]);
   useLayoutEffect(()=>{
     const resize=()=>setWidth(innerWidth);
     window.addEventListener('resize',resize);

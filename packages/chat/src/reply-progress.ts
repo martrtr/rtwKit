@@ -47,7 +47,7 @@ export function advanceReplyProgress(state: ReplyProgress, row: ExecutionProgres
     if (row.callId === state.outputCallId && row.value.binding === bindings.output && record(row.value.receipt) && string(row.value.receipt.messageId)) {
       const target = state.inferenceCallId;
       const messageId = row.value.receipt.messageId;
-      return { ...next, phase: 'preparing', previews: state.previews.map(preview => preview.callId === target ? { ...preview, messageId } : preview) };
+      return { ...next, phase: 'preparing', previews: state.previews.map(preview => preview.callId === target && !preview.messageId ? { ...preview, messageId } : preview) };
     }
     return next;
   }

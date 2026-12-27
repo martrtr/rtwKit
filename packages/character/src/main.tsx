@@ -163,14 +163,14 @@ function App() {
       </nav>
     </aside>
     {(creating||detail)&&<div className="character-body">
-      {(creating||!selected)&&<button className="back-catalog" disabled={editorBusy} onClick={()=>{setDetail(false);setCreating(false);setSelectedId(null)}}><Icon name="arrow" size={18}/>{t('Characters')}</button>}
+      {(creating||!selected)&&<button data-rtw-back="" className="back-catalog" disabled={editorBusy} onClick={()=>{setDetail(false);setCreating(false);setSelectedId(null)}}><Icon name="arrow" size={18}/>{t('Characters')}</button>}
       {error && <Notice level="error" message={t(error)} />}
       {!client && !error && <Status>{t('Connecting…')}</Status>}
       {client && creating && <ProfileEditor client={client} selected={null} onBusyChange={setEditorBusy} onCancel={() => setCreating(false)} onSaved={saved} onDeleted={deleted} />}
       {client && !creating && !selected && <div className="character-empty"><h2>{t('No characters yet')}</h2><p>{t('Create a Character to use in a scene.')}</p><Button onClick={startCreate}>{t('Create Character')}</Button></div>}
       {client && !creating && selected && <>
         <header className="character-identity" data-role={role}>
-          <button className="back-catalog" title={t('Characters')} aria-label={t('Characters')} disabled={editorBusy} onClick={()=>{setDetail(false);setSelectedId(null)}}><Icon name="arrow"/></button>
+          <button data-rtw-back="" className="back-catalog" title={t('Characters')} aria-label={t('Characters')} disabled={editorBusy} onClick={()=>{setDetail(false);setSelectedId(null)}}><Icon name="arrow"/></button>
           <span className="character-avatar"><AssetImage client={client} reference={selected.profile.portrait} alt={selected.profile.name} className="character-portrait" fallback={selected.profile.name[0]?.toUpperCase()} /></span><div><h2>{selected.profile.name}</h2><small><Icon name={role==='narrator'?'feather':role==='player'?'user':'drama'} size={16}/>{role==='narrator'?t('Narrator'):role==='player'?t('Player'):t('Character')}</small></div></header>
         <nav className="character-tabs" aria-label={t('Character details')}>
           <button disabled={editorBusy} aria-current={!activeView ? 'page' : undefined} onClick={() => setTab('profile')}>{t('Profile')}</button>
