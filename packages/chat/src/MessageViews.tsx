@@ -59,6 +59,6 @@ export function MessageView({ client, expansion, onClose }: { client: Client; ex
   return <section className="message-view" aria-label={contributionLabel(expansion.item)}>
     <header><span>{contributionLabel(expansion.item)}</span><Button aria-label={`Close ${contributionLabel(expansion.item)}`} onClick={onClose}>{t('Close')}</Button></header>
     {error && <Notice level="error" message={t(error)} />}
-    <div className="message-view-slot" ref={container} />
+    <div className="message-view-slot"><div ref={container} /></div>
   </section>;
 }

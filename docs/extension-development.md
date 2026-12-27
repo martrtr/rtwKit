@@ -132,7 +132,14 @@ Opening World settings through its title leaves the foreground view mounted.
 Use a dialog for temporary work. Treat view state as disposable and save drafts
 before handing off. Orbit does not load or write tab layouts.
 
-Web bundles can publish a view with a static declaration like this one.
+Put static declarations in a separate TOML file alongside the component
+entry. Append `.offers.toml` to its full name. For example, the declarations
+below belong in `web-bundle.toml.offers.toml` next to `web-bundle.toml`.
+Include both files in the RTW. Keep `entry`, `title`, `launchable`,
+`[[provides]]` and transport `[[contributions]]` in the original descriptor.
+An older web-bundle@2 runtime can load the component but cannot show its
+catalog items. For a full upgrade apply the runtime, shell and panels together.
+A missing catalog publishes nothing. An invalid catalog is ignored as a unit.
 
 ```toml
 [[offers]]
@@ -147,8 +154,7 @@ public metadata. The runtime supplies identity and activation.
 A bundle can declare 16 entries total across `offers` and `contributions`.
 The serialized offers array is limited to 16 KiB. `contributions` registers
 transport responders and remains the place for install-time permissions.
-Ship the runtime, shell and participating panels together when switching
-from transport descriptions to catalog offers.
+Catalog source files are limited to 64 KiB.
 
 ### Defining a point outside rtwKit
 
@@ -329,7 +335,7 @@ and JSON preview of the parsed preset. The shell checks the live provider
 and exact preview again before saving. Only the preset accent is selected. Index -1 with preview `system` selects the platform palette for the same live section. Custom renderers retain their own theme.
 
 An appearance-only offer leaves Home in place. In a dedicated theme
-bundle set `launchable = false` before the first table.
+bundle set `launchable = false` in its entry and place this in the sibling catalog.
 
 ```toml
 [[offers]]

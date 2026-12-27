@@ -3,6 +3,3 @@ title = "Characters"
 [[contributions]]
 point = "rintawa/ui/permissions/v1"
 payload = '{"permissions":["profile-read"]}'
-[[offers]]
-point = "rintawa/ui/navigation/v1"
-payload = '{"scope":"world","id":"character","title":"Characters","order":20,"icon":"usersRound","presentation":"drawer"}'

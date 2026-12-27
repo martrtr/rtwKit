@@ -62,6 +62,13 @@ const extraFiles = {
 };
 for (const name of extraFiles[slug] ?? []) await cp(resolve(root, 'packages', slug, name), resolve(target, name));
 await cp(resolve(root, 'LICENSE'), resolve(target, 'LICENSE'));
+// Optional UI metadata is a sibling of the exact component entry. Keep
+// web-bundle@2 descriptors readable before the runtime itself is restarted.
+for (const name of ['web-bundle.toml', ...extraFiles[slug] ?? []]) {
+  const metadata = name + '.offers.toml';
+  const source = resolve(root, 'packages', slug, metadata);
+  if (existsSync(source)) await cp(source, resolve(target, metadata));
+}
 const names = ['react', 'react-dom', 'scheduler', ...(['package-manager','chat'].includes(slug) ? ['react-markdown','remark-gfm','remark-breaks'] : [])];
 let notices = '';
 for (const name of names) {

@@ -366,7 +366,16 @@ impl exports::rintawa::engine::target_provider::Guest for Runtime {
             )
             .map_err(|_| TargetError::InvalidDescriptor)?;
         let bytes = source.read(&path).map_err(|_| TargetError::Unavailable)?;
-        let descriptor = Descriptor::parse(&bytes).map_err(|_| TargetError::InvalidDescriptor)?;
+        let mut descriptor =
+            Descriptor::parse(&bytes).map_err(|_| TargetError::InvalidDescriptor)?;
+        match source.read(&format!("{path}.offers.toml")) {
+            Ok(data) if descriptor.load_offers(&data).is_ok() => {}
+            Err(execution_targets::ArtifactError::NotFound) => {}
+            _ => host::log(
+                host::LogLevel::Warn,
+                "Cannot load optional web view catalog",
+            ),
+        }
         // Optional bounded inert package presentation. A missing or invalid icon never
         // prevents activation, and a bundle cannot name a foreign artifact.
         let icon = view_icon(&descriptor, |name, limit| {

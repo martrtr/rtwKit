@@ -4,6 +4,3 @@ launchable = false
 [[provides]]
 id = "rintawa.ui.settings.renderer"
 version = 1
-[[offers]]
-point = "rintawa/ui/navigation/v1"
-payload = '{"scope":"global","id":"manage","icon":"slidersHorizontal","title":"Manage","translations":{"ru":"Управление"},"order":80}'

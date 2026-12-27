@@ -4,6 +4,3 @@ world-only = true
 [[contributions]]
 point = "rintawa/ui/permissions/v1"
 payload = '{"permissions":["profile-read"]}'
-[[offers]]
-point = "rintawa/ui/navigation/v1"
-payload = '{"scope":"world","id":"narrator","title":"Narrator","order":40,"icon":"feather","presentation":"drawer"}'

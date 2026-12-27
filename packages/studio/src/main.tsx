@@ -111,7 +111,11 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
       await fn();
       await refresh();
     } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      fail(message.includes('incomplete-build') ? t(
+        'An installed project failed to build. Fix it and rebuild before applying changes.',
+        'Не удалось собрать установленный проект. Исправьте ошибку и повторите сборку.',
+      ) : message);
     } finally {
       lock(false);
     }
@@ -172,17 +176,15 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
       await api.request('follow', { path, scope, slot: slot ?? null, digest: item.artifact });
     });
   const pending = state?.projects.filter(p => p.work.queued || p.work.building).length ?? 0;
-  async function reviewBatch({batch, projects}: Snapshot, projectPath?: string) {
+  async function reviewBatch({batch, projects}: Snapshot) {
     if (!batch) return;
-    const requested = projects.filter(p => !projectPath || p.config.path === projectPath);
-    const skipped = requested.filter(p => p.work.error).map(p => p.config.subject ?? basename(p.config.path));
-    if (skipped.length === requested.length) throw Error(t('All builds failed.', 'Не удалось собрать ни один проект.'));
+    const skipped = projects.filter(p => p.work.error).map(p => p.config.subject ?? basename(p.config.path));
     const groups = [];
     for (const scopeId of [...(await api.request<World[]>('worlds')).map(w => w.scope), 'host']) {
-      const items = await api.request<Review['item'][]>('batch-items', {batch, scope:scopeId, path:projectPath});
+      const items = await api.request<Review['item'][]>('batch-items', {batch, scope:scopeId});
       if (items.length) groups.push({scopeId, items});
     }
-    if (projectPath && !groups.length) return;
+    if (!groups.length) return;
     const ok = await client.request('ui.review-update', {groups, restart:true, skipped});
     if (ok === null) throw Error(t('Update Web UI first.', 'Сначала обновите Web UI.'));
   }
@@ -193,7 +195,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     if (typeof request === 'string') {
       const result = state.projects.find(p => p.config.path === request)?.work;
       if (result && !result.error && Object.keys(result.issues).length)
-        void run(() => reviewBatch(state, request));
+        void run(() => reviewBatch(state));
     } else if (state.batch === request) {
       void run(() => reviewBatch(state));
     }

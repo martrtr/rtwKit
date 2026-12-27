@@ -1,0 +1,3 @@
+[[offers]]
+point = "rintawa/ui/navigation/v1"
+payload = '{"scope":"global","id":"hub","worldSource":true,"icon":"diamond","title":"Hub","translations":{"ru":"Хаб"},"order":20}'

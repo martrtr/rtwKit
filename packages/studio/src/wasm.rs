@@ -194,15 +194,43 @@ impl State {
         Ok(())
     }
     fn building(&self) -> bool {
+        self.projects.iter().any(|p| {
+            p.work.building || p.work.queued || p.work.due.is_some() || !p.work.remaining.is_empty()
+        })
+    }
+    fn failed_subject(&self, subject: &str) -> bool {
         self.projects
             .iter()
-            .any(|p| p.work.building || p.work.queued || p.work.due.is_some())
+            .any(|p| p.subject.as_deref() == Some(subject) && p.work.error.is_some())
+    }
+    fn installed_failure(&self) -> Result<bool, String> {
+        if !self.projects.iter().any(|p| p.work.error.is_some()) {
+            return Ok(false);
+        }
+        let worlds = world_sessions::list_worlds().map_err(error)?;
+        for scope in std::iter::once("host".to_string())
+            .chain(worlds.into_iter().map(|w| format!("world:{}", w.world_id)))
+        {
+            if scoped_composition::list_activations(&scope)
+                .map_err(error)?
+                .iter()
+                .any(|a| self.failed_subject(&a.subject))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     fn batch_items(&self, scope: &str, path: Option<&str>) -> Reply {
         let list = scoped_composition::list_activations(scope).map_err(error)?;
         let grants = scoped_runtime_policy::list_components(scope).map_err(error)?;
         let mut items = Vec::new();
         for a in list {
+            // Stale project paths outside the installed composition can be
+            // skipped. Never offer a partial replacement of installed projects.
+            if self.failed_subject(&a.subject) {
+                return Err("incomplete-build".into());
+            }
             let mut candidates = self
                 .projects
                 .iter()
@@ -213,7 +241,11 @@ impl State {
             }
             if path.is_some_and(|path| path != p.path)
                 || (!p.work.staged
-                    && (!p.work.issues.contains_key(&a.instance_id)
+                    && (p
+                        .work
+                        .issues
+                        .get(&a.instance_id)
+                        .is_none_or(|issue| issue == "selection-changed")
                         || !p.builds.contains(&a.digest)))
             {
                 continue;
@@ -495,6 +527,7 @@ impl State {
                     }
                     let previous = p.builds.last().cloned();
                     if let Err(e) = p.finish(&result) {
+                        p.work.remaining.clear();
                         p.work.error = Some(e);
                     } else if previous.as_ref() != p.builds.last()
                         && let Err(e) = save(&self.projects)
@@ -506,30 +539,10 @@ impl State {
                 }
             }
         }
-        // Discover one scope or recheck and switch one instance per callback.
+        // Complete discovery for the whole queue before selecting even one build.
+        // An early switch can strand the running target provider on the old ABI.
         if let Some(p) = self.projects.iter_mut().find(|p| p.work.building) {
-            if let Some(target) = p.work.remaining.pop() {
-                match p.apply(&target, owner) {
-                    Ok(Some(digest)) => {
-                        p.work.selected += 1;
-                        if let Some(link) = p
-                            .targets
-                            .iter_mut()
-                            .find(|t| t.scope == target.scope && t.instance == target.instance)
-                        {
-                            link.digest = digest;
-                            let path = p.path.clone();
-                            if let Err(e) = save(&self.projects) {
-                                self.get(&path).unwrap().work.error = Some(e);
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        p.work.issues.insert(target.instance, e);
-                    }
-                }
-            } else if let Some(scope) = p.work.scopes.pop() {
+            if let Some(scope) = p.work.scopes.pop() {
                 if let Err(e) = p.discover_targets(&scope) {
                     p.work.issues.insert(scope, e);
                 }
@@ -566,6 +579,55 @@ impl State {
                 let p = self.get(&path).unwrap();
                 p.work.building = false;
                 p.work.error = Some(e);
+            }
+        } else if self.scan_offset == 0
+            && !self.projects.iter().any(|p| p.work.due.is_some())
+            && self.projects.iter().any(|p| !p.work.remaining.is_empty())
+        {
+            // A single safe rebuild still follows every prior installation. Multiple
+            // changed projects must go through one review, including on startup.
+            let review = crate::needs_batch(self.projects.iter().map(|p| {
+                (
+                    !p.work.remaining.is_empty(),
+                    p.work.staged
+                        || p.work
+                            .issues
+                            .values()
+                            .any(|issue| issue != "selection-changed"),
+                )
+            })) || self.installed_failure().unwrap_or(true);
+            let p = self
+                .projects
+                .iter_mut()
+                .find(|p| !p.work.remaining.is_empty())
+                .unwrap();
+            if review {
+                for target in p.work.remaining.drain(..) {
+                    p.work
+                        .issues
+                        .insert(target.instance, "review-required".into());
+                }
+            } else if let Some(target) = p.work.remaining.pop() {
+                match p.apply(&target, owner) {
+                    Ok(Some(digest)) => {
+                        p.work.selected += 1;
+                        if let Some(link) = p
+                            .targets
+                            .iter_mut()
+                            .find(|t| t.scope == target.scope && t.instance == target.instance)
+                        {
+                            link.digest = digest;
+                            let path = p.path.clone();
+                            if let Err(e) = save(&self.projects) {
+                                self.get(&path).unwrap().work.error = Some(e);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        p.work.issues.insert(target.instance, e);
+                    }
+                }
             }
         } else if now >= self.next_scan {
             // Each CLI scan accepts up to sixteen paths. Finish the batch before waiting.

@@ -48,7 +48,12 @@ export async function inspectUpdate(bridge:RootBridge, source:View, args:Record<
     || !Array.isArray(skipped) || skipped.some(x=>typeof x!=='string'||x.length>768))
     throw new BridgeError('invalid-request','not-started');
   async function selected(id:string){
-    const owners = await bridge.client.request('runtime-context.selected-providers',{id,version:1}) as Caller[];
+    // A scope can have either owner installed independently. An undefined
+    // contract is rejected by the Host and grants no authority.
+    const owners = await bridge.client.request('runtime-context.selected-providers',{id,version:1}).catch(error=>{
+      if(error instanceof BridgeError && error.code==='rejected')return [];
+      throw error;
+    }) as Caller[];
     return owners.length===1 && owners[0].instanceId===source.restoreKey.instanceId;
   }
   if (!await selected('rintawa.packages') && !await selected('rintawa.development'))
