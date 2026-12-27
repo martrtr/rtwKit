@@ -36,11 +36,11 @@ export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFra
 }
 
 /** Root-owned modal presentation of exactly the same Surface used by panels. */
-export function ViewDialog({bridge,view,title,state,headerActions,onPresent,onClose}:{
-  bridge:RootBridge;view:View|null;title:string;state?:ViewState;headerActions?:ReactNode;onPresent?:()=>void;onClose:()=>void;
+export function ViewDialog({bridge,view,title,titleContent,state,headerActions,onPresent,onClose}:{
+  bridge:RootBridge;view:View|null;title:string;titleContent?:ReactNode;state?:ViewState;headerActions?:ReactNode;onPresent?:()=>void;onClose:()=>void;
 }) {
   useLocale();
-  return <div className="view-dialog-overlay"><Dialog open title={title} onClose={onClose}
+  return <div className="view-dialog-overlay"><Dialog open title={title} titleContent={titleContent} onClose={onClose}
     headerActions={<>{headerActions}{onPresent&&<button type="button" className="icon-button view-panel-action" aria-label={t('Open full screen')} title={t('Open full screen')} onClick={onPresent}><Icon name="arrowUpRight" size={18}/></button>}</>}>
     <Surface bridge={bridge} view={view} label={title} state={state} onClose={onClose}/>
   </Dialog></div>;

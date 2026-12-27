@@ -66,6 +66,22 @@ test('only bounded active world navigation declarations select a stage, drawer o
     assert.equal(worldNavigation({...target,offers:offers({...declaration,...invalid})}),null);
 });
 
+test('panel logos follow their own navigation offer and preserve plain titles on invalid input', () => {
+  const logo = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64');
+  const plan = navigationPlan(world);
+  const target = view(world);
+  function navigation(titleImage, presentation = 'drawer') {
+    const payload = JSON.stringify({scope:'world',id:'custom',title:'Journal',icon:'notes',order:3,presentation,titleImage});
+    const offers = [{point:'rintawa/ui/navigation/v1',payload}];
+    return plan([{...target,offers}]).get(target.id);
+  }
+  assert.equal(navigation(logo).titleImage, logo);
+  assert.equal(navigation(logo, 'dialog').titleImage, logo);
+  for (const invalid of ['https://example.org/logo.svg', 'data:text/html;base64,QQ==', '<svg/>', 1, undefined]) {
+    assert.deepEqual(navigation(invalid), {icon:'notes',presentation:'drawer',order:3});
+  }
+});
+
 test('stage menus and contributed panels share positions and keep separate identities',()=>{
   const local={id:'same'}, tool={id:'same',view:view(world)}, third={id:'tool'};
   const toggle=(open,p)=>changePanels(open,p,'toggle',true);

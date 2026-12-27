@@ -13,7 +13,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type StagePanel, type StageAction, type Client, type AssetRef } from '@rintawa/bridge';
 import { readRoleplayRoles, DomainClient, DomainError, ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
-import { StageDrawer, NotificationProvider, Notice, uploadAsset, AssetImage, Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
+import { StageDrawer, TitleImage, NotificationProvider, Notice, uploadAsset, AssetImage, Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
 import { ContextMeter } from './ContextMeter';
 import { publishedReplyId, readReplyUsage, type ReplyUsage } from './context-usage';
 import { ComposerViewShortcuts } from './ComposerViewShortcuts';
@@ -669,7 +669,8 @@ function Chat() {
     </section></StageDrawer>}
     {panels.map(panel=>{
       const item=tools.find(tool=>'scene:'+tool.id===panel.id);
-      return item&&bridge.current&&<StageDrawer key={panel.id} {...drawer(panel,contributionLabel(item))}>
+      return item&&bridge.current&&<StageDrawer key={panel.id} {...drawer(panel,contributionLabel(item))}
+        titleContent={item.titleImage && <TitleImage src={item.titleImage} label={contributionLabel(item)}/>}>
         <section><ScenePanel client={bridge.current} item={item} conversationId={selected}/></section>
       </StageDrawer>;
     })}

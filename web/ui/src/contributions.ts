@@ -4,7 +4,14 @@ export const sectionIcons=['globe','grid','settings','bolt','world','diamond','n
 type Localized={label:string;translations?:Record<string,string>};
 export type Preset = Localized & {accent:string};
 type Summary={keywords?:string[];profileLink?:boolean;summary?:Localized;featured?:boolean;presets?:Preset[]};
-export type ViewContribution = Summary & { localId?: string; tabId?: string; worldSource?:boolean; icon?: typeof sectionIcons[number]; id: string; label: string; translations?: Record<string, string>; order: number; view: View; characterRoles?: string[]; theme?:unknown; home?:boolean };
+// Shell-owned headings only decode embedded image resources. Keep the text
+// label usable even if an optional asset is invalid.
+export function readTitleImage(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 16384) return undefined;
+  return /^data:image\/(?:svg\+xml|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : undefined;
+}
+
+export type ViewContribution = Summary & { titleImage?: string; localId?: string; tabId?: string; worldSource?:boolean; icon?: typeof sectionIcons[number]; id: string; label: string; translations?: Record<string, string>; order: number; view: View; characterRoles?: string[]; theme?:unknown; home?:boolean };
 const characterViews = 'rintawa/character/detail-views/v1';
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const encoder = new TextEncoder();
@@ -110,6 +117,7 @@ export function collectViews(bind: ReturnType<typeof indexOffers>, point: string
   if(settings||system)fields.push('icon','summary');
   if(settings)fields.push('keywords','featured','presets','profileLink');
   if (point === 'rintawa/ui/navigation/v1') fields.push('icon','worldSource');
+  if (point === 'rintawa/chat/scenes/v1') fields.push('titleImage');
   if (point === characterViews) fields.push('characterRoles','tabs');
   const themePoint = point === 'rintawa/ui/themes/v2';
   if (themePoint) fields.push('theme', 'home');
@@ -131,9 +139,11 @@ export function collectViews(bind: ReturnType<typeof indexOffers>, point: string
     const tabs = data.tabs === undefined ? undefined : detailTabs(data.tabs);
     if (tabs && characterRoles) throw new TypeError('Conflicting detail roles');
     const id = view.id + '/' + data.id;
+    const titleImage = readTitleImage(data.titleImage);
     if (tabs) return tabs.map(tab => ({...tab, view, id: JSON.stringify([id, tab.tabId])}));
     return [{
       id, view, label: data[labelKey] as string, translations, order: data.order, characterRoles,
+      ...(titleImage ? {titleImage} : {}),
       ...(data.worldSource ? {worldSource:true} : {}), ...(settings || system ? overview(data) : {}),
       ...(icon ? {icon} : {}), ...(themePoint ? {theme:data.theme, home:data.home === true} : {}),
     }];

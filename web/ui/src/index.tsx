@@ -2,7 +2,7 @@ import { syncDialogState } from '@rintawa/bridge';
 import { Notice, useNotify } from './Notifications';
 import { t, useLocale } from './i18n.ts';
 import { formatError } from './errors';
-import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 export function Button({ className = '', type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} type={type} className={`rtw-button ${className}`} />;
 }
@@ -77,8 +77,20 @@ export function Icon({ name, size = 21 }: { name: keyof typeof paths; size?: num
   return <svg data-rtw-part={`icon icon.${name}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}<path data-glyph=""/></svg>;
 }
 /** Docking and expanding keep the embedded editor and its channel mounted. */
-export function StageDrawer({panel,title,children,className='',close,expand}:{
-  panel:import('@rintawa/bridge').StagePanel;title:string;children:ReactNode;className?:string;close:()=>void;expand:()=>void;
+type HeadingProps = { title: string; titleContent?: ReactNode };
+
+function PanelHeading({title, titleContent}: HeadingProps) {
+  return <h2 aria-label={titleContent != null ? title : undefined}>{titleContent ?? title}</h2>;
+}
+
+export function TitleImage({src, label}: {src: string; label: string}) {
+  const [failed, setFailed] = useState<string>();
+  if (failed === src) return <>{label}</>;
+  return <img className="rtw-title-image" src={src} alt={label} onError={() => setFailed(src)} />;
+}
+
+export function StageDrawer({panel,title,titleContent,children,className='',close,expand}:HeadingProps & {
+  panel:import('@rintawa/bridge').StagePanel;children:ReactNode;className?:string;close:()=>void;expand:()=>void;
 }){
   useLocale();
   const ref=useRef<HTMLDialogElement>(null);
@@ -100,14 +112,14 @@ export function StageDrawer({panel,title,children,className='',close,expand}:{
       const r=event.currentTarget.getBoundingClientRect();
       if(event.clientX<r.left||event.clientX>=r.right||event.clientY<r.top||event.clientY>=r.bottom)close();
     }}>
-    <header><h2>{title}</h2>
+    <header><PanelHeading title={title} titleContent={titleContent}/>
       <button className="icon-button stage-expand" title={label} aria-label={label} onClick={expand}><Icon name={expanded?'shrink':'arrowUpRight'}/></button>
       <button className="icon-button" aria-label={t('Close')} onClick={close}><Icon name="close"/></button>
     </header>
     {children}
   </dialog>;
 }
-export function Dialog({ open, title, onClose, children, headerActions }: { open: boolean; title: string; onClose: () => void; children: ReactNode; headerActions?: ReactNode }) {
+export function Dialog({ open, title, titleContent, onClose, children, headerActions }: HeadingProps & { open: boolean; onClose: () => void; children: ReactNode; headerActions?: ReactNode }) {
   useLocale();
   const ref = useRef<HTMLDialogElement>(null);
   const backdropPress = useRef(false);
@@ -124,14 +136,14 @@ export function Dialog({ open, title, onClose, children, headerActions }: { open
     syncDialogState();
     return ()=>{dialog.close();syncDialogState();};
   }, [open]);
-  return <dialog className="rtw-dialog" data-embedded={window !== window.top || undefined} ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
+  return <dialog className="rtw-dialog" aria-label={title} data-embedded={window !== window.top || undefined} ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onPointerDownCapture={event => { backdropPress.current = event.button === 0 && onBackdrop(event); }}
     onPointerCancel={() => { backdropPress.current = false; }}
     onClick={event => {
       const dismiss = backdropPress.current && onBackdrop(event);
       backdropPress.current = false;
       if (dismiss) onClose();
-    }}><header><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label={t('Close dialog')} onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
+    }}><header><PanelHeading title={title} titleContent={titleContent}/>{headerActions}<button className="icon-button" aria-label={t('Close dialog')} onClick={onClose}><Icon name="close" /></button></header>{children}</dialog>;
 }
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) { return <input {...props} className="rtw-input" />; }
 export function Status({ children, error = false }: { children: ReactNode; error?: boolean }) {

@@ -301,6 +301,28 @@ point = "rintawa/ui/navigation/v1"
 payload = '{"id":"journal","scope":"world","title":"Journal","icon":"notes","presentation":"drawer","order":30}'
 ```
 
+To replace the heading of a World drawer or dialog with a logo, include
+`titleImage` in the same navigation offer. A Chat scene tool can use the
+same field in its `rintawa/chat/scenes/v1` offer. For example, generate the
+field from a local logo at build time with Node.js:
+
+```js
+import { readFile } from 'node:fs/promises';
+const logo = await readFile('logo.svg');
+const navigation = {
+  id: 'journal', scope: 'world', title: 'Journal', icon: 'notes',
+  order: 30, presentation: 'drawer',
+  titleImage: 'data:image/svg+xml;base64,' + logo.toString('base64'),
+};
+```
+
+Serialize the object as the offer payload. The complete JSON-encoded offer
+list must fit in 16 KiB. Supported embedded image types are SVG, PNG and
+WebP. The shell displays the image in an `img` and keeps the text title
+for navigation, assistive technology and fallback if decoding fails.
+For a `StageDrawer` or `Dialog` that you render yourself, pass your own
+React element in `titleContent` alongside the accessible string `title`.
+
 Use `stage` for a full-viewport surface with the shell controls overlaid,
 `drawer` for a side panel or `dialog` for a centered window. Auxiliary views
 preserve the foreground view even when it has no stage declaration. On wide screens the first drawer

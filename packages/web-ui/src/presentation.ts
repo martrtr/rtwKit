@@ -1,5 +1,5 @@
 import {indexOffers, selectOffer, compileFacet} from '@rintawa/ui/offers';
-import {sectionIcons} from '@rintawa/ui/contributions';
+import {readTitleImage, sectionIcons} from '@rintawa/ui/contributions';
 import { resolveView, type RestoreKey, type StageAction, type StagePanel, type View, type ViewState } from '@rintawa/bridge';
 
 type ExactTarget = { kind: 'view'; key: RestoreKey; activation: string };
@@ -51,7 +51,7 @@ export function worldPresentation(
   return {sections,current,state:live?destination?.state:undefined};
 }
 
-type Navigation={icon:typeof sectionIcons[number];presentation:'stage'|'drawer'|'dialog';order:number};
+type Navigation={titleImage?:string;icon:typeof sectionIcons[number];presentation:'stage'|'drawer'|'dialog';order:number};
 export function worldNavigation(view?:View|null, index?:ReturnType<typeof indexOffers>):Navigation|null {
   if (!view?.worldId || !view.launchable) return null;
   const bind = index ?? indexOffers([view], view.worldId);
@@ -61,7 +61,8 @@ export function worldNavigation(view?:View|null, index?:ReturnType<typeof indexO
     if (data.scope !== 'world' || typeof data.title !== 'string' || !data.title.trim()
       || typeof order !== 'number' || !Number.isInteger(order) || Math.abs(order) > 1000 || !icon
       || (presentation !== 'stage' && presentation !== 'drawer' && presentation !== 'dialog')) return null;
-    return {icon, presentation, order};
+    const titleImage = readTitleImage(data.titleImage);
+    return {icon, presentation, order, ...(titleImage ? {titleImage} : {})};
   });
   return selectOffer(items)?.value ?? null;
 }

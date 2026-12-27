@@ -16,6 +16,16 @@ test('view routing uses only the live catalog and rejects self-asserted identiti
  assert.equal(result.items[0].label,'A');
  assert.equal(result.rejected,1);
 });
+test('scene tools may supply a heading image without losing their text label', async () => {
+  const data = {id:'scene', title:'Scene', order:1};
+  const titleImage = 'data:image/svg+xml;base64,PHN2Zy8+';
+  for (const image of [titleImage, 'https://example.org/scene.png']) {
+    const {items} = await publish('rintawa/chat/scenes/v1', [{...data, titleImage:image}]);
+    assert.equal(items[0].label, 'Scene');
+    assert.equal(items[0].titleImage, image === titleImage ? image : undefined);
+  }
+});
+
 test('duplicate, stopped, ambiguous and malformed offers supply no route',async()=>{
  const good={id:'good',label:'Panel Probe',order:1};
  for(const [values,views] of [[[good,good],[view]],[[good],[]],[[good],[view,{...view,id:'duplicate'}]],[[{...good,label:'x'.repeat(129)}],[view]],[[{...good,order:Infinity}],[view]]]){

@@ -3,7 +3,7 @@ import {parseThemePreference} from '@rintawa/bridge';
 import {cacheAction,cached} from './cache';
 import {CacheDialog} from './CacheDialog';
 import {useWorldPanels} from './useWorldPanels';
-import {StageDrawer,useNotify} from '@rintawa/ui';
+import {StageDrawer,TitleImage,useNotify} from '@rintawa/ui';
 import {ProfileAccess} from './ProfileAccess';
 import {useExtensions,rendererSetting,readRenderer} from './Extensions';
 import {type ViewContribution,contributionLabel,contributionMatches,searchTerms,collectViews} from '@rintawa/ui/contributions';
@@ -661,6 +661,10 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const {sections,current,state}=worldPresentation(views,selectedWorld,worldActive,entry,destination);
   const navigation = useMemo(() => navigationPlan(selectedWorld), [selectedWorld]);
   const byView = useMemo(() => navigation(views), [navigation,views]);
+  const panelTitle = (view: View | null) => {
+    const src = view && byView.get(view.id)?.titleImage;
+    return view && src ? <TitleImage src={src} label={tr(view.title)}/> : undefined;
+  };
   const immersive=!!current && byView.get(current.id)?.presentation==='stage';
   const tools=sections.map(view=>({view,nav:byView.get(view.id)??null})).sort((a,b)=>(a.nav?.order??1001)-(b.nav?.order??1001));
   const homeRenderer = custom?.home ? custom.view : selectedView(views, null, 'rintawa.ui.home.renderer');
@@ -854,7 +858,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
             {selected&&selected.pendingActive===null&&<Button className="primary" onClick={()=>selected.active?manage(selected.worldId):void setWorldActive(selected)}>{tr(selected.active?'World settings':'Start World')}</Button>}
           </div>}
         {panels.map(panel=>panel.view&&
-          <StageDrawer key={panel.id} panel={panel} className="tool-drawer" title={tr(panel.view.title)}
+          <StageDrawer key={panel.id} panel={panel} className="tool-drawer" title={tr(panel.view.title)} titleContent={panelTitle(panel.view)}
             expand={()=>change(panel.id,'expand',panel.view)} close={()=>change(panel.id,'close',panel.view)}>
             <Surface bridge={bridge} view={panel.view} label={tr(panel.view.title)} state={panel.state}
               onClose={()=>change(panel.id,'close',panel.view)}/>
@@ -871,7 +875,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       ) : null}
     </section>
     <Notice level="error" message={!createOpen && !disconnected && !reconnecting && error !== userError('channel-closed') ? tr(error) : ''} />
-    {viewDialog&&<ViewDialog bridge={bridge} view={dialogView} title={tr(viewDialog.title)} state={viewDialog.state}
+    {viewDialog&&<ViewDialog bridge={bridge} view={dialogView} title={tr(viewDialog.title)} titleContent={panelTitle(dialogView)} state={viewDialog.state}
       onClose={()=>setViewDialog(null)} onPresent={canPresent&&dialogView&&dialogView.launchable?()=>{present(dialogView,viewDialog.state);setViewDialog(null)}:undefined}
       />}
     {scopePicker&&<Dialog open title={tr('Manage in')} onClose={()=>pickScope(null)}>

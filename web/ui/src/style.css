@@ -277,6 +277,13 @@ html:not([data-dialog-viewport]) .rtw-dialog[data-embedded]::backdrop { backdrop
   position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:10px;
   background:var(--rtw-surface); padding:21px 0 14px; margin-bottom:5px;
 }
+.rtw-title-image {
+  display:block;
+  height:1.35em;
+  max-width:100%;
+  object-fit:contain;
+  object-position:left center;
+}
 .rtw-dialog>header h2 { flex:1; min-width:0; }
 .rtw-dialog>header .icon-button { background:var(--orbit-soft); }
 .rtw-dialog footer .primary { min-height:49px; padding:0 26px; }
