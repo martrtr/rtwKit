@@ -21,11 +21,15 @@ fn main() -> Result<()> {
             reject_extra(arguments)?;
             package::validate_repository(&repository)?;
         }
-        "prepare-presentation" => {
+        "prepare-presentation" | "prepare-web-presentation" => {
             let repository = required_path(&mut arguments, "repository")?;
             let slug = required_string(&mut arguments, "package slug")?;
             reject_extra(arguments)?;
-            package::prepare_presentation(&repository, &slug)?;
+            package::prepare_presentation(
+                &repository,
+                &slug,
+                command == "prepare-web-presentation",
+            )?;
         }
         "build-package" => build_package_command(arguments)?,
         "build-index" => {

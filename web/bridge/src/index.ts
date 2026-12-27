@@ -12,7 +12,7 @@ export class BridgeError extends Error {
     super(code); this.name = 'BridgeError'; this.code = code; this.outcome = outcome;
   }
 }
-import { OfferCache, type Offer } from './offer-cache.ts';
+import { describeViews, OfferCache, type Offer } from './offer-cache.ts';
 export type { Offer } from './offer-cache.ts';
 export type RestoreKey = { worldId: string | null; instanceId: string; componentId: string };
 /** Live component identity and presentation for one activation. */
@@ -381,7 +381,10 @@ export class Client {
       throw error;
     }
   }
-  async views(): Promise<View[]> { return await this.request('ui.views') as View[]; }
+  async views(): Promise<View[]> {
+    const views = await this.request('ui.views') as View[];
+    return views.some(view => 'navigation' in view || 'hasOffers' in view) ? describeViews(this, views) : views;
+  }
   /** Parent channel of a root-mounted panel. Child slots always have non-empty IDs. */
   onParentMessage(handler:(value:ViewState)=>void) {
     this.#slotMessages.set('',handler);
@@ -877,6 +880,9 @@ export class RootBridge {
       }
     }
     for (const binding of this.#frames) if (!views.some(v => v.id === binding.view.id && v.activation === binding.view.activation)) void this.#release(binding).catch(() => this.disconnect());
+    if (views.some(view => !('hasOffers' in view) && 'navigation' in view)) {
+      return describeViews(this.client, views);
+    }
     return this.#offers.read(views, ids => this.client.request('ui.offers', {ids}));
   }
   async mount(targetView: View, container: HTMLElement, {onClosed=()=>{},state={},signal,onCloseRequest,onMessage}:{

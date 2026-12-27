@@ -93,7 +93,7 @@ pub fn build_package(
         "artifact root '{}' does not exist",
         artifact_root.display()
     );
-    prepare_presentation(repository, slug)?;
+    prepare_presentation(repository, slug, false)?;
     fs::create_dir_all(output_directory)?;
 
     let artifact_name = format!("{slug}.rtw");
@@ -437,8 +437,81 @@ pub fn validate_release_tag(slug: &str, version: &str, tag: &str) -> Result<()> 
     Ok(())
 }
 
+// Stock v1 UI points are also public describe endpoints. Generate the
+// wire declarations from the same source as the static index. Never expose
+// arbitrary offers (e.g. message tools) as transport responders.
+fn publish_descriptions(root: &Path) -> Result<()> {
+    for item in fs::read_dir(root)? {
+        let path = item?.path();
+        let Some(entry) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".offers.toml"))
+        else {
+            continue;
+        };
+        let descriptor = root.join(entry);
+        ensure!(
+            path.symlink_metadata()?.is_file() && descriptor.symlink_metadata()?.is_file(),
+            "view metadata must be regular files"
+        );
+        let index: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
+        let mut view: toml::Table = toml::from_str(&fs::read_to_string(&descriptor)?)?;
+        let mut changed = false;
+        let offers = index
+            .get("offers")
+            .and_then(|v| v.as_array())
+            .context("expected offers")?;
+        for row in offers {
+            let point = row
+                .get("point")
+                .and_then(|v| v.as_str())
+                .context("expected point")?;
+            if !matches!(
+                point,
+                "rintawa/ui/navigation/v1"
+                    | "rintawa/ui/settings/sections/v1"
+                    | "rintawa/ui/setup/steps/v1"
+                    | "rintawa/ui/system/sections/v1"
+                    | "rintawa/chat/scenes/v1"
+                    | "rintawa/character/detail-views/v1"
+            ) {
+                continue;
+            }
+            // A v1 transport point can describe one item per component.
+            // Multi-item points belong exclusively to the indexed catalog.
+            if offers
+                .iter()
+                .filter(|other| other.get("point") == row.get("point"))
+                .count()
+                > 1
+            {
+                continue;
+            }
+            let rows = view
+                .entry("contributions")
+                .or_insert_with(|| toml::Value::Array(vec![]))
+                .as_array_mut()
+                .context("expected contributions")?;
+            if let Some(existing) = rows.iter().find(|c| c.get("point") == row.get("point")) {
+                ensure!(
+                    existing == row,
+                    "conflicting public descriptions for {point}"
+                );
+            } else {
+                rows.push(row.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            fs::write(descriptor, toml::to_string(&view)?)?;
+        }
+    }
+    Ok(())
+}
+
 /// Adds optional package presentation to the same directory packed by releases.
-pub fn prepare_presentation(repository: &Path, slug: &str) -> Result<()> {
+pub fn prepare_presentation(repository: &Path, slug: &str, web: bool) -> Result<()> {
     let package = load_package(repository, slug)?;
     let metadata = &package.manifest.package;
     let root = package
@@ -448,6 +521,9 @@ pub fn prepare_presentation(repository: &Path, slug: &str) -> Result<()> {
         root.is_dir(),
         "package must be built before preparing presentation"
     );
+    if web {
+        publish_descriptions(&root)?;
+    }
     let mut presentation = serde_json::Map::new();
     presentation.insert("metadata".into(), serde_json::json!({
         "description": metadata.description, "license": metadata.license,
@@ -511,6 +587,43 @@ mod tests {
     use crate::model::ReleaseMetadata;
 
     #[test]
+    fn public_descriptions_are_idempotent_and_only_publish_single_v1_items() -> Result<()> {
+        let root = TempDir::new()?;
+        let main = root.path().join("view.toml");
+        fs::write(
+            &main,
+            "[[contributions]]\npoint='rintawa/ui/permissions/v1'\npayload='{}'",
+        )?;
+        fs::write(
+            root.path().join("view.toml.offers.toml"),
+            r#"
+[[offers]]
+point='rintawa/ui/navigation/v1'
+payload='one'
+[[offers]]
+point='example/other/v1'
+payload='private-to-catalog'
+[[offers]]
+point='rintawa/ui/settings/sections/v1'
+payload='A'
+[[offers]]
+point='rintawa/ui/settings/sections/v1'
+payload='B'
+"#,
+        )?;
+        publish_descriptions(root.path())?;
+        let first = fs::read_to_string(&main)?;
+        publish_descriptions(root.path())?;
+        assert_eq!(first, fs::read_to_string(main)?);
+        let view: toml::Table = toml::from_str(&first)?;
+        let rows = view["contributions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["point"].as_str(), Some("rintawa/ui/permissions/v1"));
+        assert_eq!(rows[1]["payload"].as_str(), Some("one"));
+        Ok(())
+    }
+
+    #[test]
     fn presentation_is_identical_in_build_and_release() -> Result<()> {
         let root = TempDir::new()?;
         let package = root.path().join("packages/example");
@@ -542,7 +655,7 @@ entry = "custom.txt"
 "#,
         )?;
         fs::write(artifact_root.join("custom.txt"), "arbitrary content")?;
-        prepare_presentation(root.path(), "example")?;
+        prepare_presentation(root.path(), "example", false)?;
         let ordinary = fs::read(artifact_root.join("package-presentation.json"))?;
         let (path, _) = build_package(
             root.path(),

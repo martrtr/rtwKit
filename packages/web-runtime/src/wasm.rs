@@ -1195,7 +1195,12 @@ impl State {
                     let size=icon["bytes"].as_str().map_or(usize::MAX, str::len);
                     if size<=icon_budget {icon_budget-=size;true}else{false}
                 });
+                // World-scoped transports cannot be queried from General.
+                let navigation = bound.owner.key.world_id.as_ref().and_then(|_| bundle.descriptor.offers.iter()
+                    .find(|c| c.point == "rintawa/ui/navigation/v1" && c.payload.len() <= 1024)
+                    .map(|c| &c.payload));
                 json!({
+                    "navigation": navigation,
                     "hasOffers": !bundle.descriptor.offers.is_empty(),
                     "id": bound.id,
                     "icon": icon,

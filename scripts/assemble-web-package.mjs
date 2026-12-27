@@ -81,4 +81,4 @@ for (const name of names) {
 }
 await writeFile(resolve(target, 'THIRD-PARTY-NOTICES.txt'), notices);
 
-execFileSync('cargo', ['run', '--quiet', '--locked', '-p', 'rtwkit-registry-tool', '--', 'prepare-presentation', root, slug], { cwd: root, stdio: 'inherit' });
+execFileSync('cargo', ['run', '--quiet', '--locked', '-p', 'rtwkit-registry-tool', '--', 'prepare-web-presentation', root, slug], { cwd: root, stdio: 'inherit' });

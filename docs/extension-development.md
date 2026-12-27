@@ -137,9 +137,22 @@ entry. Append `.offers.toml` to its full name. For example, the declarations
 below belong in `web-bundle.toml.offers.toml` next to `web-bundle.toml`.
 Include both files in the RTW. Keep `entry`, `title`, `launchable`,
 `[[provides]]` and transport `[[contributions]]` in the original descriptor.
-An older web-bundle@2 runtime can load the component but cannot show its
-catalog items. For a full upgrade apply the runtime, shell and panels together.
-A missing catalog publishes nothing. An invalid catalog is ignored as a unit.
+Use the sibling file for new packages. Inline offers require a runtime that
+understands that field. A valid sibling catalog takes precedence over inline
+offers. An invalid sibling catalog is ignored as a unit.
+
+Six published v1 description points also support discovery over transport.
+These are `rintawa/ui/navigation/v1`, `rintawa/ui/settings/sections/v1`,
+`rintawa/ui/setup/steps/v1`, `rintawa/ui/system/sections/v1`,
+`rintawa/chat/scenes/v1` and `rintawa/character/detail-views/v1`.
+Their static contributions are public. The runtime indexes them unless
+the catalog explicitly supplies that point. Other transport declarations,
+including installation permissions, stay out of the index.
+
+The stock web packager emits matching transport descriptions for single
+items on those six points. A transport-only endpoint can discover one item
+per component and point. Use a catalog-capable runtime and shell together
+for multi-item points and custom offers.
 
 ```toml
 [[offers]]

@@ -10,7 +10,7 @@ pub struct ProvidedContract {
     pub version: u32,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contribution {
     pub point: String,
@@ -57,7 +57,7 @@ pub struct Descriptor {
     #[serde(default)]
     pub contributions: Vec<Contribution>,
     /// Public catalog metadata. Never registers a transport responder.
-    #[serde(skip)]
+    #[serde(default)]
     pub offers: Vec<Contribution>,
 }
 
@@ -84,7 +84,7 @@ fn valid_point(point: &str) -> bool {
 
 impl Descriptor {
     /// Keep the web-bundle@2 entry grammar independent of catalog revisions.
-    /// Do not project transport replies (including permissions) into the catalog.
+    /// Only static public declarations are eligible. Never index transport replies.
     pub fn load_offers(&mut self, bytes: &[u8]) -> Result<(), ()> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -96,11 +96,33 @@ impl Descriptor {
         }
         let Catalog { offers } =
             toml::from_str(std::str::from_utf8(bytes).map_err(|_| ())?).map_err(|_| ())?;
-        // Count JSON escaping as well. The shell requests up to 32 entries at a time.
+        self.set_catalog(offers)
+    }
+
+    fn set_catalog(&mut self, mut offers: Vec<Contribution>) -> Result<(), ()> {
         if self.contributions.len() + offers.len() > MAX_CONTRIBUTIONS
             || !offers.iter().all(|offer| valid_point(&offer.point))
-            || serde_json::to_vec(&offers).map_err(|_| ())?.len() > 16 * 1024
         {
+            return Err(());
+        }
+        // These public v1 descriptions have both transport and catalog consumers.
+        // Never infer visibility from a namespace, component name or payload shape.
+        for row in &self.contributions {
+            if matches!(
+                row.point.as_str(),
+                "rintawa/ui/navigation/v1"
+                    | "rintawa/ui/settings/sections/v1"
+                    | "rintawa/ui/setup/steps/v1"
+                    | "rintawa/ui/system/sections/v1"
+                    | "rintawa/chat/scenes/v1"
+                    | "rintawa/character/detail-views/v1"
+            ) && !offers.iter().any(|item| item.point == row.point)
+            {
+                offers.push(row.clone());
+            }
+        }
+        // Include JSON escaping. The shell requests up to 32 entries at once.
+        if serde_json::to_vec(&offers).map_err(|_| ())?.len() > 16 * 1024 {
             return Err(());
         }
         self.offers = offers;
@@ -108,7 +130,7 @@ impl Descriptor {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, ()> {
-        let descriptor: Self =
+        let mut descriptor: Self =
             toml::from_str(std::str::from_utf8(bytes).map_err(|_| ())?).map_err(|_| ())?;
         if descriptor.title.trim().is_empty()
             || descriptor.title.chars().count() > 128
@@ -131,6 +153,10 @@ impl Descriptor {
         {
             return Err(());
         }
+        let inline = std::mem::take(&mut descriptor.offers);
+        // A valid v2 view stays loadable even if its optional catalog exceeds
+        // the response budget. Its transport bindings remain intact.
+        let _ = descriptor.set_catalog(inline);
         Ok(descriptor)
     }
 }
@@ -142,7 +168,9 @@ mod tests {
     #[test]
     fn public_offers_are_bounded_and_distinct_from_transport() {
         let row = "[[offers]]\npoint = 'example/editor/v1'\npayload = '{}'\n";
-        assert!(Descriptor::parse(format!("{BASE}{row}").as_bytes()).is_err());
+        let inline = Descriptor::parse(format!("{BASE}{row}").as_bytes()).unwrap();
+        assert_eq!(inline.offers.len(), 1);
+        assert!(inline.contributions.is_empty());
         let mut descriptor = Descriptor::parse(BASE.as_bytes()).unwrap();
         descriptor
             .load_offers(format!("{row}{row}").as_bytes())
@@ -155,8 +183,46 @@ mod tests {
             row.repeat(17),
         ] {
             assert!(descriptor.load_offers(bad.as_bytes()).is_err());
+            assert!(
+                Descriptor::parse(format!("{BASE}{bad}").as_bytes())
+                    .unwrap()
+                    .offers
+                    .is_empty()
+            );
             assert_eq!(descriptor.offers.len(), 2);
         }
+    }
+
+    #[test]
+    fn published_ui_descriptions_are_indexed_without_exposing_other_transport() {
+        let mut text = BASE.to_owned();
+        for point in [
+            "rintawa/ui/settings/sections/v1",
+            "rintawa/ui/setup/steps/v1",
+            "rintawa/ui/permissions/v1",
+            "rintawa/ui/settings/sections/v10",
+            "example/transport/v1",
+        ] {
+            text.push_str(&format!(
+                "[[contributions]]\npoint = '{point}'\npayload = '{{}}'\n"
+            ));
+        }
+        let mut view = Descriptor::parse(text.as_bytes()).unwrap();
+        assert_eq!(view.contributions.len(), 5);
+        assert_eq!(view.offers.len(), 2);
+        assert_eq!(view.offers[0].point, "rintawa/ui/settings/sections/v1");
+        assert_eq!(view.offers[1].point, "rintawa/ui/setup/steps/v1");
+        view.load_offers(
+            b"[[offers]]\npoint = 'rintawa/ui/settings/sections/v1'\npayload = 'updated'",
+        )
+        .unwrap();
+        assert_eq!(view.offers.len(), 2);
+        assert!(view.offers.iter().any(|o| o.payload == "updated"));
+        assert!(
+            view.offers
+                .iter()
+                .any(|o| o.point == "rintawa/ui/setup/steps/v1")
+        );
     }
 
     #[test]
@@ -178,12 +244,17 @@ mod tests {
                 let entry = item["entry"].as_str().unwrap();
                 let mut view =
                     Descriptor::parse(&fs::read(root.join(entry)).unwrap()).expect(entry);
+                // Stock entry files must load even in strict web-bundle@2 readers.
+                let main: toml::Table =
+                    toml::from_str(&fs::read_to_string(root.join(entry)).unwrap()).unwrap();
+                assert!(!main.contains_key("offers"), "{entry}");
                 if view.host_shell {
                     continue;
                 }
                 let file = root.join(format!("{entry}.offers.toml"));
-                let data = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-                view.load_offers(&data).expect(entry);
+                if file.exists() {
+                    view.load_offers(&fs::read(&file).unwrap()).expect(entry);
+                }
                 assert!(!view.offers.is_empty());
                 for offer in view.offers {
                     let payload: serde_json::Value =

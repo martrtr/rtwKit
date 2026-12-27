@@ -380,6 +380,8 @@ try {
     .update(await readFile(other))
     .digest('hex');
   host = start();
+  log = '';
+  for (const stream of [host.stdout, host.stderr]) stream.on('data', (part) => (log += part));
   await eventually(
     () =>
       access(join(home, 'artifacts/sha256', otherHash + '.rtw')).then(
@@ -391,6 +393,15 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(await selected(), third);
   await checkWorlds('sha256:' + otherHash);
+  // A preserved external choice is a per-target action, never an empty batch.
+  const restarted = await eventually(() => /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(log)?.[1], 'restart');
+  ({chrome, cdp} = await openBrowser(await mkdtemp(join(root, 'restart-'))));
+  cdp.rootFrame = (await cdp.call('Page.navigate', {url:restarted})).frameId;
+  await cdp.waitShell();
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after override');
+  await cdp.waitText('Manual selection preserved', panel);
+  assert.equal(await cdp.evaluate('!!document.querySelector(".review-batch")', panel), false);
   console.log('Studio smoke passed');
 } catch (error) {
   console.error(root, redact(log.slice(-1800)), await cdp?.body(), await cdp?.body(panel).catch(() => ''));

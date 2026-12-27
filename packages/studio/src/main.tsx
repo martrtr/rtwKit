@@ -30,6 +30,9 @@ type Row = {
     error: string | null;
   };
 };
+function needsReview(work: Row['work']) {
+  return Object.values(work.issues).some(issue => issue !== 'selection-changed');
+}
 type Project = { path: string; recipe: boolean };
 type World = { scope: string; title: string };
 type Snapshot = {
@@ -194,7 +197,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     pendingReview.current = null;
     if (typeof request === 'string') {
       const result = state.projects.find(p => p.config.path === request)?.work;
-      if (result && !result.error && Object.keys(result.issues).length)
+      if (result && !result.error && needsReview(result))
         void run(() => reviewBatch(state));
     } else if (state.batch === request) {
       void run(() => reviewBatch(state));
@@ -272,7 +275,8 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     if (work?.building) return t('Building…', 'Сборка…');
     if (work?.queued) return t('Build queued', 'Сборка в очереди');
     if (work?.error) return t('Check build', 'Проверьте сборку');
-    if (work && Object.keys(work.issues).length) return t('Review required', 'Нужно подтверждение');
+    if (work && needsReview(work)) return t('Review required', 'Нужно подтверждение');
+    if (work && Object.keys(work.issues).length) return t('Manual selection preserved', 'Ручной выбор сохранён');
     if (work?.selected) return t('Build selected', 'Сборка выбрана') + ' · ' + work.selected;
     if (complete) return t('Build selected', 'Сборка выбрана');
     if (!work?.digest) return t('Ready to build', 'Готово к сборке');
@@ -310,7 +314,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
           >
             <i
               data-status={
-                w.building ? 'busy' : w.error || Object.keys(w.issues).length ? 'error' : c.targets.length ? 'ok' : ''
+                w.building ? 'busy' : w.error || needsReview(w) ? 'error' : c.targets.length ? 'ok' : ''
               }
             />
             <PackageIcon digest={w.digest ?? ''} size={28} client={client} domain={w.digest ? packages : null} />

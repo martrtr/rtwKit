@@ -47,6 +47,16 @@ struct Work {
     #[serde(skip)]
     scopes: Vec<String>,
 }
+impl Work {
+    fn needs_review(&self) -> bool {
+        self.staged
+            || self
+                .issues
+                .values()
+                .any(|issue| issue != "selection-changed")
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Target {
     scope: String,
@@ -271,10 +281,7 @@ impl State {
                     || matches!(self.pending, Some((_, Job::Tool | Job::Build(_))));
                 if !busy
                     && self.batch.is_none()
-                    && self
-                        .projects
-                        .iter()
-                        .any(|p| p.work.staged || !p.work.issues.is_empty())
+                    && self.projects.iter().any(|p| p.work.needs_review())
                 {
                     self.revision += 1;
                     self.batch = Some(self.revision);
@@ -586,16 +593,11 @@ impl State {
         {
             // A single safe rebuild still follows every prior installation. Multiple
             // changed projects must go through one review, including on startup.
-            let review = crate::needs_batch(self.projects.iter().map(|p| {
-                (
-                    !p.work.remaining.is_empty(),
-                    p.work.staged
-                        || p.work
-                            .issues
-                            .values()
-                            .any(|issue| issue != "selection-changed"),
-                )
-            })) || self.installed_failure().unwrap_or(true);
+            let review = crate::needs_batch(
+                self.projects
+                    .iter()
+                    .map(|p| (!p.work.remaining.is_empty(), p.work.needs_review())),
+            ) || self.installed_failure().unwrap_or(true);
             let p = self
                 .projects
                 .iter_mut()
