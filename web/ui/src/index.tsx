@@ -174,3 +174,26 @@ export { generateDraft } from './generate';
 export {ModelField} from './ModelField';
 export type {ModelChoice} from './model-search';
 export {InferencePicker, inferenceOptions, type InferenceChoice} from './InferencePicker';
+
+export function useTabGestures(){
+  // Keep swipes on the tab bar. Content gestures belong to each view (maps, carousels, sliders).
+  const swipe=useRef<React.Touch|null>(null);
+  const tabGestures={
+    onTouchStart(event:React.TouchEvent<HTMLElement>){
+      const bar=event.currentTarget;
+      swipe.current=event.touches.length===1&&bar.scrollWidth<=bar.clientWidth?event.touches[0]:null;
+    },
+    onTouchCancel(){swipe.current=null},
+    onTouchEnd(event:React.TouchEvent<HTMLElement>){
+      const start=swipe.current,end=event.changedTouches[0];
+      swipe.current=null;
+      if(!start||!end||start.identifier!==end.identifier)return;
+      const dx=end.clientX-start.clientX;
+      if(Math.abs(dx)<42||Math.abs(dx)<2*Math.abs(end.clientY-start.clientY))return;
+      const tabs=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
+      const active=tabs.findIndex(button=>button.getAttribute('aria-current')==='page');
+      if(active>=0)tabs[active+(dx<0?1:-1)]?.click();
+    }
+  };
+  return tabGestures;
+}

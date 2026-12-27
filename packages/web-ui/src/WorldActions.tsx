@@ -1,6 +1,6 @@
 import {createPortal} from 'react-dom';
 import type {ViewContribution} from '@rintawa/ui/contributions';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { BridgeError, handle, setLocalePreference, type RootBridge } from '@rintawa/bridge';
 import { Button, Dialog, Icon, Notice, Status } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
@@ -9,20 +9,18 @@ type World = { worldId: string; title: string; active: boolean; pendingActive: b
 type Export = { world: World; phase: 'review' | 'working' | 'ready' | 'saving'; handle?: string; size?: number };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Operation unavailable';
 const cancelled = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
-export function WorldActions({power,pending,reviewDelete,reviewed,bridge, world, refresh, deleted, stopping, fail, settings, hostTools }: {reviewDelete:World|null;reviewed:()=>void;
-  power?:()=>void; pending:boolean; bridge: RootBridge; world: World | null;
+export function WorldActions({headerActions,menu,setMenu,power,pending,reviewDelete,reviewed,bridge, world, refresh, deleted, stopping, fail, settings, hostTools }: {reviewDelete:World|null;reviewed:()=>void;
+  headerActions:ReactNode; menu:boolean;setMenu:(open:boolean)=>void; power?:()=>void; pending:boolean; bridge: RootBridge; world: World | null;
   refresh: () => Promise<unknown>;
   hostTools: {id:string;title:string;icon?:ViewContribution['icon'];open:()=>void}[]; settings: () => void; deleted: (id: string) => Promise<void>; stopping: (id: string) => void; fail: (error: unknown) => void;
 }) {
   useLocale();
-  const [menu,setMenu]=useState(false);
   const [remove, setRemove] = useState<World | null>(null);
   const [job, setJob] = useState<Export | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   useEffect(()=>{if(reviewDelete){setRemove(reviewDelete);reviewed();}},[reviewDelete,reviewed]);
   const [progress, setProgress] = useState(''); const controller = useRef<AbortController | null>(null); const download = useRef<string | null>(null);
   const release = () => { if (download.current) { const id = download.current; download.current = null; void closePackage(bridge.client, id).catch(() => {}); } };
   const dismiss = () => { controller.current?.abort(); release(); setJob(null); setError(''); setProgress(''); };
-  useEffect(() => { setMenu(false); }, [world?.worldId]);
   useEffect(() => () => { controller.current?.abort(); release(); }, [bridge]);
   useEffect(() => {
     if (!job?.handle || !['ready', 'saving'].includes(job.phase)) return;
@@ -100,9 +98,8 @@ export function WorldActions({power,pending,reviewDelete,reviewed,bridge, world,
   const menuAction = (work: () => void | Promise<void>) => { setMenu(false); try { void Promise.resolve(work()).catch(fail); } catch (failure) { fail(failure); } };
   return <>
     <Notice level="error" message={error} />
-    {world&&<button onClick={()=>setMenu(true)} aria-haspopup="dialog" type="button" className="icon-button" title={t('Workspace controls')} aria-label={t('Workspace controls')}><Icon name="ellipsis"/></button>}
     {createPortal(<>
-    {world&&menu&&<Dialog open title={world.title} onClose={()=>setMenu(false)}>
+    {world&&menu&&<Dialog open title={world.title} headerActions={headerActions} onClose={()=>setMenu(false)}>
       <div className="orbit-group workspace-menu">
         {power&&<button className="orbit-row world-power" disabled={pending||world.pendingActive!==null}
           onClick={()=>menuAction(power)}><Icon name="power"/><span>{t(world.active?'Stop World':'Start World')}</span></button>}

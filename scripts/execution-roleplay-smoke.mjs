@@ -263,7 +263,7 @@ try{
   await cdp.call('Page.reload');
   await eventually(async()=>await cdp.evaluate('performance.timeOrigin').catch(()=>previousDocument)!==previousDocument,'new document');
   await cdp.waitShell();rpc=await connect();
-  if(!await cdp.evaluate('!!document.querySelector(".world-stage")'))await cdp.openWorld('Import UI');
+  if(!await cdp.evaluate('!!document.querySelector(".world-host")'))await cdp.openWorld('Import UI');
   const reopened=await eventually(async()=>(await cdp.panelContexts('.narrator-app'))[0],'reopened imported story',30000);
   await eventually(()=>cdp.evaluate(`document.querySelector('#narrator-name')?.value==='Your Wives'`,reopened),'saved import restores its editor after reload',30000);
   checks.push('Dropped PNG persists through invalid drops and browser reload');
@@ -388,6 +388,13 @@ try{
   await cdp.openWorld('Text Roleplay');
   await cdp.openPanel('Chat');
   const liveFrame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'live Chat frame',30000);
+  const workspace=await eventually(async()=>(await cdp.panelContexts('.world-stage'))[0],'World-owned renderer');
+  assert.notEqual(workspace.auxData.frameId,liveFrame.auxData.frameId);
+  assert.equal(await cdp.evaluate('!!document.querySelector(".world-topbar,.world-sections")'),false);
+  const color="document.documentElement.style.getPropertyValue('--rtw-background')";
+  assert.ok(await cdp.evaluate(color));
+  for(const frame of [workspace,liveFrame])assert.equal(await cdp.evaluate(color,frame),await cdp.evaluate(color));
+  checks.push('World UI owns navigation and shares the opted-in palette with its isolated stage');
   await cdp.selectConversation('Native story',liveFrame);
   await eventually(()=>cdp.evaluate('!!document.querySelector(".scene-tool:enabled")',liveFrame),'Scene tool');
   await cdp.openPanel('Scenes');
@@ -418,6 +425,9 @@ try{
   const added=(await cc('recent',{conversationId})).items.slice(beforeTurn);
   assert.deepEqual(added.map(r=>[r.attribution.actorId,r.message.text]),[[roles.playerId,'CASE:direct'],[actor,'Just us.']]);
   checks.push('Scene and Narrator UI persist the new cast and mode for the next turn');
+  await cdp.click('Worlds',workspace);
+  await eventually(()=>cdp.evaluate('!!document.querySelector(".home-topbar")&&!document.querySelector(".world-host")'),'renderer returned Home');
+  checks.push('Return to Home unmounts the entire World surface');
 
  }else if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1'){
   const config=await cc('get-execution');

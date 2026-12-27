@@ -1,0 +1,3 @@
+[[offers]]
+point = "rintawa/ui/appearance/v1"
+payload = '{"id":"workspace","inherit":true}'

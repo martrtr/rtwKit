@@ -23,6 +23,8 @@
     "web/**/*.tsx",
     "packages/web-ui/**/*.ts",
     "packages/web-ui/**/*.tsx",
+    "packages/world-ui/**/*.ts",
+    "packages/world-ui/**/*.tsx",
     "packages/chat/**/*.ts",
     "packages/chat/**/*.tsx",
     "packages/character/**/*.ts",

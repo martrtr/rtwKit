@@ -419,7 +419,7 @@ def stock_roleplay_template(path):
             return False
         slots = {row['slot'] for row in document['components']}
         return (len(slots) == len(document['components'])
-                and base <= slots <= base | {'world-atlas', 'memory', 'dice', 'package-manager', 'translator'}
+                and base <= slots <= base | {'world-ui', 'world-atlas', 'memory', 'dice', 'package-manager', 'translator'}
                 and all(row['packageId'] == 'rintawa.rtwkit.' + row['slot']
                         and row['enabled'] is True for row in document['components']))
     except (zipfile.BadZipFile, KeyError, ValueError, TypeError):

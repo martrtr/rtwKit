@@ -12,7 +12,8 @@ released independently as an immutable `.rtw` artifact.
 | Directory | Package |
 | --- | --- |
 | <img src="packages/web-runtime/logo.png" width="32" height="32" align="middle" alt=""> [web-runtime](packages/web-runtime) | Sandboxed runtime for packaged web components |
-| <img src="packages/web-ui/logo.png" width="32" height="32" align="middle" alt=""> [web-ui](packages/web-ui) | Orbit Web UI application shell |
+| <img src="packages/web-ui/logo.png" width="32" height="32" align="middle" alt=""> [web-ui](packages/web-ui) | Trusted web shell and Orbit Home |
+| [world-ui](packages/world-ui) | Optional World navigation and panel layout, included in Text Roleplay |
 | [settings-ui](packages/settings-ui) | Scoped settings and appearance panels |
 | [package-manager](packages/package-manager) | Local RTW library and scoped configuration |
 | [character](packages/character) | Native Character profiles, editor and scene cast |
@@ -52,9 +53,16 @@ and move snippets up or down. Enabled sheets apply from top to bottom,
 so later sheets win when the cascade gives otherwise identical rules equal
 priority. The browser profile stores your snippets and their switches.
 
-CSS snippets style the workspace, its tabs and dialogs, the World pages and
-the bundled Home renderer. Extension panels receive the shared appearance
-tokens through their existing theme contract.
+CSS snippets style the web shell and bundled Home renderer. Each World
+owns its navigation and layout in a separate document. Text Roleplay
+inherits the shared theme and palette through [World appearance](docs/extension-development.md#world-surfaces).
+A custom World can render its own entry directly or choose another renderer.
+
+For an existing Text Roleplay World created without World UI, install
+**World UI** in that World's package scope to get the tab bar and drawers.
+If several renderers are installed, select the preferred provider of
+`rintawa.ui.world.renderer@1`. Updating Web UI keeps each World's
+installed extensions unchanged.
 
 The shell and Home each load the stylesheet in their own document. Use
 `[data-rtw-view="shell"]`, `[data-rtw-view="workspace"]`,

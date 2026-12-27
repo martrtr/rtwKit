@@ -139,11 +139,16 @@ test('sourced polling preserves native principal and never obtains identity from
 });
 
 test('slot cleanup retries transient admission failure and shares concurrent closes', async () => {
-  const names = ['window', 'innerWidth', 'innerHeight', 'ResizeObserver'];
+  const names = ['window', 'innerWidth', 'innerHeight', 'ResizeObserver', 'document', 'MutationObserver'];
   const previous = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
-  let closes = 0, notifications = 0, slot;
+  let closes = 0, notifications = 0, slot, placementObserved = false, placementDisconnected = 0;
   const messages=[];
   Object.assign(globalThis, { window: { addEventListener() {}, removeEventListener() {} }, innerWidth: 800, innerHeight: 600,
+    document: { documentElement: {} },
+    MutationObserver: class {
+      observe(_element, options) { placementObserved = options.attributeFilter.includes('class'); }
+      disconnect() { placementDisconnected++; }
+    },
     ResizeObserver: class { observe() {} disconnect() {} } });
   const client = new Client(async (method,args) => {
     if(method==='ui.slot.mount')slot=args.slot;
@@ -153,6 +158,7 @@ test('slot cleanup retries transient admission failure and shares concurrent clo
   try {
     const binding = await client.mountView({ restoreKey: { instanceId: 'fixture', componentId: 'view' }, activation: '1' },
       { parentElement: null, getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 100 }) }, {}, () => { notifications++; }, state=>messages.push(state));
+    assert.equal(placementObserved, true);
     client.slotMessage(slot,{characterId:"target"});
     client.slotMessage("another-slot",{characterId:"other"});
     await Promise.all([binding.close(), binding.close()]);
@@ -160,6 +166,7 @@ test('slot cleanup retries transient admission failure and shares concurrent clo
     assert.deepEqual(messages,[{characterId:'target'}]);
     assert.equal(closes, 2, 'one failed attempt followed by one successful shared cleanup');
     assert.equal(notifications, 1);
+    assert.equal(placementDisconnected, 1);
   } finally {
     client.dispose();
     names.forEach((name, index) => { if (previous[index]) Object.defineProperty(globalThis, name, previous[index]); else delete globalThis[name]; });

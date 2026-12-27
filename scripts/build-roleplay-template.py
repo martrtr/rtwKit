@@ -27,6 +27,7 @@ SOURCES = (
     ("execution", "rintawa.rtwkit.execution"),
     ("ai-provider", "rintawa.rtwkit.ai-provider"),
     ("settings-ui", "rintawa.rtwkit.settings-ui"),
+    ("world-ui", "rintawa.rtwkit.world-ui"),
     ("narrative-policy", "rintawa.rtwkit.narrative-policy"),
     ("narrative-direction", "rintawa.rtwkit.narrative-direction"),
 )
@@ -94,7 +95,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
     grants = []
     embedded = []
     files = {}
-    for slug in (*domains, "settings-ui"):
+    for slug in (*domains, "settings-ui", "world-ui"):
         data, manifest = packages[slug]
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         # Verified manifests own their component list; new settings panes must
@@ -123,6 +124,7 @@ def descriptor(artifacts: Path, world_atlas: bool = False, memory: bool = False,
             for slug in domains if slug != "tavern"
         ] + [{"contractId":"rintawa.execution-maintenance","contractVersion":1,"provider":{"slot":"execution","componentId":"backend"}}, {"contractId":"rintawa.roleplay.workflow","contractVersion":2,
               "provider":{"slot":"narrator","componentId":"backend"}},
+             {"contractId":"rintawa.ui.world.renderer","contractVersion":1,"provider":{"slot":"world-ui","componentId":"workspace"}},
              {"contractId":"rintawa.ui.settings.renderer","contractVersion":1,"provider":{"slot":"settings-ui","componentId":"settings"}}],
         "authoritativeProviders": [
             {"point": POINTS[slug],

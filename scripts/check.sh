@@ -16,7 +16,9 @@ bash scripts/scan-secrets.sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo clippy --locked --target wasm32-unknown-unknown -p rintawa-web-runtime -p rintawa-chat -p rintawa-character -p rintawa-narrator -p rintawa-tavern -p rintawa-translator -p rintawa-events -p rintawa-initiative -p rintawa-execution -p rintawa-narrative-policy -p rintawa-narrative-direction -p rintawa-inference-provider -p rintawa-studio-extension -p rintawa-package-manager-extension -p rintawa-world-atlas -p rintawa-memory -p rintawa-scenes -- -D warnings
-cargo test --locked --workspace --all-features
+# Compile examples as test harnesses. Several packages use the binary name portability.
+cargo test --locked --workspace --all-features --all-targets
+cargo test --locked --workspace --all-features --doc
 for example in examples/*/Cargo.toml; do
     cargo check --locked --target wasm32-unknown-unknown --target-dir "$repository_root/target" --manifest-path "$example"
 done
@@ -28,6 +30,7 @@ python3 scripts/test-roleplay-template.py
 python3 scripts/test-local-run.py
 npm run build:web
 node scripts/assemble-web-package.mjs web-ui
+node scripts/assemble-web-package.mjs world-ui
 node scripts/assemble-web-package.mjs settings-ui
 
 bash packages/chat/build.sh

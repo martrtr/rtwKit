@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { applyTheme, type Theme } from '@rintawa/bridge';
 import { Button, Dialog, Input, Status } from '@rintawa/ui';
-import { PanelLabel } from '../../packages/web-ui/src/PanelLabel';
+import { PanelLabel } from '../../packages/world-ui/src/PanelLabel';
 const panels=['Explorer','Library','Map'];
 // Real production React components, with synthetic props. No Host, credentials,
 // persistent World or real bridge connection are involved.

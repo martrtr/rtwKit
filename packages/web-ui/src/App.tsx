@@ -2,8 +2,8 @@ import {indexOffers, selectOffer} from '@rintawa/ui/offers';
 import {parseThemePreference} from '@rintawa/bridge';
 import {cacheAction,cached} from './cache';
 import {CacheDialog} from './CacheDialog';
-import {useWorldPanels} from './useWorldPanels';
-import {StageDrawer,TitleImage,useNotify} from '@rintawa/ui';
+import {worldTheme} from './world-theme';
+import {useNotify,useTabGestures} from '@rintawa/ui';
 import {ProfileAccess} from './ProfileAccess';
 import {useExtensions,rendererSetting,readRenderer} from './Extensions';
 import {type ViewContribution,contributionLabel,contributionMatches,searchTerms,collectViews} from '@rintawa/ui/contributions';
@@ -14,7 +14,7 @@ import { ImageViewerPopup, type ViewerImage } from './ImageViewer';
 import { UpdateIndicator } from './UpdateIndicator';
 import { LaunchControls } from './LaunchControls';
 import { Secrets } from './Secrets';
-import { type TouchEvent as ReactTouchEvent, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { dismissLayer, viewState, BridgeError, RootBridge, resolveView, setActiveLocaleScope, setLocalePreference, normalizeLocale, type Caller, type View, type ViewState, type RestoreKey, type PermissionReview, type AssetRef } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { FileInput, IMAGE_TYPES, AssetImage, uploadImage, MAX_PREVIEW_BYTES, Button, Dialog, Icon, Input, Notice, Status, formatError, userError } from '@rintawa/ui';
@@ -22,7 +22,7 @@ import { t, useLocale } from './i18n.ts';
 import { WorldActions } from './WorldActions';
 import { WorldDetails, type World } from './WorldSettings';
 import { Surface, ViewDialog } from './Surface';
-import { exactDialog, navigationPlan, worldPresentation, resolveDialog, selectedView, type DialogPresentation } from './presentation';
+import { exactDialog, worldRenderer, worldRoot, resolveDialog, selectedView, type DialogPresentation } from './presentation';
 
 import { creationAccess, type CreationPermission, type TemplateComponent } from './creation-access';
 import { TemplatePicker } from './TemplatePicker';
@@ -34,7 +34,6 @@ import {materialPalette,isMaterial,orbit} from '@rintawa/ui/material';
 import { systemPalette, readMaterial, readThemePreference, writeThemePreference } from './theme-preference';
 import { cssSnippetIntent } from './css-snippets';
 import { bindHomeTheme } from './home-theme';
-import { PanelLabel } from './PanelLabel';
 
 type TemplateProfile = {artifact:string;componentId:string;slot:string;defaultSlot:boolean;subject:string};
 type TemplateInfo = { cover?:AssetRef|null; components: (TemplateComponent & {defaultSlot:boolean;enabled:boolean})[]; requestedGrants: { slot: string; componentId: string; permission: string }[]; hostRequirements: { artifact: string; componentId: string; target: string }[] };
@@ -74,6 +73,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const routing=useRef({sections:extensions.sections,views});
   routing.current={sections:extensions.sections,views};
   const finishSetup=()=>{welcome(false);try{localStorage.setItem('rintawa.ui.welcome','done')}catch{}};
+  const [menu,setMenu]=useState(false);
   const [reviewDelete,deletePrompt]=useState<World|null>(null);
   const [editingId,editWorld]=useState<string|null>(null);
 
@@ -122,10 +122,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     const customTheme=parseThemePreference(custom?.theme);
     if(customTheme)return customTheme;
     const material=readMaterial();
-    if(!sceneColor&&!material.system)return baseTheme;
-    const source=sceneColor?{seed:sceneColor,style:material.style}:material;
-    return {...baseTheme,palette:{...baseTheme.palette,...materialPalette(baseTheme.mode,source,system)}};
-  },[baseTheme,custom?.theme,sceneColor,system]);
+    if(!material.system)return baseTheme;
+    return {...baseTheme,palette:{...baseTheme.palette,...materialPalette(baseTheme.mode,material,system)}};
+  },[baseTheme,custom?.theme,system]);
   const [viewer,setViewer]=useState<ViewerImage|null>(null);
   const [coverPreview,setCoverPreview]=useState('');
   useEffect(()=>bridge.onImagePreview((preview,source)=>setViewer(current=>current??{preview,source})),[bridge]);
@@ -215,7 +214,6 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     catalogWatch.current=watch;return()=>{watch.close();catalogWatch.current=null;};
   },[bridge]);
   const refresh=useCallback(async()=>{await catalogWatch.current!.refresh();return catalogValue.current!;},[]);
-  useLayoutEffect(() => { bridge.theme(theme); }, [bridge, theme]);
   useEffect(() => {
     setReadError(null);
     setError(current=>current===userError("channel-closed")||current===userError("unavailable")?"":current);
@@ -322,6 +320,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     if (selectedRef.current === id) return;
 
     navigate(null);
+    setMenu(false);setSceneColor(null);
     setViewDialog(null);
     selectedRef.current = id; setSelectedWorld(id);
     void enqueue(async client=>{
@@ -467,6 +466,18 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     const selectedTheme=rendererRef.current;
     const themed=selectedTheme?.home ? selectedTheme.view : undefined;
     const provides=(id:string)=>(id==='rintawa.ui.home.renderer'&&themed ? source.id===themed.id&&source.activation===themed.activation : source.provides.some(p=>p.id===id&&p.version===1&&p.selected));
+    if(method==='ui.stage-color'){
+      if(!source.worldId||source.worldId!==selectedRef.current)throw new BridgeError('unavailable','not-started');
+      setSceneColor(args.seed as string|null);
+      return null;
+    }
+    if(method==='ui.return-home'||method==='ui.world-controls'){
+      if(Object.keys(args).length||!source.worldId||source.worldId!==selectedRef.current||!visible()
+        ||consentPending.current||document.querySelector('dialog:modal'))throw new BridgeError('unavailable','not-started');
+      if(method==='ui.world-controls')setMenu(true);
+      else {setHomePresentation(null);selectWorld(null)}
+      return null;
+    }
     if(method==='ui.notice'){
       if(!visible()||typeof args.message!=='string'||args.message.length>4096||!['error','warning','info','success'].includes(String(args.level)))
         throw new BridgeError('invalid-request','not-started');
@@ -495,8 +506,10 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         &&(args.offerId===undefined||s.localId===args.offerId));
       const section=candidates.length===1?candidates[0]:null;
       if(source.worldId!==null){
-        showScoped(null);
-        if(selectedRef.current!==null)manage(selectedRef.current);
+        if(consentPending.current)throw new BridgeError('unavailable','not-started');
+        if(source.worldId===selectedRef.current)manage(source.worldId);
+        else if(source.worldId===scoped?.worldId)showScoped(null);
+        else throw new BridgeError('unavailable','not-started');
       }else if(section?.localId){
         pickScope(section.localId);
       }else throw new BridgeError('unavailable','not-started');
@@ -649,7 +662,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       return null;
     }
     throw new BridgeError('invalid-request','not-started');
-  }),[bridge,refresh,notify]);
+  }),[bridge,refresh,notify,scoped?.worldId]);
   const selected = worlds.find(world => world.worldId === selectedWorld);
   const scopedWorld=worlds.find(world=>world.worldId===scoped?.worldId&&world.active&&world.pendingActive!==false);
   const managed=worlds.find(world=>world.worldId===editingId);
@@ -658,15 +671,24 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     void refresh().catch(setReadError);
   };
   const entry=selectedWorld?entryByWorld.get(selectedWorld):undefined;
-  const {sections,current,state}=worldPresentation(views,selectedWorld,worldActive,entry,destination);
-  const navigation = useMemo(() => navigationPlan(selectedWorld), [selectedWorld]);
-  const byView = useMemo(() => navigation(views), [navigation,views]);
-  const panelTitle = (view: View | null) => {
-    const src = view && byView.get(view.id)?.titleImage;
-    return view && src ? <TitleImage src={src} label={tr(view.title)}/> : undefined;
-  };
-  const immersive=!!current && byView.get(current.id)?.presentation==='stage';
-  const tools=sections.map(view=>({view,nav:byView.get(view.id)??null})).sort((a,b)=>(a.nav?.order??1001)-(b.nav?.order??1001));
+  const root=worldRoot(views,selectedWorld,worldActive,entry,destination);
+  const current=root?.view;
+  useLayoutEffect(()=>setSceneColor(null),[current?.id,current?.activation]);
+  const cover=selected?.cover;
+  const workspace=useMemo(()=>root?.compose&&selected&&entry!==undefined?
+    {title:selected.title,cover,entry}:undefined,
+    [root?.compose,selected?.title,cover?.digest,entry]);
+  const appearanceRoot=current??(scopedWorld?selectedView(views,scopedWorld.worldId,worldRenderer):null);
+  const appearance=useMemo(()=>{
+    if(!appearanceRoot?.worldId)return;
+    const inherited=worldTheme(appearanceRoot,theme);
+    if(!selectedWorld)return {id:appearanceRoot.worldId,theme:inherited};
+    if(inherited!==theme||!sceneColor||custom?.theme)return {id:selectedWorld,theme:inherited};
+    const source={seed:sceneColor,style:readMaterial().style};
+    const palette={...theme.palette,...materialPalette(theme.mode,source,system)};
+    return {id:selectedWorld,theme:{...theme,palette}};
+  },[appearanceRoot?.id,appearanceRoot?.activation,selectedWorld,theme,custom?.theme,sceneColor,system]);
+  useLayoutEffect(()=>bridge.theme(theme,appearance),[bridge,theme,appearance]);
   const homeRenderer = custom?.home ? custom.view : selectedView(views, null, 'rintawa.ui.home.renderer');
   const home = selectedWorld === null;
   const ready=loaded;
@@ -676,25 +698,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const openApp=(view:View)=>present(view);
   const utility=primary.find(item=>item.view.provides.some(p=>p.id===SETTINGS_RENDERER&&p.selected));
   const globalSettings=selectedView(views,null,SETTINGS_RENDERER);
-  // Keep swipes on the tab bar. Content gestures belong to each view (maps, carousels, sliders).
-  const swipe=useRef<React.Touch|null>(null);
-  const tabGestures={
-    onTouchStart(event:ReactTouchEvent<HTMLElement>){
-      const bar=event.currentTarget;
-      swipe.current=event.touches.length===1&&bar.scrollWidth<=bar.clientWidth?event.touches[0]:null;
-    },
-    onTouchCancel(){swipe.current=null},
-    onTouchEnd(event:ReactTouchEvent<HTMLElement>){
-      const start=swipe.current,end=event.changedTouches[0];
-      swipe.current=null;
-      if(!start||!end||start.identifier!==end.identifier)return;
-      const dx=end.clientX-start.clientX;
-      if(Math.abs(dx)<42||Math.abs(dx)<2*Math.abs(end.clientY-start.clientY))return;
-      const tabs=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
-      const active=tabs.findIndex(button=>button.getAttribute('aria-current')==='page');
-      if(active>=0)tabs[active+(dx<0?1:-1)]?.click();
-    }
-  };
+  const tabGestures=useTabGestures();
   const nav=<nav {...tabGestures} className="home-apps" aria-label={tr('Home apps')}>
     <button aria-current={!activeHomeApp?'page':undefined} onClick={()=>setHomePresentation(null)}><Icon name="world"/>{tr('Worlds')}</button>
     {primary.map(item=><button key={item.id} aria-current={activeHomeApp?.id===item.view.id?'page':undefined} onClick={()=>openApp(item.view)}>
@@ -713,15 +717,12 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const { view: dialogView, canPresent } =
     resolveDialog(viewDialog, views, selectedWorld, settingsWorld != null, worldActive);
   const shellRenderer = selectedView(views, null, 'rintawa.host.shell');
-  const {attach,change,returnToStage,panels}=useWorldPanels(bridge,views,setSceneColor);
-  const focusedPanel=panels.find(p=>p.expanded&&!p.hidden);
   const ownsHomeRenderer = homeRenderer && homeRenderer.restoreKey.instanceId === shellRenderer?.restoreKey.instanceId;
   const backing=useRef(false);
   useEffect(()=>{
     const back=(event:Event)=>{
       if(event.defaultPrevented)return;
       const modal=!!document.querySelector('dialog:modal');
-      const panel=focusedPanel??panels.filter(p=>!p.hidden).at(-1);
       if(!modal&&!bridge.panelModalOpen&&home&&!activeHomeApp&&!setup){
         if(dismissLayer())event.preventDefault();
         return;
@@ -731,10 +732,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       if(backing.current)return;
       backing.current=true;
       void (async()=>{
-        if(await bridge.back(panel?.view?.id??(home?activeHomeApp:current)?.id))return;
+        if(await bridge.back((home?activeHomeApp:current)?.id))return;
         if(dismissLayer()||modal||setup)return;
-        if(panel)change(panel.id,'close',panel.view);
-        else if(home)setHomePresentation(null);
+        if(home)setHomePresentation(null);
         else {setHomePresentation(null);selectWorld(null)}
       })().finally(()=>{backing.current=false});
     };
@@ -798,7 +798,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       {(!!templateInfo?.requestedGrants.length||!!creationPermissions.length||!!creationProfiles.length) && <label className="template-approval"><span>{tr('Allow the listed permissions in this World')}</span><input className="manage-switch" type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} /></label>}
       </div>
       {error && <Status error>{tr(error)}</Status>}<footer><Button disabled={busy} onClick={closeCreate}>{tr('Cancel')}</Button><Button type="submit" className="primary" disabled={busy || uploadBusy || !worldName.trim() || (template!=='blank'&&(!templateInfo || !accessReady || ((!!templateInfo.requestedGrants.length || !!creationPermissions.length||!!creationProfiles.length) && !approved)))}>{tr('Create world')}</Button></footer></form>;
-  const controls = <><UpdateIndicator bridge={bridge} views={views}/><WorldActions power={selected&&!home?()=>void setWorldActive(selected):undefined} pending={busy} hostTools={selectedWorld?worldTools.map(({view})=>({...toolLabel(view),open:()=>openTool(view,selectedWorld)})):[]} bridge={bridge} world={home ? null : selected ?? null} reviewDelete={reviewDelete} reviewed={()=>deletePrompt(null)} settings={()=>selectedWorld?manage(selectedWorld):globalSettings&&openApp(globalSettings)} refresh={refresh} deleted={removeWorld} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} /></>;
+  const controls = <WorldActions headerActions={<UpdateIndicator bridge={bridge} views={views}/>} menu={menu} setMenu={setMenu} power={selected&&!home?()=>void setWorldActive(selected):undefined} pending={busy} hostTools={selectedWorld?worldTools.map(({view})=>({...toolLabel(view),open:()=>openTool(view,selectedWorld)})):[]} bridge={bridge} world={home ? null : selected ?? null} reviewDelete={reviewDelete} reviewed={()=>deletePrompt(null)} settings={()=>selectedWorld?manage(selectedWorld):globalSettings&&openApp(globalSettings)} refresh={refresh} deleted={removeWorld} stopping={id => setWorlds(rows => rows.map(row => row.worldId === id ? { ...row, pendingActive: false } : row))} fail={failure => setError(errorText(failure))} />;
   return <main className="shell" data-rtw-view="shell">
     <section className="shell-body">
       {ready && home && setup && <Welcome bridge={bridge} profile={profile} steps={extensions.steps} save={updateProfile} finish={finishSetup} />}
@@ -813,7 +813,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
           <button className="global-search" aria-label={tr('Search')} title={tr('Search')+' · Ctrl K'} onClick={()=>{setQuery('');setSearching(true)}}><Icon name="search"/><span>{tr('Search')}</span></button>
           <LaunchControls bridge={bridge}/>
           {bridge.access==='private'&&<button className="icon-button" title={tr('Log out')} onClick={()=>void bridge.logout().then(()=>location.reload())}><Icon name="logout"/></button>}
-          {controls}
+          <UpdateIndicator bridge={bridge} views={views}/>
         </div></header>
         <Surface bridge={bridge} view={activeHomeApp ?? homeRenderer} onFrame={!activeHomeApp && ownsHomeRenderer ? bindHomeTheme : undefined} label={activeHomeApp?.title ?? tr('Home')} state={activeHomeApp&&activeHomeApp.activation===homePresentation?.activation?homePresentation.state:undefined} onClose={activeHomeApp?()=>setHomePresentation(null):undefined}/>
       </section>}
@@ -825,44 +825,20 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
           {managed.active&&selectedView(views,managed.worldId,SETTINGS_RENDERER)&&<Button onClick={()=>{editWorld(null);showScoped({worldId:managed.worldId,state:{scopeTitle:managed.title}})}}><Icon name="settings"/>{tr('Extension settings')}</Button>}
         </WorldDetails>
       </Dialog>}
-      {!home&&<section className={immersive?"world-stage immersive":"world-stage"} data-focused={!!focusedPanel} data-rtw-view="workspace" data-view-title={current?.title}>
-        <header className="world-topbar" hidden={panels.some(p=>!p.view&&!p.hidden&&!p.expanded&&p.side==='popup')}>
-          <div className="world-origin">
-            <button className="icon-button home-button" aria-label={tr('Worlds')} title={tr('Worlds')} onClick={()=>{setHomePresentation(null);selectWorld(null)}}><Icon name="arrow"/></button>
-            <button className="world-title" disabled={!selected} title={tr('World settings')} onClick={()=>selected&&manage(selected.worldId)}>
-              {selected?.cover&&<AssetImage client={bridge.client} reference={selected.cover} viewable={false} alt=""/>}
-              <strong>{selected?.title??tr('World unavailable')}</strong><Icon name="settings" size={16}/>
-            </button>
-            {controls}
-          </div>
-          {sections.length>1&&<nav {...tabGestures} className="world-sections" aria-label={selected?.title}>
-            {tools.map(({view,nav})=><button key={view.id} aria-label={tr(view.title)} title={tr(view.title)} aria-current={(focusedPanel?focusedPanel.view?.id:current?.id)===view.id?'page':undefined}
-              aria-pressed={nav?.presentation==='drawer'?panels.some(p=>p.view&&p.id===view.id&&!p.hidden):undefined}
-              onClick={event=>{
-                if(current?.id===view.id){if(focusedPanel)returnToStage();return;}
-                if(nav?.presentation==='drawer')change(view.id,'toggle',view);
-                else if(nav?.presentation==='dialog')setViewDialog(exactDialog(view,{editor:'true'}));
-                else present(view);
-                event.currentTarget.scrollIntoView({block:'nearest',inline:'nearest'});
-              }}>
-              {nav?<Icon name={nav.icon}/>:<PanelLabel title={tr(view.title)} icon={view.icon} fallback={<Icon name="grid"/>}/>}
-            </button>)}
-          </nav>}
-        </header>
+      {controls}
+      {!home&&<section className="world-host" data-rtw-view="workspace">
         <Notice level="error" message={selected?.lastError??''}/>
-        {current?<Surface bridge={bridge} view={current} state={state} label={current.title} inert={!!focusedPanel?.view} onFrame={attach}
-          onClose={()=>{const other=sections.find(v=>v.id!==current.id);if(other)present(other);else selectWorld(null)}}/>:
+        {current?<Surface bridge={bridge} view={current} state={root?.state} workspace={workspace} label={current.title}
+          onClose={()=>selectWorld(null)}/>:
           <div className="world-empty">
-            {selected?.cover&&<AssetImage client={bridge.client} reference={selected.cover} viewable={false} alt=""/>}
+            {selected&&<h2>{selected.title}</h2>}
             <Status>{tr(!selected?'World unavailable':selected.pendingActive!==null||entry===undefined?'Working…':selected.active?'No active views in this world.':'Not running')}</Status>
             {selected&&selected.pendingActive===null&&<Button className="primary" onClick={()=>selected.active?manage(selected.worldId):void setWorldActive(selected)}>{tr(selected.active?'World settings':'Start World')}</Button>}
+            {selected&&<Button onClick={()=>setMenu(true)}>{tr('Workspace controls')}</Button>}
+            <Button onClick={()=>{setHomePresentation(null);selectWorld(null)}}>{tr('Worlds')}</Button>
           </div>}
-        {panels.map(panel=>panel.view&&
-          <StageDrawer key={panel.id} panel={panel} className="tool-drawer" title={tr(panel.view.title)} titleContent={panelTitle(panel.view)}
-            expand={()=>change(panel.id,'expand',panel.view)} close={()=>change(panel.id,'close',panel.view)}>
-            <Surface bridge={bridge} view={panel.view} label={tr(panel.view.title)} state={panel.state}
-              onClose={()=>change(panel.id,'close',panel.view)}/>
-          </StageDrawer>)}
+        <button type="button" className="host-exit" aria-label={tr('Worlds')} title={tr('Worlds')}
+          onClick={()=>{setHomePresentation(null);selectWorld(null)}}><Icon name="arrow"/></button>
       </section>}
       <Notice message={tr(notice)}/>
       {(disconnected || reconnecting) ? <>
@@ -875,7 +851,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       ) : null}
     </section>
     <Notice level="error" message={!createOpen && !disconnected && !reconnecting && error !== userError('channel-closed') ? tr(error) : ''} />
-    {viewDialog&&<ViewDialog bridge={bridge} view={dialogView} title={tr(viewDialog.title)} titleContent={panelTitle(dialogView)} state={viewDialog.state}
+    {viewDialog&&<ViewDialog bridge={bridge} view={dialogView} title={tr(viewDialog.title)} state={viewDialog.state}
       onClose={()=>setViewDialog(null)} onPresent={canPresent&&dialogView&&dialogView.launchable?()=>{present(dialogView,viewDialog.state);setViewDialog(null)}:undefined}
       />}
     {scopePicker&&<Dialog open title={tr('Manage in')} onClose={()=>pickScope(null)}>

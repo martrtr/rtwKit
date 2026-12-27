@@ -199,7 +199,7 @@ Keep field validation, loading states and recovery instructions next to the rele
 
 Home follows the browser’s preferred languages until a language is selected in **Settings → Appearance**. Worlds inherit that selection and can override it in their own Appearance settings. Explicit choices are stored in the current browser profile for the shell origin. A native host can supply its preferred language list with `setSystemLocaleSource(() => languages)` from `@rintawa/bridge` before mounting the shell. Set the source again when the native language changes. The shell sends the effective language to each connected panel and its nested views. Changing the language updates mounted panels in place.
 
-The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?, parts?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
+The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?, parts?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to Baseline panels and Worlds that opt in.
 
 An optional `material` alongside `theme` supplies `{seed, style, system?}`. A seed is an RGB hex color. Style is Auto, Tonal, Vibrant, Expressive, Neutral or Mono. Choosing a source preserves mode and style. Choosing a style preserves the source. When `system` is true the shell uses an available desktop or Android palette, falling back to the seed. `ui.theme.list` includes `systemPalette` for previews. It contains zero, one or five RGB colors (primary, secondary, tertiary, neutral, neutral variant). Auto style uses all available families. Other styles generate from the primary color. New profiles follow the system by default. On Linux the native browser and manual palette entries publish a temporary RGB hint to the loopback listener. The authenticated shell reads it through `ui.desktop.colors`, including in manually opened tabs. Hints expire after 60 seconds. Headless mode and direct CLI runs have no native publisher. A manual palette remains fixed.
 
@@ -217,14 +217,76 @@ A theme can change the controls in all connected panels, including nested editor
 
 Other optional design tokens include `slider-fill`, `slider-track`, `slider-radius`, `slider-inner-radius`, `slider-stop-size`, `handle-radius`, `switch-track`, `switch-fill`, `switch-thumb`, `switch-thumb-on`, `switch-radius`, `check-size`, `check-radius`, `check-fill`, `font-mono`, `scrollbar-width`, `rail-scrollbar-width` and `scrollbar-color`. Specify dimensions in px, em or rem. Scrollbar tokens use the corresponding browser CSS properties.
 
+### World surfaces
+
+For a standalone interface, set the template's `entry` to your World UI
+component and omit the renderer. Your document fills the viewport. The
+entry can be non-launchable. Without an explicit entry, a single launchable
+view can serve as the surface. Ambiguous choices leave the recovery
+controls available. Use `client.openView` for a same-World handoff and
+`await client.returnHome()` on your own return button. Returning leaves the
+World running. The trusted web host retains a left-edge escape button,
+Android Back fallback and permission review even when a view disconnects.
+
+For a composite interface, select one provider of
+`rintawa.ui.world.renderer@1` in the World's preferred providers. Declare
+it in the web bundle descriptor.
+
+```toml
+entry = "web/index.html"
+title = "Workspace"
+world-only = true
+launchable = false
+
+[[provides]]
+id = "rintawa.ui.world.renderer"
+version = 1
+```
+
+Only the selected renderer receives `client.workspace`. Subscribe with
+`client.onWorkspace(({entry, title, cover}) => ...)` for the initial metadata
+and updates. The entry identifies the primary content by instance and
+component. Discover live views using `client.views()` and handle same-World
+presentation requests using `client.onOpenView((view, request) => ...)`.
+Presentation state is visible to the renderer. Keep secrets out of it.
+Both subscriptions return cleanup functions. Save drafts before replacing
+a view. The host checks the scope and current activation on each mount.
+
+`client.mountView(view, element, state, onClosed, onMessage, placement)`
+keeps each view in a separate sandbox. Pass an optional `placement.close`
+handler for child close requests. For one background stage, supply
+`placement.stage(id, action)` for its menu requests. Send that mount
+`layout({left, right, panels}, foreground, inert)` to position the content
+and assign local menus. The foreground lists up to 32 rounded rectangles
+in renderer CSS pixels with numeric `x`, `y`, `width`, `height` and `radius`.
+These regions receive renderer input above the stage. Use `null` and
+`inert: true` while covering the stage with a modal. Close each mount
+when its slot is retired. See [World UI](../packages/world-ui/src/main.tsx)
+for the Text Roleplay implementation.
+
+A World uses independent default tokens unless its root publishes one
+`rintawa/ui/appearance/v1` offer. Text Roleplay opts in to the current
+Baseline theme, including its palette and design tokens.
+
+```toml
+[[offers]]
+point = "rintawa/ui/appearance/v1"
+payload = '{"id":"workspace","inherit":true}'
+```
+
+Use `"inherit":false` for a custom theme. Optional `theme` fields accept
+the same mode, palette, design and parts as `ui.theme.set`. A change of
+mode starts with that mode's defaults. Ambiguous or invalid offers use
+independent defaults. The host distributes the result only to the active
+World. A scene color can temporarily affect the inherited palette.
+Home and permission dialogs keep the system presentation.
+
 ### Orbit and contributed views
 
-Worlds open a single foreground view. A World template can specify an entry
-component of kind `ui`. Once connected, it can hand off with `client.openView`.
-Other launchable views in the same World appear in the section selector.
-Opening World settings through its title leaves the foreground view mounted.
-Use a dialog for temporary work. Treat view state as disposable and save drafts
-before handing off. Orbit does not load or write tab layouts.
+Text Roleplay selects World UI and keeps Narrator as the content entry.
+The renderer places other launchable views in its section selector.
+The title opens Manage through `ui.settings.scope`. The optional
+`ui.world-controls` request opens host actions for the current World.
 
 Put static declarations in a separate TOML file alongside the component
 entry. Append `.offers.toml` to its full name. For example, the declarations
@@ -336,6 +398,7 @@ World resolves its own identities, selections and permissions.
 | Point | Placement |
 | --- | --- |
 | `rintawa/ui/navigation/v1` | Global or World navigation |
+| `rintawa/ui/appearance/v1` | Theme and palette policy of the active World root |
 | `rintawa/chat/scenes/v1` | Scene control with a mounted World view and optional `conversationId` in initial state |
 | `rintawa/ui/setup/steps/v1` | Optional first-run step after profile |
 | `rintawa/ui/settings/sections/v1` | Searchable settings section in its scope |
@@ -417,7 +480,7 @@ for navigation, assistive technology and fallback if decoding fails.
 For a `StageDrawer` or `Dialog` that you render yourself, pass your own
 React element in `titleContent` alongside the accessible string `title`.
 
-Use `stage` for a full-viewport surface with the shell controls overlaid,
+Use `stage` for a full-viewport surface with the World renderer controls overlaid,
 `drawer` for a side panel or `dialog` for a centered window. Auxiliary views
 preserve the foreground view even when it has no stage declaration. On wide screens the first drawer
 opens on the right, the second on the left and a third in a modal. A narrow
@@ -527,7 +590,7 @@ before the authentication fragment to bypass the saved renderer for that load.
 The selected renderer can request `ui.open-world`, `ui.configure-world` or
 `ui.review-delete-world` with `{worldId}`, and `ui.create-world` to open the chooser.
 World listing and asset reads require their usual runtime permissions.
-The shell retains control of navigation, confirmation dialogs and grants.
+The shell retains control of Home navigation, confirmation dialogs and grants.
 
 ### Local profile
 

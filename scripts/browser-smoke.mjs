@@ -209,7 +209,7 @@ try {
     for(const context of darkPanels){
       await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="dark"&&getComputedStyle(document.body).backgroundColor==="rgb(21, 18, 34)"',context),'new Probe document is dark');
     }
-    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".world-stage iframe")].every(f=>f.style.visibility!=="hidden")'),'themed frames revealed');
+    await eventually(()=>cdp.evaluate('[...document.querySelectorAll(".world-host iframe")].every(f=>f.style.visibility!=="hidden")'),'themed frames revealed');
     await cdp.openSettingsSection('Appearance','general');
     const nested=await eventually(async()=> (await cdp.panelContexts('#settings-theme'))[0],'new nested Appearance');
     await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="dark"&&document.documentElement.style.getPropertyValue("--rtw-radius-dialog")==="32px"',nested),'nested appearance received same presentation');

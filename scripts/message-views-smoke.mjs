@@ -118,7 +118,7 @@ const rpc=await connect(),admin=(method,args={})=>rpc("ROOT",method,args);
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:400,height:900,deviceScaleFactor:1,mobile:false});
  await cdp.call('Page.bringToFront');
  await cdp.call('Emulation.setFocusEmulationEnabled',{enabled:true});
- await cdp.evaluate("document.querySelector('.world-stage iframe').focus()",undefined,true);
+ await cdp.evaluate("document.querySelector('.world-host .rtw-view-slot iframe').focus()",undefined,true);
  await eventually(()=>cdp.evaluate(`(()=>{const b=document.querySelector('button[aria-label="Close Message inspector"]');if(!b)return false;b.blur();b.focus();return document.hasFocus()&&document.activeElement===b;})()`,panel),'keyboard close focus');
  await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',text:'\r',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await count(0);checks.push('close receives keyboard focus and Enter closes it at narrow width');
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1280,height:2200,deviceScaleFactor:1,mobile:false});

@@ -1,0 +1,8 @@
+entry = "web/index.html"
+title = "World UI"
+world-only = true
+launchable = false
+
+[[provides]]
+id = "rintawa.ui.world.renderer"
+version = 1

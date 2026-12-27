@@ -419,6 +419,7 @@ secret-read = ["keep.*", "exact.key", "new.*"]
                 return destination
 
             current_stock = dict(stock, components=stock['components'] + [
+                {'slot': 'world-ui', 'packageId': 'rintawa.rtwkit.world-ui', 'enabled': True},
                 {'slot': 'translator', 'packageId': 'rintawa.rtwkit.translator', 'enabled': True}])
             current = template(current_stock, b'current')
             superseded = template(stock, b'older')

@@ -33,9 +33,12 @@ export class CDP {
   async body(context) { return this.evaluate('document.body?.innerText ?? ""', context); }
   async click(text, context) {
     if(!context && text==='New World' && !await this.evaluate('!!document.querySelector("dialog:modal")')) await this.click('Search');
-    if(!context&&['Start World','Stop World'].includes(text)
+    if(!context&&text==='Stop World'
       && !await this.evaluate('!!document.querySelector("dialog:modal,dialog:modal .workspace-menu")'))await this.click('Workspace controls');
     if(!context&&text==='Home')text='Worlds';
+    if(!context&&['Worlds','Workspace controls','World settings'].includes(text)&&await this.evaluate('!!document.querySelector(".world-host")&&!document.querySelector("dialog:modal")')){
+      context=(await this.panelContexts('.world-stage'))[0];
+    }
     return eventually(() => this.evaluate(`(() => { const scope = [...document.querySelectorAll('dialog:modal')].at(-1) ?? document; const button = [...scope.querySelectorAll('button')].find(b => !b.disabled && b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden' && (b.getAttribute('aria-label') === ${JSON.stringify(text)} || b.title === ${JSON.stringify(text)} || b.textContent.trim() === ${JSON.stringify(text)})); if (!button) return false; button.click(); return true; })()`, context, true), `visible enabled button ${text}`); }
   async chooseTemplate(digest) {
     await eventually(()=>this.evaluate(`(()=>{
@@ -88,13 +91,14 @@ export class CDP {
       const chat=await eventually(async()=>(await this.panelContexts('.chat'))[0],'Chat');
       return this.evaluate('document.querySelector(".scene-tool").click()',chat,true);
     }
+    const workspace=await eventually(async()=>(await this.panelContexts('.world-stage'))[0],'world renderer');
     return eventually(()=>this.evaluate(`(()=>{
       const title=${JSON.stringify(title)};
       if(document.querySelector('.world-stage')?.dataset.viewTitle===title)return true;
       const item=[...document.querySelectorAll('.world-sections button')].find(b=>b.title===title);
       if(!item||item.disabled)return false;
       item.click();return true;
-    })()`,undefined,true),'open World view '+title,30000);
+    })()`,workspace,true),'open World view '+title,30000);
   }
 
   // Concurrent-read tests mount independent clients through the real SDK.
@@ -122,7 +126,7 @@ export class CDP {
   async waitShell() {
     return eventually(()=>this.evaluate(`(()=>{
       document.querySelector('.welcome header button')?.click();
-      return !!document.querySelector('.world-stage,.home-page');
+      return !!document.querySelector('.world-host,.home-page');
     })()`,undefined,true),'shell ready');
   }
   async setInput(selector, value, context) { return this.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('input unavailable');const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`, context); }
@@ -134,7 +138,7 @@ export class CDP {
   async openWorld(name) {
     const frame=await eventually(async()=> (await this.panelContexts('.home-content'))[0],'world graph');
     await this.click(`Open world ${name}`,frame);
-    await eventually(()=>this.evaluate('!!document.querySelector(".world-stage")'),'World opened');
+    await eventually(()=>this.evaluate('!!document.querySelector(".world-host")'),'World opened');
   }
   async selectConversation(title, context) {
     await eventually(() => this.evaluate(`(() => { const toggle=document.querySelector('button[aria-label="Toggle conversations"]'); if(!toggle||toggle.disabled)return false; if(toggle.getAttribute('aria-expanded')!=='true'){toggle.click();return false;} const button=[...document.querySelectorAll('.channel-list button')].find(button=>button.querySelector('b')?.textContent.trim()===${JSON.stringify(title)}&&!button.disabled&&button.getClientRects().length); if(!button)return false;button.click();return true; })()`,context,true), `conversation ${title}`,45000);
@@ -142,7 +146,9 @@ export class CDP {
   async openConversationDialog(context) { if (await this.evaluate('!document.querySelector(".chat-drawer.right[open]")', context)) await this.click('Toggle conversations', context); await this.click('New scene', context); await eventually(() => this.evaluate('!!document.querySelector(\'dialog:modal #new-title\')', context), 'new conversation dialog'); }
 
   async waitText(text, context) {
-    if(!context&&['Start World','Stop World'].includes(text))return eventually(()=>this.evaluate(`document.querySelector('.world-power:not(:disabled)')?.getAttribute('aria-label')===${JSON.stringify(text)}`),text);
+    if(!context&&text==='Stop World')return eventually(async()=>
+      !!(await this.panelContexts('.world-topbar button[aria-label="Workspace controls"]'))[0],text);
+    if(!context&&text==='Start World')return eventually(()=>this.evaluate(`[...document.querySelectorAll('.world-host .world-empty button:enabled')].some(b=>b.textContent==='Start World')`),text);
     return eventually(async () => (await this.body(context)).includes(text), `text ${text}`); }
   async panelContexts(selector = "canvas") {
     const result = [];

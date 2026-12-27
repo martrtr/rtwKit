@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const slug = process.argv[2];
-if (!['web-ui', 'chat', 'character', 'ai-provider', 'settings-ui', 'package-manager', 'studio', 'world-atlas', 'memory', 'scenes', 'narrator', 'translator', 'execution'].includes(slug)) throw new Error('Unknown web package');
+if (!['web-ui', 'world-ui', 'chat', 'character', 'ai-provider', 'settings-ui', 'package-manager', 'studio', 'world-atlas', 'memory', 'scenes', 'narrator', 'translator', 'execution'].includes(slug)) throw new Error('Unknown web package');
 const root = resolve(import.meta.dirname, '..');
 const target = resolve(root, 'packages', slug, 'build/rtw');
 await rm(target, { recursive: true, force: true });
@@ -57,6 +57,7 @@ resources=["palette.toml"]
 }
 const extraFiles = {
   'web-ui': ['home-bundle.toml', 'settings-bundle.toml'],
+  'world-ui': ['world-portability.json'],
   'settings-ui': ['appearance-bundle.toml', 'world-portability.json'],
   'package-manager': ['hub-bundle.toml', 'settings-bundle.toml', 'storage-bundle.toml', 'recovery-roles.toml'],
 };

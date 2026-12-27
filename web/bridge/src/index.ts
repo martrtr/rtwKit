@@ -1,3 +1,4 @@
+import {foregroundClip, stageLayout, type Region} from './layers.ts';
 export { MAX_CSS_SNIPPET_BYTES, MAX_CSS_SNIPPET_NAME, type CssSnippet, type CssSnippetReply, type CssSnippetRequest } from './css-snippets.ts';
 import { applyTheme, isResolvedTheme, resolveTheme, type Theme, type Palette, type ResolvedTheme } from './theme.ts';
 import { clearPresentedLocale, getLocale, getLocalePreference, normalizeLocale, setPresentedLocale, subscribeLocale } from './locale.ts';
@@ -191,10 +192,29 @@ export class Rpc {
 
 export type StagePanel = {id:string; side:'left'|'right'|'popup'; expanded:boolean; hidden:boolean};
 export type StageAction = 'toggle'|'close'|'expand';
-type StageLayout = {left:number; right:number; panels:StagePanel[]};
-type StageBinding = {color?:(seed:string|null)=>void; change:(id:string,action:StageAction)=>void; layout?:StageLayout};
+export type StageLayout = {left:number; right:number; panels:StagePanel[]};
+export type WorldContext = {title:string;cover?:AssetRef|null;entry:ComponentReference|null};
+export type MountedView = {
+  close:()=>Promise<void>;
+  layout:(layout:StageLayout,foreground:Region[]|null,inert:boolean)=>Promise<void>;
+};
+type Placement = {stage?:(id:string,action:StageAction)=>void;close?:()=>void};
+type Navigation = (view:View, request:OpenViewRequest)=>void;
 
 export class Client {
+  #placements=new Map<string, Placement>();
+  #navigation?: Navigation;
+  onOpenView(handler:Navigation){
+    this.#navigation=handler;
+    return ()=>{if(this.#navigation===handler)this.#navigation=undefined};
+  }
+  present(view:View,request:OpenViewRequest){this.#navigation?.(view,request)}
+  slotAction(slot:string,id?:string,action?:StageAction){
+    const placement=this.#placements.get(slot);
+    if(id&&action)placement?.stage?.(id,action);
+    else placement?.close?.();
+  }
+  async returnHome(){await this.request('ui.return-home')}
   #stagePanels:StagePanel[]=[];
   #stageListeners=new Set<(panels:StagePanel[])=>void>();
   stagePanel(id:string,action:StageAction='toggle'):Promise<unknown>{
@@ -226,7 +246,19 @@ export class Client {
   permissionsChanged(): void { if (!this.#closed) for (const handler of this.#policyListeners) handler(); }
   readonly initialState: ViewState;
   readonly worldId: string | null;
-  constructor(call: Call, initialState: ViewState = {}, worldId: string | null = null) { this.#call = call; this.initialState = initialState; this.worldId = worldId; }
+  #workspace?:WorldContext;
+  #workspaceListeners=new Set<(world:WorldContext)=>void>();
+  get workspace(){return this.#workspace}
+  onWorkspace(listener:(world:WorldContext)=>void){
+    this.#workspaceListeners.add(listener);
+    if(this.#workspace)listener(this.#workspace);
+    return ()=>{this.#workspaceListeners.delete(listener)};
+  }
+  updateWorkspace(value:WorldContext){
+    this.#workspace=value;
+    for(const listener of this.#workspaceListeners)listener(value);
+  }
+  constructor(call: Call, initialState: ViewState = {}, worldId: string | null = null, workspace?: WorldContext) { this.#workspace=workspace; this.#call = call; this.initialState = initialState; this.worldId = worldId; }
   /** Web UI grant only. Copy into a draft, never retain a live link to the local identity. */
   async localProfile(): Promise<{name:string;avatar:File|null}|null> {
     const value=await this.request('ui.profile.read');
@@ -392,7 +424,7 @@ export class Client {
   }
   slotMessage(slot:string,value:ViewState):void { this.#slotMessages.get(slot)?.(value); }
   slotClosed(slot: string): void { this.#slots.get(slot)?.(); this.#slots.delete(slot); }
-  async mountView(view: View, element: HTMLElement, state: ViewState = {}, onClosed: () => void = () => {}, onMessage?: (value:ViewState)=>void): Promise<{ close: () => Promise<void> }> {
+  async mountView(view: View, element: HTMLElement, state: ViewState = {}, onClosed: () => void = () => {}, onMessage?: (value:ViewState)=>void, placement?:Placement): Promise<MountedView> {
     if (!viewState(state)) throw new BridgeError('invalid-request', 'not-started');
     const slot = [...crypto.getRandomValues(new Uint8Array(12))].map(v => v.toString(16).padStart(2, '0')).join('');
     const ancestors: HTMLElement[] = [];
@@ -435,14 +467,34 @@ export class Client {
       });
     };
     const observer = new ResizeObserver(update);
-    const cleanup = () => { if (closed) return; closed = true; observer.disconnect(); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); this.#slots.delete(slot); this.#slotMessages.delete(slot); onClosed(); };
+    // A drawer can change sides without changing size. Follow its placement
+    // without remounting its document or losing edits in the panel.
+    const placementChanges = new MutationObserver(update);
+    const moved=(event:Event)=>{
+      if(event.target instanceof Element && event.target.contains(element))update();
+    };
+    const cleanup = () => { if (closed) return; closed = true; observer.disconnect(); placementChanges.disconnect(); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); window.removeEventListener('animationend',moved,true); window.removeEventListener('transitionend',moved,true); this.#slots.delete(slot); this.#slotMessages.delete(slot); this.#placements.delete(slot); onClosed(); };
     this.#slots.set(slot, cleanup);
     if(onMessage)this.#slotMessages.set(slot,onMessage);
+    if(placement)this.#placements.set(slot,placement);
     try {
-      await this.request('ui.slot.mount', { slot, reference: { instanceId: view.restoreKey.instanceId, componentId: view.restoreKey.componentId, activation: view.activation }, ...geometry(), state });
+      await this.request('ui.slot.mount', { slot, ...(placement?.stage?{stage:true}:{}), ...(placement?.close?{closable:true}:{}), reference: { instanceId: view.restoreKey.instanceId, componentId: view.restoreKey.componentId, activation: view.activation }, ...geometry(), state });
       if (closed || this.#closed) { void closeSlot().catch(() => {}); throw new BridgeError('channel-closed'); }
-      observer.observe(element); for (const parent of ancestors) observer.observe(parent); window.addEventListener('scroll', update, true); window.addEventListener('resize', update);
-      return { close: async () => { cleanup(); await closeSlot(); } };
+      window.addEventListener('animationend',moved,true);
+      window.addEventListener('transitionend',moved,true);
+      for (const node of [element, ...ancestors]) {
+        observer.observe(node);
+        if (node !== document.documentElement)
+          placementChanges.observe(node, { attributes:true, attributeFilter:['class','open','hidden','style'] });
+      }
+      window.addEventListener('scroll', update, true);
+      window.addEventListener('resize', update);
+      return {
+        close:async()=>{cleanup();await closeSlot()},
+        layout:async(layout,foreground,inert)=>{
+          if(!closed)await this.request('ui.slot.layout',{slot,layout,foreground,inert});
+        }
+      };
     } catch (error) { cleanup(); void closeSlot().catch(() => {}); throw error; }
   }
   async declarePolled(point: string): Promise<string> { return handle(await this.request('transport.declare-polled', { point })); }
@@ -574,7 +626,7 @@ export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Pale
         outstanding++;
         try {return await rpc.request(method,args)}
         finally {outstanding--}
-      }, viewState(data.state) ? data.state : {}, typeof data.worldId === 'string' ? data.worldId : null);
+      }, viewState(data.state) ? data.state : {}, typeof data.worldId === 'string' ? data.worldId : null, data.workspace as WorldContext|undefined);
       panelClient=client;
       client.visibilityChanged(data.visible !== false);
       const dispose = () => { client.dispose(); rpc.close(); port.close(); clearPresentedLocale(); };
@@ -607,6 +659,9 @@ export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Pale
             root.style.setProperty('--rtw-panel-' + key, typeof size === 'number' ? size + 'px' : '');
           }
         }
+        else if (record(value) && value.v === 1 && value.type === 'workspace') client.updateWorkspace(value.workspace as WorldContext);
+        else if (record(value) && value.v === 1 && value.type === 'open-view') client.present(value.view as View, value.request as OpenViewRequest);
+        else if (record(value) && value.v === 1 && value.type === 'slot-action') client.slotAction(value.slot as string,value.id as string|undefined,value.action as StageAction|undefined);
         else if (record(value) && value.v === 1 && value.type === 'stage-layout') client.stageLayout(value.layout as StageLayout);
         else if (record(value) && value.v === 1 && value.type === 'permissions-changed') client.permissionsChanged();
         else if (record(value) && value.v === 1 && value.type === 'slot-message' && typeof value.slot === 'string' && viewState(value.state)) client.slotMessage(value.slot,value.state);
@@ -624,9 +679,9 @@ export async function connectPanel(onTheme: (theme: ResolvedTheme, palette: Pale
 }
 
 type Rectangle = { x: number; y: number; width: number; height: number };
-type Slot = { ownerWidth:number; ownerHeight:number; rect: Rectangle; clip?: Rectangle; box: HTMLDivElement; abort: AbortController; close?: () => Promise<void>; frame?: HTMLIFrameElement };
+type Slot = { stage?:boolean; ownerWidth:number; ownerHeight:number; rect: Rectangle; clip?: Rectangle; box: HTMLDivElement; abort: AbortController; close?: () => Promise<void>; frame?: HTMLIFrameElement };
 type MessageHandler = (state:ViewState,reply:(value:ViewState)=>void)=>void;
-type FrameBinding = { onMessage?:MessageHandler; stage?:StageBinding; permissionLifetime?: AbortController; download?: { status: "pending" | "ready" | "failed" }; view: View; state: ViewState; frame: HTMLIFrameElement; channel: string; nonce: string; parent?: FrameBinding; slots: Map<string, Slot>; bootstrap?: ReturnType<typeof setTimeout>; port?: MessagePort; loaded: boolean; used: boolean; closed: boolean; pending: Set<string>; visible?: boolean; visibilityEvents?: boolean; themePending?: number; onClosed: () => void; onCloseRequest?: () => void };
+type FrameBinding = { layout?:StageLayout; onMessage?:MessageHandler; workspace?:WorldContext; permissionLifetime?: AbortController; download?: { status: "pending" | "ready" | "failed" }; view: View; state: ViewState; frame: HTMLIFrameElement; channel: string; nonce: string; parent?: FrameBinding; slots: Map<string, Slot>; bootstrap?: ReturnType<typeof setTimeout>; port?: MessagePort; loaded: boolean; used: boolean; closed: boolean; pending: Set<string>; visible?: boolean; visibilityEvents?: boolean; themePending?: number; onClosed: () => void; onCloseRequest?: () => void };
 export class RootBridge {
   #socket: WebSocket;
   #rpc: Rpc;
@@ -720,19 +775,11 @@ export class RootBridge {
     return !binding.parent || this.#frameVisible(binding.parent);
   }
   #theme: ResolvedTheme = resolveTheme({ mode: 'dark' });
-  // Only the exact mounted foreground frame may reserve space for local menus.
-  attachStage(frame:HTMLIFrameElement,change:StageBinding['change'],color?:StageBinding['color']){
-    const binding=[...this.#frames].find(b=>b.frame===frame&&!b.parent&&!b.closed);
-    if(!binding)throw new BridgeError('unavailable','not-started');
-    const stage:StageBinding={change,color};
-    binding.stage=stage;
-    return {
-      update(layout:StageLayout){
-        stage.layout=layout;
-        binding.port?.postMessage({v:1,type:'stage-layout',layout});
-      },
-      close(){if(binding.stage===stage){delete binding.stage;color?.(null)}},
-    };
+  #worldTheme?:{id:string;theme:ResolvedTheme};
+  #defaultTheme=resolveTheme({mode:'dark'});
+  #themeFor(view:View){
+    if(view.worldId===null)return this.#theme;
+    return view.worldId===this.#worldTheme?.id?this.#worldTheme.theme:this.#defaultTheme;
   }
   #themeRevision = 0;
   #localeStop = subscribeLocale(() => this.#updateLocales());
@@ -885,10 +932,11 @@ export class RootBridge {
     }
     return this.#offers.read(views, ids => this.client.request('ui.offers', {ids}));
   }
-  async mount(targetView: View, container: HTMLElement, {onClosed=()=>{},state={},signal,onCloseRequest,onMessage}:{
+  async mount(targetView: View, container: HTMLElement, {onClosed=()=>{},state={},signal,onCloseRequest,onMessage,workspace}:{
+    workspace?:WorldContext;
     onMessage?:MessageHandler;
     onClosed?:()=>void;state?:ViewState;signal?:AbortSignal;onCloseRequest?:()=>void;
-  } = {}): Promise<{ frame: HTMLIFrameElement; close: () => Promise<void> }> {
+  } = {}): Promise<{ frame: HTMLIFrameElement; close: () => Promise<void>; updateWorkspace:(next:WorldContext)=>void }> {
     let view: View, mounted: { channel: string; url: string };
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw new DOMException('View mount cancelled', 'AbortError');
@@ -916,12 +964,16 @@ export class RootBridge {
       if (target.origin !== location.origin || !target.pathname.startsWith('/bundle/') || !asciiId(mounted.channel)) throw new BridgeError('protocol-error');
       const bytes = crypto.getRandomValues(new Uint8Array(32)); const nonce = encodeBytes(bytes).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
       target.hash = new URLSearchParams({ rtwBridge: nonce }).toString();
-      const frame = document.createElement('iframe'); frame.sandbox.add('allow-scripts'); frame.referrerPolicy = 'no-referrer'; frame.style.visibility = 'hidden'; frame.style.colorScheme = this.#theme.mode; frame.src = target.href;
-      const binding: FrameBinding = { view, state, frame, channel: mounted.channel, nonce, slots: new Map(), loaded: false, used: false, closed: false, pending: new Set(), onClosed, onCloseRequest, onMessage };
+      const frame = document.createElement('iframe'); frame.sandbox.add('allow-scripts'); frame.referrerPolicy = 'no-referrer'; frame.style.visibility = 'hidden'; frame.style.colorScheme = this.#themeFor(view).mode; frame.src = target.href;
+      const binding: FrameBinding = { view, workspace, state, frame, channel: mounted.channel, nonce, slots: new Map(), loaded: false, used: false, closed: false, pending: new Set(), onClosed, onCloseRequest, onMessage };
       binding.bootstrap = setTimeout(() => { if (!binding.used || binding.themePending !== undefined) void this.#release(binding).catch(() => this.disconnect()); }, 5000);
       this.#frames.add(binding); this.#visibilityWatch(); frame.addEventListener('load', () => { if (binding.loaded) void this.#release(binding).catch(() => this.disconnect()); else binding.loaded = true; });
       container.append(frame);
-      return { frame, close: () => this.#release(binding) };
+      return { frame, close: () => this.#release(binding), updateWorkspace:next=>{
+        if(binding.closed||!binding.workspace||binding.workspace===next)return;
+        binding.workspace=next;
+        binding.port?.postMessage({v:1,type:'workspace',workspace:next});
+      }};
     } catch (error) {
       try { await this.#unmountChannel(mounted.channel); } catch { this.disconnect(); }
       throw error;
@@ -957,9 +1009,9 @@ export class RootBridge {
       ).finally(() => binding.pending.delete(id));
     };
     ports.port1.onmessageerror = () => { void this.#release(binding).catch(() => this.disconnect()); }; ports.port1.start();
-    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), updateReview: !!this.#intent, theme: this.#theme, themeRevision: this.#themeRevision, worldId: binding.view.worldId, locale: getLocale(binding.view.worldId), localePreference: getLocalePreference(binding.view.worldId) }, '*', [ports.port2]);
-    if(binding.stage?.layout)ports.port1.postMessage({v:1,type:'stage-layout',layout:binding.stage.layout});
-    if (data.themeReady !== true) ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#theme });
+    binding.frame.contentWindow.postMessage({ v: 1, type: 'rtw:init', nonce: binding.nonce, state: binding.state, visible: this.#frameVisible(binding), updateReview: !!this.#intent, workspace:binding.workspace, theme: this.#themeFor(binding.view), themeRevision: this.#themeRevision, worldId: binding.view.worldId, locale: getLocale(binding.view.worldId), localePreference: getLocalePreference(binding.view.worldId) }, '*', [ports.port2]);
+    if(binding.layout)ports.port1.postMessage({v:1,type:'stage-layout',layout:binding.layout});
+    if (data.themeReady !== true) ports.port1.postMessage({ v: 1, type: 'theme', theme: this.#themeFor(binding.view) });
   }
   // Downloads remain bound to the requesting frame's asset-read authority.
   // The root owns the file save operation; no iframe gains download/navigation permissions.
@@ -1012,18 +1064,32 @@ export class RootBridge {
       }
       return null;
     }
-    if(method==='ui.stage-color'){
-      if(!binding.stage?.color||binding.closed||!this.#frameVisible(binding)||
-        (args.seed!==null&&(typeof args.seed!=='string'||!/^#[\da-f]{6}$/i.test(args.seed))))
+    if(method==='ui.slot.layout'){
+      const slot=typeof args.slot==='string'&&binding.slots.get(args.slot);
+      const clip=foregroundClip(args.foreground);
+      if(!slot||!slot.stage||!slot.frame||binding.closed||clip===null||!stageLayout(args.layout)||typeof args.inert!=='boolean')
         throw new BridgeError('invalid-request','not-started');
-      binding.stage.color(args.seed);
+      binding.frame.style.clipPath=clip;
+      slot.box.inert=args.inert;
+      const child=[...this.#frames].find(b=>b.frame===slot.frame);
+      if(!child||child.closed)throw new BridgeError('channel-closed','not-started');
+      child.port?.postMessage({v:1,type:'stage-layout',layout:args.layout});
+      child.layout=args.layout;
       return null;
     }
-    if(method==='ui.stage-panel'){
+    if(method==='ui.stage-color'||method==='ui.stage-panel'){
+      const owner=binding.parent;
+      const slot=owner&&[...owner.slots].find(([,s])=>s.stage&&s.frame===binding.frame);
+      if(!slot||binding.closed||!this.#frameVisible(binding))throw new BridgeError('unavailable','not-started');
+      if(method==='ui.stage-color'){
+        if(!this.#intent||(args.seed!==null&&(typeof args.seed!=='string'||!/^#[\da-f]{6}$/i.test(args.seed))))
+          throw new BridgeError('invalid-request','not-started');
+        return this.#intent(method,args,binding.view,()=>!binding.closed&&this.#frameVisible(binding));
+      }
       const {id,action}=args;
-      if(!binding.stage||binding.closed||!this.#frameVisible(binding)||typeof id!=='string'||!id||id.length>256
-        ||(action!=='toggle'&&action!=='close'&&action!=='expand'))throw new BridgeError('invalid-request','not-started');
-      binding.stage.change(id,action);
+      if(typeof id!=='string'||!id||id.length>256||!['toggle','close','expand'].includes(String(action))||typeof action!=='string')
+        throw new BridgeError('invalid-request','not-started');
+      owner.port?.postMessage({v:1,type:'slot-action',slot:slot[0],id,action});
       return null;
     }
     if (method==='ui.notice'||method.startsWith('ui.cache.')){
@@ -1067,7 +1133,12 @@ export class RootBridge {
     }
     // Releasing a bound child is idempotent and needs no fresh catalog authority.
     if (method === 'ui.slot.close' || method === 'ui.slot.clear') return this.#slot(binding, method, args, []);
-    if (binding.parent) { await this.list(); if (binding.closed) throw new BridgeError('channel-closed', 'not-started'); }
+    if (method === 'ui.open-view') return this.#openView(binding, args);
+    if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
+    // Geometry never grants access. Child operations share a single fresh catalog read.
+    if (method === 'ui.slot.update' && !binding.closed) return this.#slot(binding, method, args, []);
+    const nested = binding.parent ? await this.list() : undefined;
+    if (binding.closed) throw new BridgeError('channel-closed', 'not-started');
     if(method==='ui.slot.notify'){
       if(Object.keys(args).length!==1 || !viewState(args.state))throw new BridgeError('invalid-request','not-started');
       if(!binding.parent){
@@ -1083,18 +1154,13 @@ export class RootBridge {
       owner.port.postMessage({v:1,type:'slot-message',slot:entry[0],state:args.state});
       return null;
     }
-    if (method === 'ui.open-view') return this.#openView(binding, args);
     if (method === 'ui.close-view') {
-      if (Object.keys(args).length || binding.parent || !binding.onCloseRequest) throw new BridgeError('invalid-request','not-started');
+      if (Object.keys(args).length || !binding.onCloseRequest) throw new BridgeError('invalid-request','not-started');
       setTimeout(()=>{if(!binding.closed)binding.onCloseRequest?.();},0);
       return null;
     }
-    if (method === 'ui.request-permissions') return this.#requestPermissions(binding, args);
-    // Geometry updates can only move an existing slot belonging to this binding.
-    // Activation checks still run on mount and during catalog reconciliation.
-    if (method === 'ui.slot.update' && !binding.closed) return this.#slot(binding, method, args, []);
-    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.world-power', 'ui.configure-world', 'ui.review-delete-world', 'ui.profile.read', 'ui.profile.edit', 'ui.profile.snapshot', 'ui.profile.setup', 'ui.settings.scope', 'ui.theme.list', 'ui.theme.preset', 'ui.theme.select', 'ui.review-update', 'ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set', 'ui.web-runtime.settings', 'ui.web-runtime.apply'].includes(method)) {
-      const catalog = await this.list();
+    if (method === 'ui.views' || method.startsWith('ui.slot.') || ['ui.return-home', 'ui.world-controls', 'ui.world-power', 'ui.configure-world', 'ui.review-delete-world', 'ui.profile.read', 'ui.profile.edit', 'ui.profile.snapshot', 'ui.profile.setup', 'ui.settings.scope', 'ui.theme.list', 'ui.theme.preset', 'ui.theme.select', 'ui.review-update', 'ui.open-world', 'ui.create-world', 'ui.theme.set', 'ui.css-snippets', 'ui.locale.set', 'ui.world-cover.set', 'ui.web-runtime.settings', 'ui.web-runtime.apply'].includes(method)) {
+      const catalog = nested ?? await this.list();
       const source = catalog.find(v => v.id === binding.view.id && v.activation === binding.view.activation);
       if (binding.closed || !source) throw new BridgeError('unavailable', 'not-started');
       if ((method === 'ui.review-update' || method === 'ui.theme.preset' || method === 'ui.web-runtime.apply') && !this.#frameVisible(binding)) throw new BridgeError('unavailable','not-started');
@@ -1110,7 +1176,7 @@ export class RootBridge {
   }
   async #slot(binding: FrameBinding, method: string, args: Record<string, unknown>, catalog: View[]): Promise<null> {
     if (method === 'ui.slot.clear' && !Object.keys(args).length) { await Promise.all([...binding.slots.keys()].map(id => this.#closeSlot(binding, id))); return null; }
-    const allowed = method === 'ui.slot.mount' ? ['slot', 'reference', 'rect', 'clip', 'state'] : method === 'ui.slot.update' ? ['slot', 'rect', 'clip'] : method === 'ui.slot.close' ? ['slot'] : [];
+    const allowed = method === 'ui.slot.mount' ? ['slot', 'reference', 'rect', 'clip', 'state', 'stage', 'closable'] : method === 'ui.slot.update' ? ['slot', 'rect', 'clip'] : method === 'ui.slot.close' ? ['slot'] : [];
     if (!allowed.length || Object.keys(args).some(key => !allowed.includes(key)) || !asciiId(args.slot)) throw new BridgeError('invalid-request', 'not-started');
     const id = args.slot;
     if (method === 'ui.slot.close') { await this.#closeSlot(binding, id); return null; }
@@ -1125,17 +1191,38 @@ export class RootBridge {
     if (binding.slots.has(id) || !record(args.reference) || Object.keys(args.reference).sort().join(',') !== 'activation,componentId,instanceId' || !viewState(args.state)) throw new BridgeError('invalid-request', 'not-started');
     const target = catalog.filter(v => v.worldId === binding.view.worldId && v.restoreKey.instanceId === (args.reference as Record<string, unknown>).instanceId && v.restoreKey.componentId === (args.reference as Record<string, unknown>).componentId && v.activation === (args.reference as Record<string, unknown>).activation);
     if (target.length !== 1) throw new BridgeError('unavailable', 'not-started');
+    if(args.stage!==undefined&&(args.stage!==true||!binding.workspace||[...binding.slots.values()].some(item=>item.stage))||
+       args.closable!==undefined&&args.closable!==true)throw new BridgeError('invalid-request','not-started');
+    for(let owner:FrameBinding|undefined=binding;owner;owner=owner.parent){
+      if(owner.view.id===target[0].id)throw new BridgeError('invalid-request','not-started');
+    }
     const host=binding.frame.parentElement;
     if(!host)throw new BridgeError('unavailable','not-started');
     // Root owns both siblings. Keeping the slot inside the originating surface
     // makes its stacking, clipping and visibility identical in every presentation.
     if(getComputedStyle(host).position==='static')host.style.position='relative';
     const box=document.createElement('div');box.className='rtw-view-slot';box.style.cssText='position:absolute;z-index:1;overflow:hidden;display:none;isolation:isolate;';
+    // The compositor paints only its declared foreground regions over the stage.
+    // Both documents remain separate, sandboxed siblings with host-owned ports.
+    if(args.stage){
+      host.style.isolation='isolate';
+      box.style.zIndex='-1';
+    }
     host.append(box);
-    const slot: Slot = { ownerWidth:binding.frame.clientWidth,ownerHeight:binding.frame.clientHeight,rect: geometry, clip: innerClip, box, abort: new AbortController() }; binding.slots.set(id, slot);
+    const slot: Slot = { stage:args.stage===true,ownerWidth:binding.frame.clientWidth,ownerHeight:binding.frame.clientHeight,rect: geometry, clip: innerClip, box, abort: new AbortController() }; binding.slots.set(id, slot);
     this.#scheduleReconcile();
     try {
-      const mounted = await this.mount(target[0],box,{onClosed:()=>{if(binding.slots.get(id)===slot){binding.slots.delete(id);box.remove();binding.port?.postMessage({v:1,type:'slot-closed',slot:id});}},state:args.state,signal:slot.abort.signal});
+      const mounted = await this.mount(target[0],box,{
+        onCloseRequest:args.closable?()=>binding.port?.postMessage({v:1,type:'slot-action',slot:id}):undefined,
+        onClosed:()=>{
+          if(binding.slots.get(id)!==slot)return;
+          binding.slots.delete(id);
+          if(slot.stage)this.#resetStage(binding);
+          box.remove();
+          binding.port?.postMessage({v:1,type:'slot-closed',slot:id});
+        },
+        state:args.state,signal:slot.abort.signal
+      });
       if (binding.closed || binding.slots.get(id) !== slot) { await mounted.close(); throw new BridgeError('channel-closed'); }
       slot.close = mounted.close; slot.frame = mounted.frame;
       const child = [...this.#frames].find(b => b.frame === mounted.frame)!; child.parent = binding;
@@ -1170,8 +1257,13 @@ export class RootBridge {
       left:`${left-anchor.left-host.clientLeft+host.scrollLeft}px`,top:`${top-anchor.top-host.clientTop+host.scrollTop}px`,width:`${width}px`,height:`${height}px`});
     if (slot.frame) Object.assign(slot.frame.style, { position: 'absolute', border: '0', left: `${intended.left - left}px`, top: `${intended.top - top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   }
+  #resetStage(binding:FrameBinding){
+    binding.frame.style.clipPath='';
+    if(!binding.closed)void this.#intent?.('ui.stage-color',{seed:null},binding.view,()=>!binding.closed).catch(()=>{});
+  }
   async #closeSlot(binding: FrameBinding, id: string): Promise<void> {
     const slot = binding.slots.get(id); if (!slot) return;
+    if(slot.stage)this.#resetStage(binding);
     binding.slots.delete(id); slot.abort.abort(); slot.box.remove(); await slot.close?.();
   }
   #scheduleReconcile(): void {
@@ -1188,7 +1280,7 @@ export class RootBridge {
     if (request.components.some(c=>c.builtinAction) && (binding.view.worldId!==null || !this.#frameVisible(binding)))
       throw new BridgeError('permission-denied','not-started');
     const view = resolveView(binding.view.restoreKey, await this.list());
-    if (binding.closed || !view || view.id !== binding.view.id) throw new BridgeError('unavailable', 'not-started');
+    if (binding.closed || !view || view.id !== binding.view.id || view.activation !== binding.view.activation) throw new BridgeError('unavailable', 'not-started');
     binding.permissionLifetime ??= new AbortController();
     if (!this.#permissionRequest(view, request, binding.permissionLifetime.signal)) throw new BridgeError('limit-exceeded', 'not-started');
     return null;
@@ -1197,8 +1289,16 @@ export class RootBridge {
     const request = openViewRequest(args);
     const catalog = await this.list();
     const handler = this.#presentation;
-    if (binding.closed || !handler || (request.presentation === 'dialog' && !this.#frameVisible(binding))) throw new BridgeError('unavailable','not-started');
+    if (binding.closed || (request.presentation === 'dialog' && !this.#frameVisible(binding))) throw new BridgeError('unavailable','not-started');
     const {source,target} = resolveOpenView(binding.view, request, catalog);
+    let root=binding;
+    while(root.parent)root=root.parent;
+    if(root.workspace){
+      if(!root.port||target.id===root.view.id||!this.#frameVisible(binding))throw new BridgeError('unavailable','not-started');
+      setTimeout(()=>{if(!root.closed&&!binding.closed)root.port?.postMessage({v:1,type:'open-view',view:target,request});},0);
+      return null;
+    }
+    if(!handler)throw new BridgeError('unavailable','not-started');
     const present = handler(target, request, source);
     // Reply before opening a presentation can retire/remount the source port.
     setTimeout(() => { if (!binding.closed && this.#presentation === handler) present(); }, 0);
@@ -1228,13 +1328,15 @@ export class RootBridge {
       }
     }
   }
-  theme(theme: Theme | ResolvedTheme): void {
+  theme(theme: Theme | ResolvedTheme, world?:{id:string;theme:ResolvedTheme}): void {
+    this.#worldTheme=world;
     this.#theme = isResolvedTheme(theme) ? theme : resolveTheme(theme);
     applyTheme(this.#theme); this.#themeRevision++;
     for (const binding of this.#frames) {
-      binding.frame.style.colorScheme = this.#theme.mode;
+      const resolved=this.#themeFor(binding.view);
+      binding.frame.style.colorScheme = resolved.mode;
       if (binding.themePending !== undefined) binding.themePending = this.#themeRevision;
-      binding.port?.postMessage({ v: 1, type: 'theme', theme: this.#theme, revision: this.#themeRevision });
+      binding.port?.postMessage({ v: 1, type: 'theme', theme: resolved, revision: this.#themeRevision });
     }
   }
   async logout(): Promise<void> { try { await this.client.request('session.close'); } finally { forgetSession(); this.disconnect(); } }

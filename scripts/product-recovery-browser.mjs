@@ -870,7 +870,8 @@ try{
   if(process.env.RTWKIT_RECOVERY_ATLAS_NAV==='1'){
     assert.ok(!externalCard,'Atlas navigation uses an isolated synthetic fixture');
     assert.equal((await cdp.panelContexts('.world-atlas')).length,0,'Atlas is not yet open');
-    await eventually(()=>cdp.evaluate(`!!document.querySelector('.world-sections button[title="World Atlas"]')`),'Atlas is available in World navigation');
+    const workspace=await panel('.world-stage');
+    await eventually(()=>cdp.evaluate(`!!document.querySelector('.world-sections button[title="World Atlas"]')`,workspace),'Atlas is available in World navigation');
     await cdp.openPanel('World Atlas');
     const atlas=await panel('.world-atlas');
     await cdp.click('New location',atlas);

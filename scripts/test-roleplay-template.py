@@ -84,6 +84,8 @@ class RoleplayTemplateTest(unittest.TestCase):
                     components.append("ui")
                 if slug in ("ai-provider", "execution", "translator"):
                     components.append("settings")
+                if slug == "world-ui":
+                    components = ["workspace"]
                 if slug == "web-runtime":
                     components = ["runtime"]
                 body = [f'id = "{package_id}"', 'version = "0.1.0"']
@@ -129,6 +131,10 @@ class RoleplayTemplateTest(unittest.TestCase):
         for key in ("preferredProviders", "authoritativeProviders"):
             self.assertFalse(any(row["provider"]["slot"] in {"package-manager"} for row in composition[key]))
         selected = {row["contractId"]: row for row in composition["preferredProviders"]}
+        self.assertEqual(selected["rintawa.ui.world.renderer"], {
+            "contractId": "rintawa.ui.world.renderer", "contractVersion": 1,
+            "provider": {"slot": "world-ui", "componentId": "workspace"}})
+        self.assertNotIn("web-ui", slots)
         self.assertEqual(selected["rintawa.roleplay.workflow"], {
             "contractId": "rintawa.roleplay.workflow", "contractVersion": 2,
             "provider": {"slot": "narrator", "componentId": "backend"}})

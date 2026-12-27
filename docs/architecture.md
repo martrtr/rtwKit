@@ -7,7 +7,9 @@ Each package is built and distributed as an immutable RTW.
 ```mermaid
 flowchart TB
     subgraph Browser[Browser]
-        Shell[Web shell] --> Panels[Isolated feature panels]
+        Shell[Trusted web shell] --> Home[Baseline Home]
+        Shell -->|World entry or selected renderer| World[World surface]
+        World --> Panels[Isolated feature panels]
     end
     Panels <-->|requests / replies| Bridge[Web runtime and bridge]
     Bridge <-->|scoped transport| Owners[Character · Chat · Scenes · Atlas · Memory]
@@ -21,7 +23,7 @@ flowchart TB
     classDef ui fill:#f3e8ff,stroke:#9333ea,color:#3b0764
     classDef execution fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef data fill:#dcfce7,stroke:#16a34a,color:#14532d
-    class Shell,Panels,Bridge ui
+    class Shell,Home,World,Panels,Bridge ui
     class Runner,Policy,AI execution
     class DB data
     click Runner "../packages/execution/src/runner.rs"
@@ -34,7 +36,8 @@ flowchart TB
 | Package | Responsibility | Code |
 | --- | --- | --- |
 | web-runtime | Hosted web target, HTTP/session and bridge | [runtime](../packages/web-runtime) |
-| web-ui | Shell, isolated panels and layout | [shell](../packages/web-ui/src) |
+| web-ui | Home, session host, emergency return and trusted dialogs | [shell](../packages/web-ui/src) |
+| world-ui | Text Roleplay's World renderer, navigation and panel layout | [workspace](../packages/world-ui/src) |
 | settings-ui / package-manager | Settings contributions and package configuration | [settings](../packages/settings-ui), [packages](../packages/package-manager) |
 | events / initiative | Optional external observations, independent watches and bounded autonomous dialogue | [adapter contract](../packages/events/README.md), [scheduler](../packages/initiative/src/lib.rs) |
 | execution | Bounded execution runner | [runner](../packages/execution), [protocol](../crates/execution-contracts/src/protocol.rs) |

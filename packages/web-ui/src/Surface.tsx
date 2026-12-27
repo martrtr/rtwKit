@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { type RootBridge, type View, type ViewState } from '@rintawa/bridge';
+import { type RootBridge, type View, type ViewState, type WorldContext } from '@rintawa/bridge';
 import { Button, Dialog, Icon, userError } from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 
 /** An exact UI binding, independent of Home, world navigation or modal chrome. */
-export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFrame,onMessage}:{onMessage?:(state:ViewState,reply:(value:ViewState)=>void)=>void;bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void;inert?:boolean;onFrame?:(frame:HTMLIFrameElement)=>()=>void}) {
+export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFrame,onMessage,workspace}:{workspace?:WorldContext;onMessage?:(state:ViewState,reply:(value:ViewState)=>void)=>void;bridge:RootBridge;view:View|null;label:string;state?:ViewState;unavailable?:{title:string;description:string};onClose?:()=>void;inert?:boolean;onFrame?:(frame:HTMLIFrameElement)=>()=>void}) {
   useLocale();
   const element=useRef<HTMLDivElement>(null);
   const current=useRef({view,state,onClose,onMessage});current.current={view,state,onClose,onMessage};
+  const context=useRef(workspace);context.current=workspace;
+  const mounted=useRef<Awaited<ReturnType<RootBridge['mount']>>|null>(null);
+  useEffect(()=>{if(workspace)mounted.current?.updateWorkspace(workspace)},[workspace]);
   const [failure,setFailure]=useState('');
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
@@ -15,17 +18,19 @@ export function Surface({bridge,view,label,state,unavailable,onClose,inert,onFra
     if(!view||!element.current)return;
     let disposed=false,mount:{close:()=>Promise<void>}|undefined, unbindFrame: (()=>void)|undefined;
     const abort=new AbortController();
-    bridge.mount(view,element.current,{onMessage:onMessage?(value,reply)=>{if(!disposed)current.current.onMessage?.(value,reply)}:undefined,onClosed:()=>{unbindFrame?.();unbindFrame=undefined;if(!disposed)setFailure('This view closed its channel.');},state,signal:abort.signal,onCloseRequest:onClose?()=>{
+    bridge.mount(view,element.current,{workspace,onMessage:onMessage?(value,reply)=>{if(!disposed)current.current.onMessage?.(value,reply)}:undefined,onClosed:()=>{unbindFrame?.();unbindFrame=undefined;if(!disposed)setFailure('This view closed its channel.');},state,signal:abort.signal,onCloseRequest:onClose?()=>{
       const target=current.current;
       if(!disposed&&target.view?.id===view.id&&target.view.activation===view.activation&&target.state===state)target.onClose?.();
     }:undefined})
       .then(value=>{
         if(disposed)void value.close().catch(()=>{});
-        else { mount=value; unbindFrame=onFrame?.(value.frame); }
+        else { mount=value; mounted.current=value;
+          if(context.current)value.updateWorkspace(context.current);
+          unbindFrame=onFrame?.(value.frame); }
       })
       .catch(error=>{if(!disposed)setFailure(userError(error));});
-    return()=>{disposed=true;unbindFrame?.();abort.abort();void mount?.close().catch(()=>{});};
-  },[bridge,view?.id,view?.activation,state,attempt,!!onClose,onFrame]);
+    return()=>{disposed=true;mounted.current=null;unbindFrame?.();abort.abort();void mount?.close().catch(()=>{});};
+  },[bridge,view?.id,view?.activation,state,attempt,!!onClose,onFrame,!!workspace]);
   return <div className="view-surface" inert={inert}><div ref={element} className="frame-container"/>
     {(!view||failure)&&<div className="view-placeholder">
       <h2>{!view?t(unavailable?.title??'View unavailable'):t('View disconnected')}</h2>
