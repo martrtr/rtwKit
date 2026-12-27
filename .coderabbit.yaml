@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Prioritize actionable correctness findings. Identify the affected callers, the failure scenario, and a focused regression check."
+reviews:
+  profile: chill
+  auto_approvals:
+    enabled: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - '^dev$'
+    auto_pause_after_reviewed_commits: 0
+  path_instructions:
+    - path: 'packages/**'
+      instructions: |
+        Check that extensions remain replaceable through documented contributions
+        and owner contracts. Review optional and missing providers, package build
+        compatibility, and consistency between manifests and runtime behavior.
+    - path: 'web/**'
+      instructions: |
+        Check view isolation, capability checks at the bridge, and cleanup when
+        a view closes or a provider changes. Flag UI regressions on narrow screens.
+    - path: 'wit/**'
+      instructions: |
+        Check that interface revisions agree with Core and that all affected guests
+        are rebuilt and tested against the corresponding Host.
