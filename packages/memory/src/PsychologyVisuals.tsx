@@ -1,6 +1,7 @@
 import { t } from './i18n.ts';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import type {Client} from '@rintawa/bridge';
+import { graphTargets } from '@rintawa/ui/graph';
 import {TargetPicker} from './TargetPicker';
 import { bindPinch, Dialog, Icon, Slider } from '@rintawa/ui';
 
@@ -141,7 +142,27 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
   const edgeKey = (r:GraphRelation) => JSON.stringify([r.sourceId,r.targetId]);
   const active = edges.find(r=>edgeKey(r)===(hover??pinned));
   const topology=JSON.stringify(edges.map(r=>({sourceId:r.sourceId,targetId:r.targetId})));
-  const base=useMemo(()=>layoutRelationships(observer.id,JSON.parse(topology)),[observer.id,topology]);
+  const original=useMemo(()=>layoutRelationships(observer.id,JSON.parse(topology)),[observer.id,topology]);
+  const [layout,setLayout]=useState<{source: typeof original; points: typeof original} | null>(null);
+  useEffect(()=>{
+    if(!client || original.size<2)return;
+    const cancel=new AbortController();
+    const ids=[...original.keys()];
+    const indices=new Map(ids.map((id,index)=>[id,index]));
+    const edges:[number,number][]=[];
+    for(const {sourceId,targetId} of JSON.parse(topology)){
+      const from=indices.get(sourceId), to=indices.get(targetId);
+      if(from!==undefined && to!==undefined)edges.push([from,to]);
+    }
+    const timer=setTimeout(async()=>{
+      const pairs=await graphTargets(client,{width:430,height:290,radii:ids.map(()=>11),edges},cancel.signal);
+      if(!pairs || cancel.signal.aborted || drag.current)return;
+      const points=new Map(ids.map((id,i)=>[id,{x:215+pairs[i][0],y:145+pairs[i][1]}]));
+      setLayout({source:original,points});
+    },80);
+    return ()=>{clearTimeout(timer);cancel.abort();};
+  },[client,original,topology]);
+  const base=layout?.source===original ? layout.points : original;
   const points=positions?.topology===topology?positions.points:base;
   const extent=[...base.values()].reduce((n,p)=>Math.max(n,Math.abs(p.x-215)/154,Math.abs(p.y-145)/92),points.size>1?.52:.4);
   const displayScale=scale/extent;
@@ -267,7 +288,7 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
       <RelationshipEditor client={client} relation={editor==='new'?undefined:editor} excluded={editor==='new'?[observer.id,...excluded,...relationships.map(r=>r.targetId)]:[]} disabled={disabled} onSave={r=>onSave(r,()=>setEditor(null))}/>
     </Dialog>}
     {visibleEdges.length<edges.length&&<small>{t('Filter to inspect more nodes.')}</small>}
-    <svg ref={svg} viewBox="0 0 430 290" role="group" aria-label={world?t('World relationship network'):t('Personal relationship network')}
+    <svg data-rtw-part="graph" ref={svg} viewBox="0 0 430 290" role="group" aria-label={world?t('World relationship network'):t('Personal relationship network')}
       tabIndex={0} aria-keyshortcuts="Home + - ArrowLeft ArrowRight ArrowUp ArrowDown" onDoubleClick={e=>{if(!(e.target as Element).closest('.graph-node,.graph-edge'))reset();}}
       onKeyDown={e=>{if(e.target!==e.currentTarget)return;
         if(e.key==='Home')reset();else if(e.key==='+'||e.key==='=')zoomBy(1.25);else if(e.key==='-')zoomBy(1/1.25);else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){stopZoom();const amount=e.shiftKey?64:24;setPan(p=>({x:p.x+(e.key==='ArrowLeft'?amount:e.key==='ArrowRight'?-amount:0),y:p.y+(e.key==='ArrowUp'?amount:e.key==='ArrowDown'?-amount:0)}));}else return;
@@ -311,7 +332,7 @@ export function RelationshipGraph({ observer, relationships, incoming, label, on
             </g>
           </g>
         })}
-        {[...points].map(([id,p])=><g key={id} className="graph-node" tabIndex={0} role={canSelect?.(id)?'button':'img'} onKeyDown={e=>{if(canSelect?.(id)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();onSelect?.(id);}}} aria-label={label(id)} onPointerDown={e=>beginDrag(e,id)} onPointerEnter={()=>setHoverNode(id)} onPointerLeave={()=>setHoverNode(null)} onFocus={()=>setHoverNode(id)} onBlur={()=>setHoverNode(null)}>
+        {[...points].map(([id,p])=><g data-rtw-part="graph-node" key={id} className="graph-node" tabIndex={0} role={canSelect?.(id)?'button':'img'} onKeyDown={e=>{if(canSelect?.(id)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();onSelect?.(id);}}} aria-label={label(id)} onPointerDown={e=>beginDrag(e,id)} onPointerEnter={()=>setHoverNode(id)} onPointerLeave={()=>setHoverNode(null)} onFocus={()=>setHoverNode(id)} onBlur={()=>setHoverNode(null)}>
           {!avatar?.(id)&&<circle cx={p.x} cy={p.y} r={11} fill="var(--rtw-raised)" stroke="var(--rtw-muted)" strokeWidth=".6"/>}
           {avatar?.(id)?<foreignObject x={p.x-10} y={p.y-10} width="20" height="20"><div className="graph-avatar">{avatar(id)}</div></foreignObject>:<g className="graph-object-icon" transform={`translate(${p.x-6} ${p.y-6}) scale(.5)`}><Icon name="diamond" size={24}/></g>}
           <circle cx={p.x} cy={p.y} r="12" fill="transparent" pointerEvents="all"/>

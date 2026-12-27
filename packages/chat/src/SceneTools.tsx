@@ -2,20 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { Client, AssetRef } from '@rintawa/bridge';
 import { DomainClient, observeResource } from '@rintawa/domain';
 import { Status } from '@rintawa/ui';
-import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { type ViewContribution } from '@rintawa/ui/contributions';
 import { sceneBackground, sceneActors, sceneMembers, type SceneActor } from './scene-background';
 import { t } from './i18n';
-
-export function useSceneTools(client: Client|null) {
-  const [items,setItems]=useState<ViewContribution[]>([]);
-  useEffect(()=>{
-    if(!client)return;
-    const watch=observeResource({client,read:signal=>viewContributions(client,'rintawa/chat/scenes/v1','title',signal),
-      apply:next=>setItems(next.items),failed:()=>setItems([])});
-    return ()=>watch.close();
-  },[client]);
-  return items;
-}
 
 export function useScenePreview(client:Client|null, id:string|null, background:boolean){
   const [preview,setPreview]=useState<{id:string;art:AssetRef|null;faces:string[];actors:SceneActor[]}>();

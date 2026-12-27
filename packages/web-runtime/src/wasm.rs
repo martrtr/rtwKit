@@ -1186,13 +1186,8 @@ impl State {
                     let size=icon["bytes"].as_str().map_or(usize::MAX, str::len);
                     if size<=icon_budget {icon_budget-=size;true}else{false}
                 });
-                // The global shell cannot query world-scoped transports. Keep metadata
-                // bound to this live view, without forwarding other contributions.
-                let navigation = bound.owner.key.world_id.as_ref().and_then(|_| bundle.descriptor.contributions.iter()
-                    .find(|c| c.point == "rintawa/ui/navigation/v1" && c.payload.len() <= 1024)
-                    .map(|c| &c.payload));
                 json!({
-                    "navigation": navigation,
+                    "hasOffers": !bundle.descriptor.offers.is_empty(),
                     "id": bound.id,
                     "icon": icon,
                     "title": bundle.descriptor.title,
@@ -1203,6 +1198,16 @@ impl State {
                     "restoreKey": bound.owner.key,
                 })
             }).collect::<Vec<_>>())},
+            Call::Offers(ids)=>{
+                let wanted: std::collections::HashSet<_> = ids.iter().collect();
+                json!(self.bundles.values().filter_map(|bundle| {
+                    let bound = bundle.bound.as_ref()?;
+                    wanted.contains(&bound.id).then(||json!({
+                        "id": bound.id, "activation": Handle(bound.owner.activation),
+                        "offers": &bundle.descriptor.offers,
+                    }))
+                }).collect::<Vec<_>>())
+            }
             Call::Mount(id)=> {
                 let bundle=self.bundles.values().find(|b|!b.descriptor.host_shell && b.bound.as_ref().is_some_and(|bound|bound.id==*id)).ok_or_else(||Failure::reject("unavailable"))?;
                 let bound=bundle.bound.as_ref().unwrap();let bound_owner=bound.owner.clone();

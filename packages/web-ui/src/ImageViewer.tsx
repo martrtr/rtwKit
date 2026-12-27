@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import type { Client, ImagePreview } from '@rintawa/bridge';
-import { contributionLabel, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { contributionLabel, contextViews, type ContextView } from '@rintawa/ui/contributions';
 import {bindPinch} from '@rintawa/ui';
 import { t, useLocale } from './i18n.ts';
 import { initialTransform, fitImage, constrainImage, zoomImage, canPanImage } from './image-viewport';
 
 export type ViewerImage = { preview: ImagePreview; source?: Client };
-const point = 'rintawa/ui/image-actions/v1';
+const contextSchema = 'rintawa.asset.ref@1';
 const extensions: Record<string,string> = {'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif','image/avif':'avif'};
 function filename(preview: ImagePreview) {
   const name = (preview.name || 'image').replace(/[\\/:*?"<>|\p{Cc}]/gu,'_').slice(0,230);
@@ -36,7 +36,7 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
   const [dimensions,setDimensions] = useState({width:0,height:0});
   const [viewport,setViewport] = useState({width:0,height:0});
   const [menu,setMenu] = useState<{x:number;y:number}|null>(null);
-  const [actions,setActions] = useState<ViewContribution[]>([]);
+  const [actions,setActions] = useState<ContextView[]>([]);
   const [status,setStatus] = useState('');
   const stage = useRef<HTMLDivElement>(null), img = useRef<HTMLImageElement>(null), menuRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{id:number;x:number;y:number}|null>(null);
@@ -123,7 +123,7 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
   useEffect(()=>{
     if(!menu||!source||!preview.reference)return;
     const stop=new AbortController();setActions([]);
-    void viewContributions(source,point,'label',stop.signal).then(result=>{if(!stop.signal.aborted)setActions(result.items);}).catch(()=>{});
+    void contextViews(source,contextSchema,stop.signal).then(result=>{if(!stop.signal.aborted)setActions(result.items);}).catch(()=>{});
     return ()=>stop.abort();
   },[menu,source,preview.reference]);
   useLayoutEffect(()=>{
@@ -179,7 +179,7 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
       <button role="menuitem" onClick={()=>run(()=>{const link=document.createElement('a');link.href=url;link.download=filename(preview);document.body.append(link);link.click();link.remove();})}>{t('Download image')}</button>
       {actions.map(action=><button role="menuitem" key={action.id} onClick={()=>run(async()=>{
         const ref=preview.reference!;
-        await source!.openView(action.view,{presentation:'panel',state:{digest:ref.digest,size:ref.size,mediaType:ref.mediaType,action:action.id.slice(action.view.id.length+1)}});
+        await source!.openView(action.view,{presentation:'panel',state:{digest:ref.digest,size:ref.size,mediaType:ref.mediaType,action:action.action}});
         onClose();
       })}>{contributionLabel(action)}</button>)}
     </div>}

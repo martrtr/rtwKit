@@ -1,10 +1,12 @@
+import {indexOffers, selectOffer} from '@rintawa/ui/offers';
+import {parseThemePreference} from '@rintawa/bridge';
 import {cacheAction,cached} from './cache';
 import {CacheDialog} from './CacheDialog';
 import {useWorldPanels} from './useWorldPanels';
 import {StageDrawer,useNotify} from '@rintawa/ui';
 import {ProfileAccess} from './ProfileAccess';
-import {useExtensions,rendererKey,rendererSetting,readRenderer} from './Extensions';
-import {type ViewContribution,contributionLabel,contributionMatches,searchTerms,viewContributions} from '@rintawa/ui/contributions';
+import {useExtensions,rendererSetting,readRenderer} from './Extensions';
+import {type ViewContribution,contributionLabel,contributionMatches,searchTerms,collectViews} from '@rintawa/ui/contributions';
 import {loadProfile, readProfile,profileRequests,grantInstalled} from './profile';
 import {ProfileForm} from './ProfileForm';
 import {Welcome,Planet} from './Welcome';
@@ -20,7 +22,7 @@ import { t, useLocale } from './i18n.ts';
 import { WorldActions } from './WorldActions';
 import { WorldDetails, type World } from './WorldSettings';
 import { Surface, ViewDialog } from './Surface';
-import { exactDialog, worldNavigation, worldPresentation, resolveDialog, selectedView, type DialogPresentation } from './presentation';
+import { exactDialog, navigationPlan, worldPresentation, resolveDialog, selectedView, type DialogPresentation } from './presentation';
 
 import { creationAccess, type CreationPermission, type TemplateComponent } from './creation-access';
 import { TemplatePicker } from './TemplatePicker';
@@ -29,7 +31,7 @@ import { inspectUpdate, UpdatePermissions, type UpdateReview } from './UpdatePer
 import { Permissions, permissionLabels } from './Permissions';
 import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
 import {materialPalette,isMaterial,orbit} from '@rintawa/ui/material';
-import { systemPalette, readMaterial, parseThemePreference, readThemePreference, writeThemePreference } from './theme-preference';
+import { systemPalette, readMaterial, readThemePreference, writeThemePreference } from './theme-preference';
 import { cssSnippetIntent } from './css-snippets';
 import { bindHomeTheme } from './home-theme';
 import { PanelLabel } from './PanelLabel';
@@ -56,9 +58,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   const bridgeRef = useRef(bridge); bridgeRef.current = bridge;
   const [worlds, setWorlds] = useState<World[]>([]); const [views, setViews] = useState<View[]>([]); const [selectedWorld, setSelectedWorld] = useState<string | null>(null);
   const [setup,welcome]=useState(false);
-  const extensions=useExtensions(bridge,views,setup,setViews);
+  const extensions=useExtensions(views);
   const [renderer,chooseRenderer]=useState(readRenderer);
-  const custom=extensions.themes.find(item=>rendererKey(item.view)===renderer);
+  const custom=selectOffer(extensions.themes,renderer);
   const rendererRef=useRef(custom);rendererRef.current=custom;
   const choicesRef=useRef(extensions.themes);choicesRef.current=extensions.themes;
   const [profile,updateProfile]=useState(loadProfile);
@@ -249,12 +251,14 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     return result;
   }, []);
   const worldActive=worlds.some(world=>world.worldId===selectedWorld&&world.active&&world.pendingActive!==false);
-  function present(view:View,state?:ViewState){
+  function present(view:View,state?:ViewState,sectionId?:string){
     if(view.worldId!==selectedRef.current)return;
     const route={key:view.restoreKey,activation:view.activation,state};
     if(view.worldId===null){
       const current=routing.current;
-      const section=current.sections.find(s=>s.view.id===view.id&&s.view.activation===view.activation);
+      const candidates=current.sections.filter(s=>s.view.id===view.id&&s.view.activation===view.activation
+        &&(!sectionId||s.id===sectionId));
+      const section=candidates.length===1?candidates[0]:null;
       const manage=selectedView(current.views,null,SETTINGS_RENDERER);
       if(section&&manage){
         const initial={...state,section:section.id};
@@ -460,7 +464,8 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     finally { void refresh().catch(error=>setReadError(error)); }
   };
   useEffect(()=>bridge.onIntent(async(method,args,source,visible)=>{
-    const themed=rendererRef.current?.view;
+    const selectedTheme=rendererRef.current;
+    const themed=selectedTheme?.home ? selectedTheme.view : undefined;
     const provides=(id:string)=>(id==='rintawa.ui.home.renderer'&&themed ? source.id===themed.id&&source.activation===themed.activation : source.provides.some(p=>p.id===id&&p.version===1&&p.selected));
     if(method==='ui.notice'){
       if(!visible()||typeof args.message!=='string'||args.message.length>4096||!['error','warning','info','success'].includes(String(args.level)))
@@ -484,24 +489,27 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       return {...state,quota:quota?.quota};
     }
     if(method==='ui.settings.scope'){
-      if(!visible()||Object.keys(args).length)throw new BridgeError('invalid-request','not-started');
-      const section=routing.current.sections.find(s=>s.view.id===source.id&&s.view.activation===source.activation);
+      if(!visible()||Object.keys(args).some(k=>k!=='offerId')||(args.offerId!==undefined&&typeof args.offerId!=='string'))
+        throw new BridgeError('invalid-request','not-started');
+      const candidates=routing.current.sections.filter(s=>s.view.id===source.id&&s.view.activation===source.activation
+        &&(args.offerId===undefined||s.localId===args.offerId));
+      const section=candidates.length===1?candidates[0]:null;
       if(source.worldId!==null){
         showScoped(null);
         if(selectedRef.current!==null)manage(selectedRef.current);
-      }else if(section){
-        pickScope(section.id.slice(source.id.length+1));
+      }else if(section?.localId){
+        pickScope(section.localId);
       }else throw new BridgeError('unavailable','not-started');
       return null;
     }
     if(method==='ui.profile.read')return readProfile(bridge.client,source,args);
     if(method==='ui.theme.list'&&source.worldId===null&&provides(SETTINGS_RENDERER)){
-      return {systemPalette:systemPalette(),material:readMaterial(),selected:themed?rendererKey(themed):''};
+      return {systemPalette:systemPalette(),material:readMaterial(),selected:selectedTheme?.key??''};
     }
     if(method==='ui.theme.list'||method==='ui.theme.select'){
       if(source.worldId!==null||!provides('rintawa.ui.appearance'))throw new BridgeError('permission-denied','not-started');
-      const items=choicesRef.current.map(item=>({id:rendererKey(item.view),label:contributionLabel(item)}));
-      if(method==='ui.theme.list')return {items,selected:themed?rendererKey(themed):'',systemPalette:systemPalette(),material:readMaterial()};
+      const items=choicesRef.current.map(item=>({id:item.key,label:contributionLabel(item)}));
+      if(method==='ui.theme.list')return {items,selected:selectedTheme?.key??'',systemPalette:systemPalette(),material:readMaterial()};
       if(typeof args.id!=='string'||(args.id!==''&&!items.some(i=>i.id===args.id)))throw new BridgeError('invalid-request','not-started');
       localStorage.setItem(rendererSetting,args.id);chooseRenderer(args.id);return null;
     }
@@ -563,9 +571,9 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       return cssSnippetIntent(args);
     }
     if(method==='ui.theme.preset'){
-      if(source.worldId!==null||!provides(SETTINGS_RENDERER)||themed||typeof args.section!=='string'||typeof args.index!=='number'||!Number.isInteger(args.index))
+      if(source.worldId!==null||!provides(SETTINGS_RENDERER)||selectedTheme||typeof args.section!=='string'||typeof args.index!=='number'||!Number.isInteger(args.index))
         throw new BridgeError('permission-denied','not-started');
-      const {items}=await viewContributions(bridge.client,'rintawa/ui/settings/sections/v1','title',undefined,await bridge.list());
+      const {items}=collectViews(indexOffers(await bridge.list(),null),'rintawa/ui/settings/sections/v1','title');
       const row=items.find(item=>item.id===args.section&&item.view.activation===args.activation&&item.view.worldId===null&&
         item.view.provides.some(p=>p.id==='rintawa.ui.appearance'&&p.version===1&&p.selected));
       const preset=row?.presets?.[args.index];
@@ -651,11 +659,13 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
   };
   const entry=selectedWorld?entryByWorld.get(selectedWorld):undefined;
   const {sections,current,state}=worldPresentation(views,selectedWorld,worldActive,entry,destination);
-  const immersive=worldNavigation(current)?.presentation==='stage';
-  const tools=sections.map(view=>({view,nav:worldNavigation(view)})).sort((a,b)=>(a.nav?.order??1001)-(b.nav?.order??1001));
-  const homeRenderer = custom?.view ?? selectedView(views, null, 'rintawa.ui.home.renderer');
+  const navigation = useMemo(() => navigationPlan(selectedWorld), [selectedWorld]);
+  const byView = useMemo(() => navigation(views), [navigation,views]);
+  const immersive=!!current && byView.get(current.id)?.presentation==='stage';
+  const tools=sections.map(view=>({view,nav:byView.get(view.id)??null})).sort((a,b)=>(a.nav?.order??1001)-(b.nav?.order??1001));
+  const homeRenderer = custom?.home ? custom.view : selectedView(views, null, 'rintawa.ui.home.renderer');
   const home = selectedWorld === null;
-  const ready=loaded&&(!home||extensions.ready);
+  const ready=loaded;
   const homeApps = views.filter(view => view.worldId === null && view.launchable);
   const primary=extensions.navigation.filter(item=>!item.view.provides.some(p=>p.id===SETTINGS_RENDERER&&!p.selected));
   const extra=homeApps.filter(view=>![...primary,...extensions.sections].some(item=>item.view.id===view.id));
@@ -909,10 +919,10 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
         </div>}
         {!!foundViews.length&&<div className="orbit-group">
           {foundViews.map(item=><button className="orbit-row" key={item.id} onClick={()=>{
-            setSearching(false);present(item.view);
+            setSearching(false);present(item.view,undefined,item.id);
           }}>
             <span className="orbit-tile" data-tone={item.icon}><Icon name={item.icon??'grid'}/></span>
-            <span><b>{contributionLabel(item)}</b><small>{extensions.sections.includes(item)?tr('Manage'):tr('Home apps')}
+            <span><b>{contributionLabel(item)}</b><small>{extensions.sections.some(section=>section===item)?tr('Manage'):tr('Home apps')}
               {item.summary&&' · '+contributionLabel(item.summary)}</small></span><Icon name="chevronRight"/>
           </button>)}
         </div>}

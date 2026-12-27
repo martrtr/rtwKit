@@ -104,6 +104,16 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin=`http://127.0.0.1:${server.address().port}`;
 function cli(...args){const command=[core,'--home',home,...args];const r=spawnSync(command[0],command.slice(1),{encoding:'utf8'});assert.equal(r.status,0,`${args[0]}: ${r.stderr}`);return r.stdout;}
 function install(slug,components){const id=/^instance = (.+)$/m.exec(cli('install',join(artifacts,slug+'.rtw')))[1];for(const[component,permissions]of Object.entries(components))for(const permission of permissions)cli('grant-runtime',id,component,permission);return id;}
+async function selectRenderer(frame,label) {
+ await eventually(()=>cdp.evaluate(`(()=>{
+   const control=document.querySelector('.rtw-renderer-picker select');
+   const option=Array.from(control?.options??[]).find(o=>o.text.startsWith(${JSON.stringify(label)}));
+   if(!option)return false;
+   control.value=option.value;
+   control.dispatchEvent(new Event("change",{bubbles:true}));
+   return true;
+ })()`,frame),'select renderer '+label);
+}
 async function connect(){
  await cdp.evaluate(`(async()=>{const ws=new WebSocket('ws://'+location.host+'/bridge');let root,n=0;const pending=new Map();await new Promise((resolve,reject)=>{ws.onopen=()=>ws.send(JSON.stringify({v:1,type:'auth',token:sessionStorage.getItem('rintawa.session')}));ws.onerror=()=>reject(Error('auth'));ws.onmessage=e=>{const v=JSON.parse(e.data);if(v.type==='ready'){root=v.channel;resolve();return;}const p=pending.get(v.id);if(p){pending.delete(v.id);clearTimeout(p.timer);v.ok?p.resolve(v.value):p.reject(Object.assign(Error(v.error.code),{outcome:v.error.outcome}));}};});window.__rpc=(channel,method,args={})=>new Promise((resolve,reject)=>{const id=String(++n),timer=setTimeout(()=>{pending.delete(id);reject(Error('RPC timeout '+method));},30000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({v:1,id,channel:channel==='ROOT'?root:channel,method,args}));});window.__fixtureReplies=new Map();window.__close=()=>ws.close();})()`);
  let sequence=0;
@@ -119,8 +129,8 @@ async function callOnce(channel,point,method,args={}){
    console.log('ADMISSION_RETRY',method,String(error));await pause(50);
   }
  }
- try{let result;await eventually(async()=>{const rows=await rpc(channel,'transport.poll-query',{handle});if(rows===null)return false;if(!rows.length)throw Error('unavailable');assert.equal(rows.length,1,`${method}: exactly one owner reply`);result=JSON.parse(Buffer.from(rows[0],'base64').toString());return true;},method,30000);if(!result.ok)throw Error(result.error.code);return result.value;}
- finally{await rpc(channel,'transport.close-query',{handle}).catch(()=>{});}
+ try{let result;await eventually(async()=>{const rows=await rpc(channel,'transport.poll-query',{handle});if(rows===null)return false;handle=undefined;if(!rows.length)throw Error('unavailable');assert.equal(rows.length,1,`${method}: exactly one owner reply`);result=JSON.parse(Buffer.from(rows[0],'base64').toString());return true;},method,30000);if(!result.ok)throw Error(result.error.code);return result.value;}
+ finally{if(handle!==undefined)await rpc(channel,'transport.close-query',{handle}).catch(()=>{});}
 }
 // A transient read/allocation failure may be observed again. Never repeat begin,
 // configuration or another mutation after its admission became uncertain.
@@ -169,6 +179,7 @@ try{
  install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','world-session-write','runtime-policy-write','asset-read','asset-import'],home:['background-task','world-session-read','asset-read']});
  install('settings-ui',{settings:['background-task'],appearance:['background-task']});
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
+ if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw')install('message-view-fixture',{inspector:['background-task']});
  world=await freshWorld();
  const singleWorld=['RTWKIT_CLASSIC_ONLY','RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
  const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
@@ -184,6 +195,14 @@ try{
  const targets=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();cdp=await CDP.connect(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
  await cdp.call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});for(const method of ['Runtime.enable','Page.enable','Log.enable'])await cdp.call(method);
  cdp.rootFrame=(await cdp.call('Page.navigate',{url:launch})).frameId;await cdp.waitShell();rpc=await connect();admin=(method,args={})=>rpc('ROOT',method,args);
+ if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw'){
+  const homePanel=await eventually(async()=>(await cdp.panelContexts('.home-content'))[0],'Home');
+  await selectRenderer(homePanel,'Test canvas');
+  await eventually(async()=>(await cdp.panelContexts('[data-renderer=canvas]')).length,'isolated canvas');
+  await selectRenderer(homePanel,'Standard');
+  await eventually(()=>cdp.evaluate('!!document.querySelector("#space")',homePanel),'Orbit restored');
+  checks.push('Replace and restore Worlds canvas');
+ }
  const settings=await channel('Ai Provider',null);
  await call(settings,'rintawa/ai-provider/v1','add-connection',{label:'Local fixture',template:'ollama',config:{baseUrl:origin+'/v1',model:'fixture',requiresApiKey:false,maxOutputTokens:256,temperature:0,thinking:false}});
  await admin('world-sessions.set-active',{worldId:world,active:true});
@@ -542,6 +561,31 @@ try{
     }catch{return false;}
   },'stable visible Chat conversation',60000);
   console.log('ATTACHMENTS_UI_READY');
+  if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw'){
+    await cdp.click('Chat settings',frame);
+    await selectRenderer(frame,'Test timeline');
+    await cdp.click('Chat settings',frame);
+    const reader=await eventually(async()=>(await cdp.panelContexts('[data-renderer=timeline]'))[0],'isolated timeline');
+    assert.equal(await cdp.evaluate('JSON.parse(document.querySelector("main").textContent).conversationId',reader),conversationId);
+    assert.ok(await cdp.evaluate('!!document.querySelector(".composer textarea")&&!document.querySelector(".transcript")',frame));
+    await cdp.click('Chat settings',frame);
+    await selectRenderer(frame,'Standard');
+    await cdp.click('Chat settings',frame);
+    await cdp.waitText('Hello Morgan, I am Guide.',frame);
+    checks.push('Replace and restore transcript while keeping the composer and conversation');
+    await cdp.click('Actions for message 1',frame);
+    await cdp.waitText('Message inspector',frame);
+    assert.equal((await cdp.panelContexts('.message-view-fixture')).length,0);
+    await cdp.click('Message inspector',frame);
+    const inspector=await eventually(async()=>(await cdp.panelContexts('.message-view-fixture'))[0],'message inspector opens');
+    const result=await eventually(()=>cdp.evaluate('window.__messageFixture?.message && {text:window.__messageFixture.message.text,state:window.__messageFixture.context}',inspector),'inspector reads the clicked message');
+    assert.equal(result.text,'Hello Morgan, I am Guide.');
+    assert.equal(result.state.action,'inspector');
+    assert.equal(result.state.conversationId,conversationId);
+    await cdp.click('Close Message inspector',frame);
+    await eventually(async()=>!(await cdp.panelContexts('.message-view-fixture')).length,'message inspector closes');
+    checks.push('Message view mounts only on demand and reads the correct entry through the selected Chat');
+  }
   await cdp.evaluate(`(()=>{const input=document.querySelector('.composer input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File(['attachment content'],'notes.txt',{type:'text/plain'}));transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image64)}),c=>c.charCodeAt(0))],'art.png',{type:'image/png'}));transfer.items.add(new File(['invalid PNG'],'broken.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,frame,true);
   await eventually(()=>cdp.evaluate('document.querySelectorAll(".composer-area .attachment").length===3 && !document.querySelector(".composer-area progress")',frame),'three uploaded files',30000);
   await cdp.click('Send',frame);
@@ -725,7 +769,8 @@ try{
   await cdp.call('Emulation.clearDeviceMetricsOverride');
   checks.push('Markdown renders in both themes without horizontal overflow in a narrow window');
   if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw'){
-    await cdp.openSettingsSection('Ai Provider','general');
+    await cdp.openSettings();
+    await cdp.manageSection('AI models');
     const provider=await eventually(async()=>(await cdp.panelContexts('.ai-settings'))[0],'AI provider settings');
     await cdp.click('Add provider',provider);
     await eventually(()=>cdp.evaluate("document.querySelector('.ai-provider-row img[data-image-preview]')?.complete",provider),'provider icon loaded');
@@ -734,9 +779,9 @@ try{
     await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await eventually(()=>cdp.evaluate("!document.querySelector('.image-viewer-popup')"),'provider preview closes');
-    assert.equal(await cdp.evaluate("!!document.querySelector('.ai-provider-picker dialog:modal')",provider),true,'clicking icon did not select provider');
+    assert.equal(await cdp.evaluate("!!document.querySelector('dialog:modal .ai-provider-row')",provider),true,'clicking icon did not select provider');
     await cdp.click('Close dialog',provider);
-    await cdp.click('Close dialog');
+    await cdp.click('Worlds');
     checks.push('AI provider icon opens root preview from sandboxed picker without selecting provider');
     await cdp.click('New World');await cdp.chooseTemplate('blank');
     await eventually(()=>cdp.evaluate("!!document.querySelector('dialog:modal input[accept*=\"image/png\"]')"),'world creation cover input');

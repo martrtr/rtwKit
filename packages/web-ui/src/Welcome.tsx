@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import type {RootBridge} from '@rintawa/bridge';
 import {Button} from '@rintawa/ui';
 import {contributionLabel,type ViewContribution} from '@rintawa/ui/contributions';
@@ -29,11 +29,10 @@ export function Planet(){
   return <div className="profile-planet"><canvas ref={ref} aria-hidden="true"/></div>;
 }
 
-const setupState = { presentedAs: 'setup' };
-
 export function Welcome({bridge,profile,steps,save,finish}:{bridge:RootBridge;profile:LocalProfile|null;steps:ViewContribution[];save:(p:LocalProfile|null)=>void;finish:()=>void}){
   const [step,select]=useState('profile');
   const current=steps.find(s=>s.id===step);
+  const setupState=useMemo(()=>({presentedAs:'setup',offerId:current?.localId??''}),[current?.localId]);
   const index=current?steps.indexOf(current)+1:0;
   const next=()=>steps[index]?select(steps[index].id):finish();
   const labels=[t('Local profile'),...steps.map(item=>contributionLabel(item))];

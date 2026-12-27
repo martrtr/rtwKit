@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changePanels, stagePlacement, exactDialog, resolveDialog, worldNavigation, worldPresentation } from '../src/presentation.ts';
+import { changePanels, stagePlacement, exactDialog, resolveDialog, navigationPlan, worldNavigation, worldPresentation } from '../src/presentation.ts';
 
 const world = 'first-world';
 const contract = 'rintawa.ui.settings.renderer';
@@ -49,12 +49,21 @@ test('a world opens its entry, accepts a handoff, and retires stale or foreign i
 
 test('only bounded active world navigation declarations select a stage, drawer or dialog',()=>{
   const declaration={scope:'world',id:'custom',title:'Custom',icon:'pin',presentation:'stage',order:11};
-  const target={...view(world),navigation:JSON.stringify(declaration)};
+  const offers = data => [{point:'rintawa/ui/navigation/v1',payload:JSON.stringify(data)}];
+  const target={...view(world),offers:offers(declaration)};
+  assert.equal(worldNavigation({...target,offers:[...target.offers,...offers({...declaration,id:'second'})]}),null);
+  const plan=navigationPlan(world);
+  const initial=plan([target]);
+  assert.deepEqual(initial.get(target.id),worldNavigation(target));
+  assert.equal(plan([structuredClone(target)]),initial);
+  assert.equal(plan([{...target,launchable:false}]).get(target.id),null);
+  assert.equal(plan([target,{...target,id:'duplicate'}]).size,0);
+  assert.equal(plan([view(null)]).size,0);
   assert.deepEqual(worldNavigation(target),{icon:'pin',presentation:'stage',order:11});
   assert.equal(worldNavigation({...target,launchable:false}),null);
   assert.equal(worldNavigation({...target,worldId:null}),null);
   for(const invalid of [{order:1.5},{order:1001},{icon:'external.svg'},{presentation:'script'},{scope:'global'}])
-    assert.equal(worldNavigation({...target,navigation:JSON.stringify({...declaration,...invalid})}),null);
+    assert.equal(worldNavigation({...target,offers:offers({...declaration,...invalid})}),null);
 });
 
 test('stage menus and contributed panels share positions and keep separate identities',()=>{

@@ -208,3 +208,4 @@ body .rtw-notifications {top:max(74px,calc(env(safe-area-inset-top) + 64px));max
 .chat-drawer .orbit-tile{overflow:hidden}
 .chat-drawer .orbit-tile img{width:100%;height:100%;object-fit:cover}
 .chat-drawer .chat-preferences label{min-height:50px}
+.timeline-renderer{flex:1;min-height:0;margin-bottom:12px}

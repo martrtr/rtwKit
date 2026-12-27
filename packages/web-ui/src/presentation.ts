@@ -1,4 +1,6 @@
-import { parseUniqueJson, resolveView, type RestoreKey, type StageAction, type StagePanel, type View, type ViewState } from '@rintawa/bridge';
+import {indexOffers, selectOffer, compileFacet} from '@rintawa/ui/offers';
+import {sectionIcons} from '@rintawa/ui/contributions';
+import { resolveView, type RestoreKey, type StageAction, type StagePanel, type View, type ViewState } from '@rintawa/bridge';
 
 type ExactTarget = { kind: 'view'; key: RestoreKey; activation: string };
 export type DialogPresentation = { target: ExactTarget; title: string; state?: ViewState };
@@ -49,17 +51,25 @@ export function worldPresentation(
   return {sections,current,state:live?destination?.state:undefined};
 }
 
-const icons=['usersRound','feather','chat','user','book','pin','grid','world','notes','heart','diamond','settings','branch','smile','bolt','lock','download'] as const;
-type Navigation={icon:typeof icons[number];presentation:'stage'|'drawer'|'dialog';order:number};
-export function worldNavigation(view?:View|null):Navigation|null {
-  if(!view?.worldId||!view.navigation||!view.launchable)return null;
-  try {
-    const data=parseUniqueJson(view.navigation) as Navigation & {scope:string;id:string;title:string};
-    if(data.scope!=='world'||typeof data.id!=='string'||!data.id.trim()||typeof data.title!=='string'||!data.title.trim()
-      ||!Number.isInteger(data.order)||Math.abs(data.order)>1000||!icons.includes(data.icon)
-      ||!['stage','drawer','dialog'].includes(data.presentation))return null;
-    return {icon:data.icon,presentation:data.presentation,order:data.order};
-  } catch {return null;}
+type Navigation={icon:typeof sectionIcons[number];presentation:'stage'|'drawer'|'dialog';order:number};
+export function worldNavigation(view?:View|null, index?:ReturnType<typeof indexOffers>):Navigation|null {
+  if (!view?.worldId || !view.launchable) return null;
+  const bind = index ?? indexOffers([view], view.worldId);
+  const {items} = bind<Navigation>('rintawa/ui/navigation/v1', data => {
+    const icon = sectionIcons.find(name => name === data.icon);
+    const {order, presentation} = data;
+    if (data.scope !== 'world' || typeof data.title !== 'string' || !data.title.trim()
+      || typeof order !== 'number' || !Number.isInteger(order) || Math.abs(order) > 1000 || !icon
+      || (presentation !== 'stage' && presentation !== 'drawer' && presentation !== 'dialog')) return null;
+    return {icon, presentation, order};
+  });
+  return selectOffer(items)?.value ?? null;
+}
+
+export function navigationPlan(worldId: string | null) {
+  return compileFacet(worldId, 'rintawa/ui/navigation/v1',
+    (bind, view) => [view.id, worldNavigation(view, bind)] as const,
+    rows => new Map(rows));
 }
 
 type PanelRequest={id:string;view?:View};

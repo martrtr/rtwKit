@@ -22,7 +22,7 @@ export function MessageRow({ role, index, actions, children }: {
     menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
   }
 
-  return <article className="message" data-role={role} onContextMenu={event => {
+  return <article data-rtw-part={`message message.${role}`} className="message" data-role={role} onContextMenu={event => {
     if (event.shiftKey || window.getSelection()?.toString() ||
         (event.target as Element).closest('a, img, button, input, textarea, select, [contenteditable], [popover]')) return;
     event.preventDefault();

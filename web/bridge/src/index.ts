@@ -1,7 +1,7 @@
 export { MAX_CSS_SNIPPET_BYTES, MAX_CSS_SNIPPET_NAME, type CssSnippet, type CssSnippetReply, type CssSnippetRequest } from './css-snippets.ts';
 import { applyTheme, isResolvedTheme, resolveTheme, type Theme, type Palette, type ResolvedTheme } from './theme.ts';
 import { clearPresentedLocale, getLocale, getLocalePreference, normalizeLocale, setPresentedLocale, subscribeLocale } from './locale.ts';
-export { applyTheme, resolveTheme, type Theme, type Palette, type DesignTokens, type ResolvedTheme } from './theme.ts';
+export { applyTheme, parseThemePreference, resolveTheme, type Theme, type Palette, type DesignTokens, type ResolvedTheme } from './theme.ts';
 export { getLocale, getLocalePreference, normalizeLocale, setActiveLocaleScope, setLocalePreference, setSystemLocaleSource, subscribeLocale, supportedLocales, type Locale } from './locale.ts';
 /** General Rintawa browser transport. A port binds authority; payloads never select it. */
 export type Outcome = 'not-started' | 'unknown';
@@ -12,9 +12,11 @@ export class BridgeError extends Error {
     super(code); this.name = 'BridgeError'; this.code = code; this.outcome = outcome;
   }
 }
+import { OfferCache, type Offer } from './offer-cache.ts';
+export type { Offer } from './offer-cache.ts';
 export type RestoreKey = { worldId: string | null; instanceId: string; componentId: string };
 /** Live component identity and presentation for one activation. */
-export type View = { title: string; icon?: { media: "image/png" | "image/webp"; bytes: string; rendering: "auto" | "pixelated" } | null; launchable: boolean; worldId: string | null; restoreKey: RestoreKey; navigation?: string | null; id: string; activation: string; provides: { id: string; version: number; selected: boolean }[] };
+export type View = { title: string; icon?: { media: "image/png" | "image/webp"; bytes: string; rendering: "auto" | "pixelated" } | null; launchable: boolean; worldId: string | null; restoreKey: RestoreKey; offers?: readonly Offer[]; id: string; activation: string; provides: { id: string; version: number; selected: boolean }[] };
 export type Caller = { instanceId: string; componentId: string; activation: string };
 export type SourcedReply = { provider: Caller; payload: Uint8Array };
 export type InboundQuery = { handle: string; caller: Caller; payload: Uint8Array };
@@ -849,6 +851,7 @@ export class RootBridge {
       socket.addEventListener('message', ready);
     });
   }
+  #offers = new OfferCache();
   #catalogIdle = Promise.resolve();
   #queuedCatalog?: Promise<View[]>;
   list(): Promise<View[]> {
@@ -874,7 +877,7 @@ export class RootBridge {
       }
     }
     for (const binding of this.#frames) if (!views.some(v => v.id === binding.view.id && v.activation === binding.view.activation)) void this.#release(binding).catch(() => this.disconnect());
-    return views;
+    return this.#offers.read(views, ids => this.client.request('ui.offers', {ids}));
   }
   async mount(targetView: View, container: HTMLElement, {onClosed=()=>{},state={},signal,onCloseRequest,onMessage}:{
     onMessage?:MessageHandler;
@@ -1025,7 +1028,7 @@ export class RootBridge {
       if (binding.closed || !this.#frameVisible(binding) || !this.#imagePreview) throw new BridgeError('unavailable','not-started');
       const preview = imagePreview(args);
       const source = new Client((method, args) => binding.closed
-        ? Promise.reject(new BridgeError('channel-closed','not-started')) : this.#callFrame(binding, method, args));
+        ? Promise.reject(new BridgeError('channel-closed','not-started')) : this.#callFrame(binding, method, args), {}, binding.view.worldId);
       this.#imagePreview(preview, source, binding.view);
       return null;
     }

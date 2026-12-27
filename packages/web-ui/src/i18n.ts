@@ -69,6 +69,8 @@ export const messages = catalogFromRows([
   ["Skip all", "Пропустить всё", "Skip all", "Skip all", "Skip all", "Skip all", "Skip all", "Skip all"],
   ["Skip", "Пропустить", "Skip", "Skip", "Skip", "Skip", "Skip", "Skip"],
   ["What should we call you?", "Как вас называть?", "What should we call you?", "What should we call you?", "What should we call you?", "What should we call you?", "What should we call you?", "What should we call you?"],
+  ["View", "Вид", "Ansicht", "Vue", "Vista", "Exibição", "视图", "表示"],
+  ["Standard", "Стандартный", "Standard", "Standard", "Estándar", "Padrão", "标准", "標準"],
   ["Graph", "Граф", "Graph", "Graph", "Graph", "Graph", "Graph", "Graph"],
   ["List", "Список", "List", "List", "List", "List", "List", "List"],
   ["Manage", "Управление", "Manage", "Manage", "Manage", "Manage", "Manage", "Manage"],

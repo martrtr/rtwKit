@@ -19,7 +19,7 @@ with ZipFile(a.artifacts/'web-ui.rtw') as z: files = {n:z.read(n) for n in ('LIC
 files.update({
  'rtw.toml': b'format = 1\ncontent = "rintawa.extension@1"\nentry = "manifest.toml"\n',
  'manifest.toml': b'id = "rintawa.test.message-view"\nname = "Message view fixture"\nversion = "0.1.0"\nsdk = "^0.0"\n[[components]]\nid = "inspector"\nkind = "ui"\ntarget = "rintawa.runtime.web-bundle@2"\nentry = "bundle.toml"\n[components.permissions]\nruntime = ["background-task"]\n',
- 'bundle.toml': b'''entry = "web/index.html"\ntitle = "Message inspector fixture"\nlaunchable = false\n[[contributions]]\npoint = "rintawa/chat/message-views/v1"\npayload = '{"id":"inspector","label":"Message inspector","order":10}'\n[[contributions]]\npoint = "rintawa/ui/image-actions/v1"\npayload = '{"id":"set-background","label":"Set as background (fixture)","order":10}'\n''',
+ 'bundle.toml': b'''entry = "web/index.html"\ntitle = "Message inspector fixture"\nlaunchable = false\n[[offers]]\npoint = "rintawa/ui/context-views/v1"\npayload = '{"context":"rintawa.worlds.canvas@1","id":"canvas","label":"Test canvas","order":10}'\n[[offers]]\npoint = "rintawa/ui/context-views/v1"\npayload = '{"context":"rintawa.chat.timeline@1","id":"timeline","label":"Test timeline","order":10}'\n[[offers]]\npoint = "rintawa/ui/context-views/v1"\npayload = '{"context":"rintawa.chat.entry-ref@1","id":"inspector","label":"Message inspector","order":10}'\n[[offers]]\npoint = "rintawa/ui/context-views/v1"\npayload = '{"context":"rintawa.asset.ref@1","id":"set-background","label":"Set as background (fixture)","order":10}'\n''',
  'web/index.html': b'<!doctype html><meta charset="utf-8"><main class="message-view-fixture">Loading</main><script type="module" src="./fixture.js"></script>',
  'web/bridge.js': Path('web/bridge/dist/index.js').read_bytes(),
  'web/fixture.js': r'''import {connectPanel} from './bridge.js';
@@ -27,12 +27,19 @@ const root=document.querySelector('main');
 try {
  await new Promise(resolve=>setTimeout(resolve,350));
  const client=await connectPanel(); const context=client.initialState;
- if(context.action==='set-background') {
+ if(context.action==='canvas'||context.action==='timeline') {
+  const timeline=context.action==='timeline';
+  if(Object.keys(context).sort().join(',')!==(timeline?'action,conversationId':'action') ||
+     timeline!==!!client.worldId || (timeline&&!context.conversationId))throw Error('invalid renderer state');
+  root.dataset.renderer=context.action;
+  root.textContent=JSON.stringify(context);
+  window.addEventListener('pagehide',()=>client.dispose(),{once:true});
+ } else if(context.action==='set-background') {
   if(Object.keys(context).sort().join(',')!=='action,digest,mediaType,size') throw Error('invalid image context');
   window.__imageFixture=context;root.textContent=JSON.stringify(context);
   window.addEventListener('pagehide',()=>client.dispose(),{once:true});
  } else {
- const keys=['conversationId','entryId','messageId','expectedRevision','conversationRevision','sourceFormat','sourceHeadEntryId'];
+ const keys=['action','conversationId','entryId','messageId','expectedRevision','conversationRevision','sourceFormat','sourceHeadEntryId'];
  if(Object.keys(context).sort().join(',')!==keys.slice().sort().join(',') || keys.some(k=>typeof context[k]!=='string')) throw Error('invalid initial state');
  window.__messageFixture={context,client};
  const {conversationId,entryId,messageId,expectedRevision}=context;

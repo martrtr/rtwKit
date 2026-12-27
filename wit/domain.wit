@@ -13,6 +13,8 @@ world guest-api {
     import runtime-context;
     import transport;
     import world-data;
+    import published-properties;
+    import files;
     import world-registration;
     import world-system-snapshot;
 }

@@ -9,7 +9,7 @@ const sdk=await browserSdk();
 const files={
  'rtw.toml':'format = 1\ncontent = "rintawa.extension@1"\nentry = "manifest.toml"\n',
  'manifest.toml':'id = "rintawa.test.panel-probe"\nname = "Panel Probe"\nversion = "0.1.0"\nsdk = "^0.0"\n[[components]]\nid = "probe"\nkind = "ui"\ntarget = "rintawa.runtime.web-bundle@2"\nentry = "web-bundle.toml"\n[components.permissions]\nruntime = ["background-task"]\n',
- 'web-bundle.toml': 'entry = "web/index.html"\ntitle = "Panel Probe"\n[[contributions]]\npoint = "rintawa/chat/composer-actions/v1"\npayload = \'{"id":"probe","label":"Panel Probe","order":10}\'\n',
+ 'web-bundle.toml': 'entry = "web/index.html"\ntitle = "Panel Probe"\n[[offers]]\npoint = "rintawa/ui/context-views/v1"\npayload = \'{"context":"rintawa.chat.composer@1","id":"probe","label":"Panel Probe","order":10}\'\n',
  'web/index.html':'<!doctype html><html><head><style>body{background:var(--rtw-background,#000);color:var(--rtw-text,#fff)}</style></head><body><h1>Panel Probe</h1><p id="status">Connecting…</p><canvas width="320" height="260"></canvas><button id="ask">Ask contributions</button><pre id="result"></pre><script type="module" src="./main.js"></script></body></html>',
  'web/bridge.js':sdk,
  'web/main.js':`import {connectPanel,BridgeError} from './bridge.js';

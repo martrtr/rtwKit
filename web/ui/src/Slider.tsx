@@ -15,8 +15,8 @@ export function Slider({label,icon,min,max=100,value,disabled,onChange,ends,unit
     <span className="rtw-slider-range">
       <input aria-label={label} type="range" min={min} max={max} value={level} disabled={disabled}
         onChange={event=>onChange(event.target.valueAsNumber)}/>
-      <span className="rtw-slider-track" aria-hidden="true" style={{'--progress':progress+'%'} as CSSProperties}>
-        <span className="rtw-slider-handle"/>
+      <span data-rtw-part="slider.track" className="rtw-slider-track" aria-hidden="true" style={{'--progress':progress+'%'} as CSSProperties}>
+        <span data-rtw-part="slider.handle" className="rtw-slider-handle"/>
       </span>
     </span>
     {ends&&<span className="rtw-slider-ends"><small>{ends[0]}</small><small>{ends[1]}</small></span>}

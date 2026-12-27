@@ -2,7 +2,8 @@
 #![cfg(target_arch = "wasm32")]
 wit_bindgen::generate!({path:"../../wit",world:"guest-api"});
 pub use rintawa::engine::{
-    host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
+    files, host, published_properties, runtime_context, transport, world_data, world_registration,
+    world_system_snapshot,
 };
 pub mod queries;
 
@@ -11,6 +12,8 @@ pub mod domain {
     wit_bindgen::generate!({
         path: "../../wit", world: "domain-plugin",
         with: {
+            "rintawa:engine/files@0.0.2": crate::files,
+            "rintawa:engine/published-properties@0.0.2": crate::published_properties,
             "rintawa:engine/host@0.0.2": crate::host,
             "rintawa:engine/runtime-context@0.0.2": crate::runtime_context,
             "rintawa:engine/transport@0.0.2": crate::transport,

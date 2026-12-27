@@ -27,6 +27,19 @@ rintawa_guest_sdk::domain::export!(Component with_types_in rintawa_guest_sdk::do
 
 For custom authoring worlds or other languages, use the [engine WIT](../wit/engine.wit). Rust custom bindings can reuse SDK imports through wit-bindgen's `with` mapping, as in the [web runtime](../packages/web-runtime/src/wasm.rs).
 
+### Property reads and files
+
+Use `world_registration::set_property_visibility` during registration for
+owner-only fields. Properties default to public. Keep real account information
+separate from shareable game state. A nickname copied into a public character
+record follows that record's visibility. Keep credentials in the secret store.
+
+For another scope, use `published_properties::sources` and pass an approved
+source ID to `read` or `find_properties`. Updates still go through the owner.
+For file access use `files::roots` and paths relative to a granted root.
+Handle cancellation and revoked access. Finish or abort each staged write.
+Discovering a UI offer grants none of these permissions.
+
 ## Calling an inference provider
 
 ```rust
@@ -92,7 +105,7 @@ Keep field validation, loading states and recovery instructions next to the rele
 
 Home follows the browser’s preferred languages until a language is selected in **Settings → Appearance**. Worlds inherit that selection and can override it in their own Appearance settings. Explicit choices are stored in the current browser profile for the shell origin. A native host can supply its preferred language list with `setSystemLocaleSource(() => languages)` from `@rintawa/bridge` before mounting the shell. Set the source again when the native language changes. The shell sends the effective language to each connected panel and its nested views. Changing the language updates mounted panels in place.
 
-The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
+The selected global `rintawa.ui.appearance@1` panel can send `ui.theme.set` with `{theme: {mode, palette?, design?, parts?}}`. Provide a light or dark mode and optional overrides for the built-in color and design tokens. Invalid values are rejected. The shell saves the theme in the browser profile and applies it to connected panels.
 
 An optional `material` alongside `theme` supplies `{seed, style, system?}`. A seed is an RGB hex color. Style is Auto, Tonal, Vibrant, Expressive, Neutral or Mono. Choosing a source preserves mode and style. Choosing a style preserves the source. When `system` is true the shell uses an available desktop or Android palette, falling back to the seed. `ui.theme.list` includes `systemPalette` for previews. It contains zero, one or five RGB colors (primary, secondary, tertiary, neutral, neutral variant). Auto style uses all available families. Other styles generate from the primary color. New profiles follow the system by default. On Linux the native browser and manual palette entries publish a temporary RGB hint to the loopback listener. The authenticated shell reads it through `ui.desktop.colors`, including in manually opened tabs. Hints expire after 60 seconds. Headless mode and direct CLI runs have no native publisher. A manual palette remains fixed.
 
@@ -122,22 +135,104 @@ before handing off. Orbit does not load or write tab layouts.
 Web bundles can publish a view with a static declaration like this one.
 
 ```toml
-[[contributions]]
+[[offers]]
 point = "rintawa/ui/settings/sections/v1"
 payload = '{"icon":"terminal","summary":{"label":"Build local extensions"},"id":"studio","title":"Studio","translations":{"ru":"Студия"},"scope":"global","order":40}'
 ```
 
-The shell resolves the responding instance, component and activation in its
-live catalog. The same descriptor format works for these contribution points.
+The runtime publishes offers in the active catalog. Panels see their scope
+through `client.views()`. The shell sees all active scopes. Include only
+public metadata. The runtime supplies identity and activation.
+
+A bundle can declare 16 entries total across `offers` and `contributions`.
+The serialized offers array is limited to 16 KiB. `contributions` registers
+transport responders and remains the place for install-time permissions.
+Ship the runtime, shell and participating panels together when switching
+from transport descriptions to catalog offers.
+
+### Defining a point outside rtwKit
+
+Agree on a versioned point and payload between the two authors. Use an
+ASCII `id` of 1–64 visible characters, unique per component and point.
+The receiver validates the remaining fields.
+
+```toml
+[[offers]]
+point = "example/editor/tools/v1"
+payload = '{"id":"outline","label":"Outline","format":"plain"}'
+```
+
+```ts
+import { indexOffers, selectOffer } from '@rintawa/ui/offers';
+
+const bind = indexOffers(await client.views(), client.worldId);
+const {items, rejected} = bind('example/editor/tools/v1', data => {
+  if (data.format !== 'plain') return null;
+  if (typeof data.label !== 'string') throw new TypeError('Missing label');
+  return data.label;
+});
+const tool = selectOffer(items, savedKey);
+if (tool) {
+  button.textContent = tool.value;
+  button.onclick = () => client.openView(tool.view, {state:{action:tool.localId}});
+}
+```
+
+Rebuild the index when refreshing the catalog and remove obsolete controls.
+A null result skips an incompatible entry. A thrown decoder error rejects
+only that entry. Duplicate IDs disable all conflicting entries. Results
+are ordered by stable identity, including ties after a stable sort by order.
+`selectOffer(items)` requires exactly one match. With a saved key it returns
+only that match or null. Keys identify a preference and grant no authority.
+Use current views for activation checks, owner commands for mutations and
+`queryPeer` with an attested responder for targeted service calls.
+
+### Reusing a binding plan
+
+Create a plan once per consumer, point and scope. Pass it the latest complete
+catalog when the catalog changes. For example, a third-party editor can pick
+one compatible outline tool without changing Web UI or registering an SDK type.
+
+```ts
+import { compileFacet, selectOffer } from '@rintawa/ui/offers';
+
+const point = 'example/editor/tools/v1';
+const plan = compileFacet(client.worldId, point,
+  bind => bind(point, data => data.format === 'plain' && typeof data.label === 'string' ? data.label : null).items,
+  groups => groups.flat());
+const selected = selectOffer(plan(await client.views()), savedKey);
+```
+
+Keep projection and combination pure. Projection sees one owner and only
+that point's offers. Use the supplied binder to validate untrusted fields.
+Combination receives results in stable owner order and the number of offers
+excluded for duplicate owners. Use `orderedFacet` for additive rows with an
+integer `order`, or `viewFacet` and `contextFacet` from `@rintawa/ui/contributions`
+for standard catalogs. Never mutate the inputs or the cached result.
+
+Each refresh scans the catalog. A changed activation, selected contract,
+presentation metadata or relevant payload invalidates that owner's projection.
+Removals drop out on refresh. An unchanged plan returns the same result object.
+Discard the plan when its scope or decoding rules change. A plan neither
+starts extensions nor grants access. Open a live view or issue a directed
+query at invocation. Only declarations travel with packages. An imported
+World resolves its own identities, selections and permissions.
+
+### Built-in view points
 
 | Point | Placement |
 | --- | --- |
 | `rintawa/ui/navigation/v1` | Global or World navigation |
 | `rintawa/chat/scenes/v1` | Scene control with a mounted World view and optional `conversationId` in initial state |
-| `rintawa/ui/setup/steps/v1` | Optional first-run step between profile and local World import |
+| `rintawa/ui/setup/steps/v1` | Optional first-run step after profile |
 | `rintawa/ui/settings/sections/v1` | Searchable settings section in its scope |
 | `rintawa/ui/system/sections/v1` | Additional editor under System, opened in a dialog with `presentedAs: "system"` |
-| `rintawa/ui/themes/v1` | Selectable global home renderer with optional `theme` tokens |
+| `rintawa/ui/themes/v2` | Global theme tokens or explicit Home renderer |
+| `rintawa/ui/context-views/v1` | View accepting an owner-defined context |
+
+Settings sections and setup steps receive their local ID as
+`initialState.offerId`. A settings view contributing multiple sections
+must pass `{offerId}` to `ui.settings.scope` to disambiguate the source.
 
 Settings sections can publish optional `keywords` such as `["OpenAI","API key","Ключ API"]`.
 Both Manage and global search match words in the title, summary, palette
@@ -178,12 +273,11 @@ the panel releases the presentation. No new permissions are granted.
 
 Android Back first goes to the foreground dialog or visible panel. A panel can consume the cancelable `rtw-back` window event with `preventDefault()` or mark its visible local back button with `data-rtw-back`. Otherwise the bridge dismisses a popover or requests normal dialog cancellation, then falls back to the enclosing surface. At the root the launcher handles Back. The WebView opens the photo picker for image-only file inputs and the document picker for mixed or general files.
 
-Launchable World views can publish one static navigation contribution of
-up to 1024 bytes. Web Runtime binds it to that view in the live catalog.
+Launchable World views can publish one static navigation offer. Web Runtime binds it to that view in the live catalog.
 For example, a tool can open beside a running stage.
 
 ```toml
-[[contributions]]
+[[offers]]
 point = "rintawa/ui/navigation/v1"
 payload = '{"id":"journal","scope":"world","title":"Journal","icon":"notes","presentation":"drawer","order":30}'
 ```
@@ -234,9 +328,62 @@ renderer can request `ui.theme.preset` with the section ID, activation, index
 and JSON preview of the parsed preset. The shell checks the live provider
 and exact preview again before saving. Only the preset accent is selected. Index -1 with preview `system` selects the platform palette for the same live section. Custom renderers retain their own theme.
 
-A renderer is an isolated web bundle with its own HTML, CSS and JavaScript.
-For example, it can draw a WebGL scene. Its descriptor may include
-`"theme":{"mode":"dark","palette":{"accent":"#bda5ff"}}`. Only the selected
+An appearance-only offer leaves Home in place. In a dedicated theme
+bundle set `launchable = false` before the first table.
+
+```toml
+[[offers]]
+point = "rintawa/ui/themes/v2"
+payload = '{"id":"night","title":"Night","order":10,"theme":{"mode":"dark","palette":{"accent":"#bda5ff"}}}'
+```
+
+A theme may include `parts` alongside `mode`, `palette` and `design`. A view
+can expose additional roles with space-separated `data-rtw-part` names.
+Matching happens locally in each document. For example:
+
+```json
+{
+  "mode": "dark",
+  "parts": [
+    {"part":"heading","style":{"font-weight":"800"}},
+    {"part":"icon.world","path":"M12 2L22 12 12 22 2 12Z"},
+    {"inside":"message.narrator","part":"text","state":"hover","style":{"color":"#acdfff"}},
+    {"part":"conversation","motion":{"ms":230,"frames":[{"transform":"rotateY(-25deg)","opacity":"0.7"},{"transform":"rotateY(0deg)","opacity":"1"}]}}
+  ]
+}
+```
+
+Standard targets include `heading`, `button`, `field`, `dialog`, `icon.NAME`
+(24-unit SVG), `slider.track`, `slider.handle`, `graph`, `graph-node`,
+`timeline`, `conversation`, `composer`, `message`, `message.ROLE` and Markdown
+`text`. Chat remounts the conversation on a switch and its message text on
+a revision. Optional `inside` matches an ancestor role. A state can be
+`hover`, `focus-visible`, `focus-within`, `active`, `disabled`, `checked` or
+`open`. Unknown roles have no effect. Use literal property values accepted
+by [the rule validator](../web/bridge/src/parts.ts). Raw selectors, arbitrary
+CSS, URLs and scripts are excluded. A malformed rule invalidates the theme.
+The limit is 64 rules and 16,384 serialized UTF-16 units. Motion uses 2–12
+frames over 1–3000 ms and respects reduced motion.
+
+A rule can supply a local `font` (a base64 WOFF2 subset with a declared
+uncompressed size up to 1 MiB). It can also supply
+`"cue":{"event":"open","audio":"…"}` with base64 audio supported by Web
+Audio. Both count toward the same rule and offer limits. Use `open` for
+native dialog or popover toggle events and `click` for trusted clicks.
+Feedback requires browser activation in the document, lasts up to two
+seconds and never loads a remote file. Blocked playback and unsupported
+resources leave the regular interface usable. Switching themes removes
+the listeners, fonts and playback from the previous theme.
+
+A forked shell can call `themeChoices` from `@rintawa/ui/contributions`
+with `indexOffers(await bridge.list(), null)`. Use `selectOffer` with the
+saved key, validate `theme` through `parseThemePreference` from
+`@rintawa/bridge` and apply the resolved theme to the shell and its panels.
+An offer with `"home":true` supplies an isolated Home renderer using its
+own HTML, CSS and JavaScript. That choice has a distinct key even if an
+author reuses a style ID. A renderer may omit tokens.
+
+Only the selected
 global Appearance provider can call `ui.theme.list` and `ui.theme.select`
 with an opaque `id` from that list. An empty ID selects Orbit. A missing provider
 falls back to the selected home renderer. Load the shell with `?safe-theme`
@@ -298,15 +445,86 @@ Lookup tries the effective language, its base language and English, with the sha
 
 `AssetImage` opens the shell image viewer by default; use `viewable={false}` for navigation icons. For custom image rendering, `previewImageProps(client, { blob, reference, url, name })` supplies the click and keyboard handlers. Only `blob` is required (PNG, JPEG, WebP, GIF or AVIF, up to 64 MiB for previews). Reuse the already loaded immutable bytes; `url` is an optional original HTTP(S) link, not a fetch instruction.
 
-To contribute an image action, add a contribution to the UI component's web bundle manifest:
+### Contextual tools
+
+Use `contextViews(client, schema, signal)` from `@rintawa/ui/contributions`
+to show compatible views for any exact, versioned input schema. Receivers
+choose how to present the tool and pass `action: item.action` alongside
+the projected state on selection. The catalog receives no user content.
+Chat offers `rintawa.chat.entry-ref@1` in each message menu with identifiers and revision,
+and `rintawa.chat.composer@1` with no draft text. For image actions use
+`rintawa.asset.ref@1` as follows.
 
 ```toml
-[[contributions]]
-point = "rintawa/ui/image-actions/v1"
-payload = '{"id":"set-background","label":"Set as background","order":100,"scope":"world"}'
+[[offers]]
+point = "rintawa/ui/context-views/v1"
+payload = '{"id":"set-background","label":"Set as background","order":100,"context":"rintawa.asset.ref@1"}'
 ```
 
-The scope is optional (`global`, `world` or `all`). Only the exact live UI component attested by the query reply is eligible. Contributions are discovered for asset-backed images when the context menu opens. Selecting an action opens that component with initial state `{digest, size, mediaType, action}` (all strings), where `action` is its declared ID. This is an untrusted contextual asset reference, not an asset grant: the recipient must validate it and use its own authorized operations. No external URL or image bytes are sent to contributors during discovery or invocation.
+Only the live view in the same scope is eligible. Contributions are discovered for asset-backed images when the context menu opens. Selecting an action opens that component with initial state `{digest, size, mediaType, action}` (all strings), where `action` is its declared ID. This is an untrusted contextual asset reference, not an asset grant: the recipient must validate it and use its own authorized operations. No external URL or image bytes are sent to contributors during discovery or invocation.
+
+### Replacing a surface
+
+Use a context view when the extension needs its own drawing loop, custom input
+or a complete alternative presentation. A renderer runs in its own bundle
+and sandbox. For example a reader can replace the transcript without taking
+over the composer or the chat switcher.
+
+```toml
+[[offers]]
+point = "rintawa/ui/context-views/v1"
+payload = '{"id":"reader","label":"Book","order":10,"context":"rintawa.chat.timeline@1"}'
+```
+
+* Chat settings list timeline renderers in the current World. The initial
+  state contains `action` and `conversationId`. Query the Chat owner using
+  the renderer's own permissions. Switching conversations remounts the
+  surface. Streaming tokens and catalog refreshes do not remount it.
+* Worlds lists global `rintawa.worlds.canvas@1` renderers next to the graph
+  controls. The initial state contains only `action`. Read the list with
+  `world-sessions.list-worlds` using your own grant. To propose a destination
+  send `client.request('ui.slot.notify',{state:{worldId}})`. Home checks the
+  ID and shows a separate user action to enter the World. Graph, list and
+  renderer selection stay in the parent.
+
+Other consumers can define their own versioned context. Use `contextFacet`
+with a scope, pass its items to `useRenderer` from `@rintawa/ui/renderer`,
+and show `RendererPicker` alongside your original UI. Mount `RendererSlot`
+with the selected `item`, `client`, bounded `state`, an `onLeave` handler
+that clears the selection, and optionally `onMessage`. Validate every
+message before acting. Provide dimensions using `className`. Keep a way
+back outside the child's rectangle. Choices last for the parent session
+and current activation. Removal, an ambiguous choice or a mounting error
+restores the original interface. A choice grants no extra authority.
+
+### Graph actions and layout
+
+A global view can add a launcher to the Worlds graph and list. It opens that
+view as a dialog with `{action:"lobby"}`. Launchers have no World ID or
+power, settings or deletion targets.
+
+```toml
+[[offers]]
+point = "rintawa/ui/context-views/v1"
+payload = '{"id":"lobby","context":"rintawa.graph.worlds@1","label":"Lobby","order":10}'
+```
+
+A geometry provider implements `rintawa.graph.layout@1` in the consuming
+scope and answers `rintawa/graph/layout/v1`. Use `graphTargets` from
+`@rintawa/ui/graph` for the same behavior in a custom view. Worlds and
+Psychology request targets after geometry changes, outside the animation
+loop. Only the single selected provider receives the directed query.
+
+The request is UTF-8 JSON, for example
+`{"width":480,"height":320,"radii":[60,18],"edges":[[0,1]],"fixed":0}`.
+Edges refer to zero-based indices. Topology is shared without names, IDs,
+text or asset references. Return one JSON `[x,y]` per node in order, e.g.
+`[[0,0],[105,-30]]`, relative to the center, positive y down. The optional
+fixed node stays at the origin. Coordinates must be finite and no larger
+in magnitude than four times the larger dimension. The caller retains
+interaction, camera and animation. If there is no unique provider, the
+request exceeds 65,536 bytes or the reply fails validation, the local
+layout remains available. Discard late results on resize or unmount.
 
 ## Contributing objects to story setup
 

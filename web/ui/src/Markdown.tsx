@@ -23,5 +23,5 @@ export function Markdown({text, completeOpenDelimiters=false, className='', rema
   },
   ...components,
  }),[client,components]);
- return <div className={`rtw-markdown ${className}`}><ReactMarkdown remarkPlugins={[...(completeOpenDelimiters?[remarkOpenDelimiters]:[]),...markdownPlugins,...(remarkPlugins??[])]} rehypePlugins={rehypePlugins} remarkRehypeOptions={{clobberPrefix:`rtw-${prefix}-`}} skipHtml urlTransform={urlTransform} components={renderers}>{text}</ReactMarkdown>{children}</div>;
+ return <div data-rtw-part="text" className={`rtw-markdown ${className}`}><ReactMarkdown remarkPlugins={[...(completeOpenDelimiters?[remarkOpenDelimiters]:[]),...markdownPlugins,...(remarkPlugins??[])]} rehypePlugins={rehypePlugins} remarkRehypeOptions={{clobberPrefix:`rtw-${prefix}-`}} skipHtml urlTransform={urlTransform} components={renderers}>{text}</ReactMarkdown>{children}</div>;
 }

@@ -1,3 +1,4 @@
+import { applyParts, compileParts } from './parts.ts';
 /** Shell-owned presentation tokens; no domain or transport authority. */
 export type Theme = { mode: 'light' | 'dark' };
 const palettes = {
@@ -34,7 +35,7 @@ const optionalDesign = {
   'radius-rail-hover': '12px', 'radius-rail-selected': '13px', 'radius-round': '50%',
 };
 export type DesignTokens = typeof design;
-export type ResolvedTheme = Theme & { palette: Palette & Record<string,string>; design: DesignTokens & Record<string,string> };
+export type ResolvedTheme = Theme & { parts?: unknown[]; palette: Palette & Record<string,string>; design: DesignTokens & Record<string,string> };
 export function resolveTheme(theme: Theme, overrides: { palette?: Record<string,string>; design?: Record<string,string> } = {}): ResolvedTheme {
   const resolved = { mode: theme.mode, palette: { ...palettes[theme.mode], ...roleplayColors[theme.mode], 'selection-indicator': 'var(--rtw-accent)', ...overrides.palette }, design: { ...design, ...optionalDesign, ...overrides.design } };
   if (!isResolvedTheme(resolved)) throw new TypeError('Invalid theme tokens');
@@ -52,16 +53,66 @@ function tokenMap(value: unknown, defaults: Record<string,string>): value is Rec
 export function isResolvedTheme(value: unknown): value is ResolvedTheme {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const theme = value as Record<string,unknown>;
-  return (theme.mode === 'light' || theme.mode === 'dark') && tokenMap(theme.palette, palettes.light) &&
+  return (theme.mode === 'light' || theme.mode === 'dark') && compileParts(theme.parts) !== null && tokenMap(theme.palette, palettes.light) &&
     tokenMap(theme.design, design) && !Object.keys(theme.palette).some(key => Object.hasOwn(theme.design as object,key));
 }
 const applied = new WeakMap<HTMLElement, Set<string>>();
 export function applyTheme(theme: Theme | ResolvedTheme, element: HTMLElement = document.documentElement): Palette {
   const resolved = isResolvedTheme(theme) ? theme : resolveTheme(theme);
+  applyParts(element,resolved.parts);
   element.style.colorScheme = resolved.mode;
   const tokens = { ...resolved.palette, ...resolved.design };
   for (const key of applied.get(element) ?? []) if (!Object.hasOwn(tokens,key)) element.style.removeProperty(`--rtw-${key}`);
   for (const [key, value] of Object.entries(tokens)) element.style.setProperty(`--rtw-${key}`, value);
   applied.set(element,new Set(Object.keys(tokens)));
   return resolved.palette;
+}
+
+const designProperties: Record<string, string> = {
+  'font-mono':'font-family', 'scrollbar-width':'scrollbar-width', 'rail-scrollbar-width':'scrollbar-width',
+  'scrollbar-color':'scrollbar-color', 'control-duration':'transition-duration', 'control-filter':'backdrop-filter',
+  'handle-radius':'border-radius', 'handle-shadow':'box-shadow',
+  'slider-height':'height', 'slider-radius':'border-radius', 'slider-inner-radius':'border-radius',
+  'slider-gap':'width', 'slider-thumb-width':'width', 'slider-thumb-height':'height', 'slider-pressed-width':'width',
+  'slider-stop-size':'width', 'slider-fill':'color', 'slider-track':'color', 'slider-thumb':'color',
+  'switch-width':'width', 'switch-height':'height', 'switch-radius':'border-radius', 'switch-track':'color',
+  'switch-fill':'color', 'switch-thumb':'color', 'switch-thumb-on':'color',
+  'check-radius':'border-radius', 'check-size':'width', 'check-fill':'color',
+  'font-family': 'font-family', 'font-size': 'font-size', 'line-height': 'line-height',
+  'radius-small': 'border-radius', 'radius-input': 'border-radius', 'radius-control': 'border-radius',
+  'radius-menu': 'border-radius', 'radius-card': 'border-radius', 'radius-dialog': 'border-radius', 'radius-rail': 'border-radius',
+  'surface-filter': 'backdrop-filter', 'dialog-shadow': 'box-shadow', 'menu-shadow': 'box-shadow',
+  'border-width': 'border-top-width', 'focus-width': 'outline-width',
+  'selection-inline-size': 'border-top-width', 'selection-block-size': 'border-top-width',
+  'radius-rail-hover': 'border-radius', 'radius-rail-selected': 'border-radius', 'radius-round': 'border-radius',
+};
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+function overrides(value: unknown, defaults: Record<string, string>, property: (key: string) => string | undefined) {
+  if (value === undefined) return {};
+  if (!record(value)) return null;
+  const tokens: Record<string, string> = {};
+  for (const [key, token] of Object.entries(value)) {
+    const cssProperty = property(key);
+    if (!Object.hasOwn(defaults, key) || !cssProperty || typeof token !== 'string' || !token.trim() || token.length > 256) return null;
+    // Validate as the designated property and disallow CSS escapes and indirect
+    // values. Theme defaults may refer to other tokens.
+    if (token !== defaults[key] && (/[\\;]/.test(token) || /(?:url|var|attr|env)\s*\(/i.test(token) || !CSS.supports(cssProperty, token))) return null;
+    if (cssProperty==='width'||cssProperty==='height') {
+      if (!/^(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem)$/.test(token) || !Number.isFinite(parseFloat(token))) return null;
+    }
+    if ((key === 'selection-inline-size' || key === 'selection-block-size') && /^(thin|medium|thick)$/i.test(token.trim())) return null;
+    tokens[key] = token;
+  }
+  return tokens;
+}
+
+export function parseThemePreference(value: unknown): ResolvedTheme | null {
+  if (!record(value) || (value.mode !== 'light' && value.mode !== 'dark') ||
+      Object.keys(value).some(key => !['mode', 'palette', 'design', 'parts'].includes(key))) return null;
+  const theme: Theme = { mode: value.mode };
+  const defaults = resolveTheme(theme);
+  const palette = overrides(value.palette, defaults.palette, () => 'color');
+  const design = overrides(value.design, defaults.design, key => Object.hasOwn(designProperties, key) ? designProperties[key] : undefined);
+  if (!palette || !design || compileParts(value.parts) === null) return null;
+  return {...resolveTheme(theme, {palette,design}), ...(Array.isArray(value.parts) ? {parts:value.parts} : {})};
 }

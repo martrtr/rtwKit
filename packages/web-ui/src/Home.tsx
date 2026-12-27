@@ -7,6 +7,8 @@ import { t, useLocale } from './i18n.ts';
 import { receiveHomeTheme } from './home-theme';
 import { Logo } from '@rintawa/ui/logo';
 import { mountGesture } from './planet.js';
+import { contextFacet, contributionLabel, type ContextView } from '@rintawa/ui/contributions';
+import {RendererPicker, RendererSlot, useRenderer} from '@rintawa/ui/renderer';
 import { mountGraph } from './orbit.js';
 import '@rintawa/ui/style.css';
 import './home.css';
@@ -45,9 +47,13 @@ function App() {
    void client.current?.setState({mode,orbitGuide:next}).catch(()=>{});
  }
  const client=useRef<Client|null>(null);const [worlds,setWorlds]=useState<World[]>([]),[search,setSearch]=useState(''),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
+ const [extras, setExtras] = useState<ContextView[]>([]);
+ const [canvases,setCanvases]=useState<ContextView[]>([]);
+ const renderer=useRenderer(canvases);
+ const [proposed,propose]=useState<{choice:string;worldId:string}|null>(null);
  const [actionError, setActionError] = useState('');
  const watch=useRef<Observation|null>(null);
- useEffect(()=>{let disposed=false;connectPanel().then(value=>{if(disposed){value.dispose();return;}client.current=value;
+ useEffect(()=>{let disposed=false;let catalog:Observation|undefined;connectPanel().then(value=>{if(disposed){value.dispose();return;}client.current=value;
   if(value.initialState.presentedAs!=='settings')void value.getState().then(state=>{
     if(disposed)return;
     const next=state?.orbitGuide;
@@ -55,9 +61,18 @@ function App() {
     setLesson(current.current);
     if(!disposed && state?.mode==='list')setMode('list');
   }).catch(()=>{});
+  if(value.initialState.presentedAs!=='settings'){
+    const plan=contextFacet(null,'rintawa.graph.worlds@1');
+    const canvases=contextFacet(null,'rintawa.worlds.canvas@1');
+    catalog=observeResource({client:value,read:async()=>{
+      const views=await value.views();
+      return {links:plan(views).items,canvases:canvases(views).items};
+    },apply:result=>{setExtras(result.links);setCanvases(result.canvases);},
+      failed:()=>{setExtras([]);setCanvases([]);}});
+  }
   watch.current=observeResource({client:value,read:async()=>await value.request('world-sessions.list-worlds') as World[],
    apply:rows=>{setWorlds(rows);setLoaded(true);setError('');},failed:error=>setError(error instanceof Error?error.message:'Worlds unavailable.')});
- }).catch(error=>setError(error.message));return()=>{disposed=true;watch.current?.close();client.current?.dispose();};},[]);
+ }).catch(error=>setError(error.message));return()=>{disposed=true;catalog?.close();watch.current?.close();client.current?.dispose();};},[]);
  useEffect(()=>{
   if(!worlds.some(world=>world.pendingActive!==null))return;
   const timer=setInterval(()=>void watch.current?.refresh().catch(()=>{}),1000);
@@ -75,19 +90,29 @@ function App() {
  };
  const filtered=worlds.filter(world=>world.title.toLowerCase().includes(search.toLowerCase()));
  const manage=client.current?.initialState.presentedAs==='settings';
- const key=JSON.stringify(filtered.map(w=>[w.worldId,w.title]));
+ const tools=extras.filter(item=>contributionLabel(item).toLowerCase().includes(search.toLowerCase()));
+ const key=JSON.stringify([filtered.map(w=>[w.worldId,w.title]),tools.map(item=>[item.id,item.view.activation,contributionLabel(item)])]);
  useLayoutEffect(()=>{
-   if(loaded&&!manage&&surface.current)return mountGraph(surface.current,action);
- },[loaded,key,mode,reset,manage]);
- const graph=!manage&&mode==='graph';
+   if(loaded&&!manage&&!renderer.current&&surface.current)return mountGraph(surface.current,action,client.current!);
+ },[loaded,key,mode,reset,manage,renderer.current]);
+ const graph=!manage&&!renderer.current&&mode==='graph';
+ const requested=proposed?.choice===renderer.choice&&worlds.find(row=>row.worldId===proposed.worldId);
+ useEffect(()=>propose(null),[renderer.choice]);
  const planet=<button aria-label={t('Create a world')} className="planet" onClick={()=>action('ui.create-world')}/>;
- const nodes=filtered.map(world=><div key={world.worldId} className='world-node'><button data-id={world.worldId} data-power={world.pendingActive!==null?"pending":world.active?"stop":"start"} aria-label={t('Open world {name}',{name:world.title})} className={graph?'node':'worldCard'}
+ const nodes=filtered.map(world=><div key={world.worldId} className='world-node'><button data-rtw-part="graph-node" data-id={world.worldId} data-power={world.pendingActive!==null?"pending":world.active?"stop":"start"} aria-label={t('Open world {name}',{name:world.title})} className={graph?'node':'worldCard'}
    onClick={()=>action('ui.open-world',{worldId:world.worldId})}>
    <span className="cover" data-live={world.active}><AssetImage viewable={false} client={client.current!} reference={world.cover} alt="" className="world-card-cover" fallback={world.title.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase()}/></span>
    <span className="node-title" data-tone={worlds.indexOf(world)%8}>{world.title}{world.pendingActive!==null?' …':''}{!graph&&<small>{world.description||t(world.active?'Active':'Not running')}</small>}</span>
  </button></div>);
+ const links=tools.map((item,i)=><div key={item.id} className="world-node">
+  <button type="button" data-rtw-part="graph-node" className={graph?'node':'worldCard'}
+    onClick={()=>void client.current?.openView(item.view,
+      {presentation:'dialog', state:{action:item.action}}).catch(error=>setActionError(error.message))}>
+    <span className="cover">{item.view.icon?<img alt="" src={'data:'+item.view.icon.media+';base64,'+item.view.icon.bytes}/>:<Icon name="globe"/>}</span>
+    <span className="node-title" data-tone={i%8}>{contributionLabel(item)}{!graph&&<small>{item.view.title}</small>}</span>
+  </button></div>);
  function change(next:'graph'|'list'){
-   setMode(next);setReset(n=>n+1);
+   renderer.select('');setMode(next);setReset(n=>n+1);
    void client.current?.setState({mode:next,orbitGuide:current.current}).catch(()=>{});
  }
  const target=manage?worlds.find(row=>row.worldId===client.current?.initialState.worldId):undefined;
@@ -121,7 +146,7 @@ function App() {
   <header>
    <div className="worlds-heading">
     <h1>{t('Your worlds')}</h1>
-    {loaded&&<button className="planet-help" type="button"
+    {loaded&&!renderer.current&&<button className="planet-help" type="button"
       title={t('How to use the planet')} aria-label={t('How to use the planet')}
       aria-expanded={lesson!=='done'} onClick={()=>{
        if(lesson!=='done')return guide('done');
@@ -129,19 +154,28 @@ function App() {
        guide('create');
       }}>?</button>}
    </div>
+   <RendererPicker selection={renderer} label={t('View')} original={t('Standard')}/>
    <div className="seg">
    <button aria-label={t('Graph')} aria-pressed={graph} onClick={()=>change('graph')}><Icon name="network"/></button>
-   <button aria-label={t('List')} aria-pressed={!graph} onClick={()=>change('list')}><Icon name="list"/></button></div>
+   <button aria-label={t('List')} aria-pressed={!renderer.current&&!graph} onClick={()=>change('list')}><Icon name="list"/></button></div>
   </header>
   <Notice level="error" message={actionError}/>
   {error&&<><Status error>{t(error)}</Status><Button onClick={()=>void watch.current?.refresh().catch(()=>{})}>{t('Retry reads')}</Button></>}
-  {!loaded?<Status>{t('Loading worlds…')}</Status>:graph?
+  {!loaded?<Status>{t('Loading worlds…')}</Status>:renderer.current&&client.current?
+   <><RendererSlot className="worlds-renderer" item={renderer.current} client={client.current}
+      onLeave={()=>renderer.select('')} onMessage={message=>{
+        if(Object.keys(message).length===1&&worlds.some(world=>world.worldId===message.worldId))
+          propose({choice:renderer.choice,worldId:message.worldId});
+      }}/>
+    {requested&&<Button className="primary renderer-open" onClick={()=>{
+      propose(null);action('ui.open-world',{worldId:requested.worldId});
+    }}>{t('Open world {name}',{name:requested.title})}</Button>}</>:graph?
    <div className="orbit-fit">
-    <div id="space"><svg id="links" aria-hidden="true"/>{planet}{nodes}</div>
-   </div>:<div className="shelf"><div>{planet}</div><div>{nodes}</div></div>}
+    <div id="space" data-rtw-part="graph"><svg id="links" aria-hidden="true"/>{planet}{nodes}{links}</div>
+   </div>:<div className="shelf"><div>{planet}</div><div>{nodes}{links}</div></div>}
   <canvas aria-hidden="true"/>
-  {loaded&&lesson!=='done'&&<Guide lesson={lesson} hasWorlds={!!nodes.length} change={guide}/>}
-  {loaded&&!nodes.length&&<Button className="primary empty" onClick={()=>search?setSearch(''):action('ui.create-world')}>{t(search?'No worlds found':'Create a world')}</Button>}
+  {loaded&&!renderer.current&&lesson!=='done'&&<Guide lesson={lesson} hasWorlds={!!nodes.length} change={guide}/>}
+  {loaded&&!renderer.current&&!nodes.length&&!links.length&&<Button className="primary empty" onClick={()=>search?setSearch(''):action('ui.create-world')}>{t(search?'No worlds found':'Create a world')}</Button>}
   <div className="drop make"><Icon name="plus"/>{t('Create a world')}</div>
   <div className="drop-actions" aria-hidden="true">
    <div className="drop configure"><Icon name="settings"/>{t('Settings')}</div>

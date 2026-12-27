@@ -1,44 +1,36 @@
 import { t } from './i18n.ts';
 import { useEffect, useRef, useState } from 'react';
-import type { Client, ViewState } from '@rintawa/bridge';
-import { observeResource } from '@rintawa/domain';
+import type { Client } from '@rintawa/bridge';
 import { Notice, Button } from '@rintawa/ui';
-import { viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { contributionLabel, type ContextView } from '@rintawa/ui/contributions';
 
 import type { MessageContext } from '@rintawa/ui/actions';
 export type MessageViewContext = MessageContext;
-type Expansion = { key: string; item: ViewContribution; context: MessageViewContext };
-const identity = (item: ViewContribution) => JSON.stringify([item.id, item.view.activation]);
-export function useMessageViews(client: Client | null, conversationId: string | null, revision: string | undefined) {
-  const [items, setItems] = useState<ViewContribution[]>([]);
-  const [error, setError] = useState('');
+type Expansion = { key: string; item: ContextView; context: MessageViewContext };
+const identity = (item: ContextView) => JSON.stringify([item.id, item.view.activation]);
+export function useMessageViews(items: ContextView[], conversationId: string | null, revision: string | undefined) {
   const [notice, setNotice] = useState('');
   const [expanded, setExpanded] = useState<Expansion[]>([]);
   const current = useRef(expanded); current.current = expanded;
   const close = (key: string) => { current.current = current.current.filter(value => value.key !== key); setExpanded(current.current); setNotice(''); };
   useEffect(() => {
     current.current = []; setExpanded([]); setNotice('');
-  }, [client, conversationId, revision]);
+  }, [conversationId, revision]);
   useEffect(() => {
-    if (!client) return;
-    const watch = observeResource({ client,
-      read: signal => viewContributions(client, 'rintawa/chat/message-views/v1', 'label', signal),
-      apply: value => {
-        setItems(value.items); setError(value.rejected ? 'Some message views are invalid or ambiguous.' : '');
-        const live = new Set(value.items.map(identity));
-        current.current = current.current.filter(value => live.has(identity(value.item)));
-        setExpanded(current.current);
-      }, failed: failure => setError(failure instanceof Error ? failure.message : 'Message views unavailable.'),
-    });
-    return () => watch.close();
-  }, [client]);
-  const open = (item: ViewContribution, context: MessageViewContext) => {
+    const live = new Set(items.map(identity));
+    const remaining = current.current.filter(value => live.has(identity(value.item)));
+    if (remaining.length !== current.current.length) {
+      current.current = remaining;
+      setExpanded(remaining);
+    }
+  }, [items]);
+  const open = (item: ContextView, context: MessageViewContext) => {
     const key = JSON.stringify([context.entryId, identity(item)]);
     if (current.current.some(value => value.key === key)) { close(key); return; }
     if (current.current.length >= 4) { setNotice('Close an open message view before opening another (maximum four).'); return; }
     current.current = [...current.current, { key, item, context }]; setExpanded(current.current); setNotice('');
   };
-  return { items, expanded, open, close, error, notice };
+  return { items, expanded, open, close, notice };
 }
 
 export function MessageView({ client, expansion, onClose }: { client: Client; expansion: Expansion; onClose: () => void }) {
@@ -54,7 +46,7 @@ export function MessageView({ client, expansion, onClose }: { client: Client; ex
       if (!entries.some(entry => entry.isIntersecting)) { closeRef.current(); return; }
       if (started) return;
       started = true;
-      void client.mountView(expansion.item.view, element, expansion.context as ViewState, () => {
+      void client.mountView(expansion.item.view, element, {...expansion.context, action:expansion.item.action}, () => {
         if (!disposed && binding) closeRef.current();
       }).then(value => {
         if (disposed) { void value.close().catch(() => {}); return; }
@@ -64,8 +56,8 @@ export function MessageView({ client, expansion, onClose }: { client: Client; ex
     observer.observe(element.closest('article.message') ?? element);
     return () => { disposed = true; observer.disconnect(); void binding?.close().catch(() => {}); };
   }, [client, expansion]);
-  return <section className="message-view" aria-label={expansion.item.label}>
-    <header><span>{expansion.item.label}</span><Button aria-label={`Close ${expansion.item.label}`} onClick={onClose}>{t('Close')}</Button></header>
+  return <section className="message-view" aria-label={contributionLabel(expansion.item)}>
+    <header><span>{contributionLabel(expansion.item)}</span><Button aria-label={`Close ${contributionLabel(expansion.item)}`} onClick={onClose}>{t('Close')}</Button></header>
     {error && <Notice level="error" message={t(error)} />}
     <div className="message-view-slot" ref={container} />
   </section>;

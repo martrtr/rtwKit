@@ -3,36 +3,44 @@ import {Contrast,Hct,argbFromHex} from '@material/material-color-utilities';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {contributionMatches,contributionLabel, viewContributions} from '../src/contributions.ts';
-const provider={instanceId:'a',componentId:'view',activation:'7'};
 const view={id:'actual',worldId:'world-a',activation:'7',title:'Section',launchable:false,provides:[],restoreKey:{worldId:'world-a',instanceId:'a',componentId:'view'}};
-const reply=(data,source=provider)=>({provider:source,payload:new TextEncoder().encode(JSON.stringify(data))});
-test('only the exact native reply source can contribute its live view',async()=>{
- const replies=[reply({id:'good',title:'A',order:0}),reply({id:'forged',title:'Fake',order:0,instanceId:'b'}),reply({id:'stale',title:'Stale',order:0},{...provider,activation:'6'}),reply({id:'unknown',title:'Unknown',order:0},{...provider,instanceId:'b'})];
- const items=await viewContributions({querySourced:async()=>replies,views:async()=>[view]},'sections','title');
- assert.equal(items.items.length,1);assert.equal(items.items[0].view,view);assert.equal(items.items[0].label,'A');assert.equal(items.rejected,3);
-});
-test('duplicate, stopped, ambiguous and malformed contributions supply no route',async()=>{
- const good=reply({id:'good',label:'Panel Probe',order:1});
- for(const [replies,views]of [[[good,good],[view]],[[good],[]],[[good],[view,{...view,id:'duplicate'}]],[[reply({id:'x',label:'x'.repeat(129),order:1})],[view]],[[reply({id:'x',label:'Unsafe',order:Infinity})],[view]]]){const result=await viewContributions({querySourced:async()=>replies,views:async()=>views},'actions','label');assert.deepEqual(result.items,[]);assert.ok(result.rejected>0);}
-});
+function publish(point, values, views=[view], label='title') {
+  const offers = values.map(data=>({point,payload:JSON.stringify(data)}));
+  return viewContributions({worldId:views[0]?.worldId??null,views:async()=>views.map(v=>({...v,offers}))},point,label);
+}
 
+test('view routing uses only the live catalog and rejects self-asserted identities',async()=>{
+ const result=await publish('sections',[{id:'good',title:'A',order:0},{id:'forged',title:'Fake',order:0,instanceId:'b'}]);
+ assert.equal(result.items.length,1);
+ assert.equal(result.items[0].view.activation,'7');
+ assert.equal(result.items[0].label,'A');
+ assert.equal(result.rejected,1);
+});
+test('duplicate, stopped, ambiguous and malformed offers supply no route',async()=>{
+ const good={id:'good',label:'Panel Probe',order:1};
+ for(const [values,views] of [[[good,good],[view]],[[good],[]],[[good],[view,{...view,id:'duplicate'}]],[[{...good,label:'x'.repeat(129)}],[view]],[[{...good,order:Infinity}],[view]]]){
+   const result=await publish('actions',values,views,'label');
+   assert.deepEqual(result.items,[]);
+   if (views.length) assert.ok(result.rejected>0);
+ }
+});
 
 test('presentation scope is filtered by the exact attested view, not a claimed identity',async()=>{
  const globalView={...view,worldId:null,restoreKey:{...view.restoreKey,worldId:null}};
  const data={id:'appearance',title:'Appearance',order:0,scope:'global'};
  for(const [v,count] of [[view,0],[globalView,1]]){
-  const result=await viewContributions({querySourced:async()=>[reply(data)],views:async()=>[v]},'sections','title');
+  const result=await publish('sections',[data],[v]);
   assert.equal(result.items.length,count);assert.equal(result.rejected,0);
  }
- const world=await viewContributions({querySourced:async()=>[reply({...data,scope:'world'})],views:async()=>[view]},'sections','title');
+ const world=await publish('sections',[{...data,scope:'world'}]);
  assert.equal(world.items.length,1);
- const invalid=await viewContributions({querySourced:async()=>[reply({...data,scope:['global']})],views:async()=>[globalView]},'sections','title');
+ const invalid=await publish('sections',[{...data,scope:['global']}],[globalView]);
  assert.equal(invalid.rejected,1);assert.equal(invalid.items.length,0);
 });
 
 test('host labels use the provider’s exact or base translation, with an authored fallback', async () => {
   const descriptor = { id: 'tool', label: 'Tool', order: 0, translations: { 'pt-br': 'Ferramenta', fr: 'Outil' } };
-  const discover = data => viewContributions({ querySourced: async () => [reply(data)], views: async () => [view] }, 'actions', 'label');
+  const discover = data => publish('actions',[data],[view],'label');
   const { items: [item] } = await discover(descriptor);
   assert.equal(contributionLabel(item, 'pt-BR'), 'Ferramenta');
   assert.equal(contributionLabel(item, 'fr-CA'), 'Outil');
@@ -43,14 +51,13 @@ test('host labels use the provider’s exact or base translation, with an author
 
 test('Character views accept built-in and namespaced roles without changing other contribution points', async () => {
   const data = { id: 'tools', label: 'Tools', order: 1, characterRoles: ['npc', 'example.guild.member'] };
-  const discover = (value, point = 'rintawa/character/detail-views/v1') => viewContributions({
-    querySourced: async () => [reply(value)], views: async () => [view],
-  }, point, 'label');
+  const discover = (value, point = 'rintawa/character/detail-views/v1') => publish(point,[value],[view],'label');
   const tab={id:'links',label:'Links',order:2,characterRoles:['player','npc']};
   const group={id:'tools',label:'Tools',order:1,tabs:[tab,{...tab,order:1,id:'mind',characterRoles:['npc']}]};
   const rows=(await discover(group)).items;
   assert.deepEqual(rows.map(x=>[x.tabId,x.characterRoles]),[['mind',['npc']],['links',['player','npc']]]);
   assert.notEqual(rows[0].id,rows[1].id);
+  assert.notEqual(rows[0].key,rows[1].key);
   for(const tabs of [[],[tab,tab],[{...tab,characterRoles:['unknown']}],[{...tab,order:null}]]){
     assert.equal((await discover({...group,tabs})).rejected,1);
   }
@@ -65,20 +72,9 @@ test('Character views accept built-in and namespaced roles without changing othe
   }
   assert.equal((await discover(data, 'rintawa/ui/settings/sections/v1')).items.length, 0);
 });
-test('only a live theme contribution can attach theme tokens to its renderer',async()=>{
- const theme={mode:'dark',palette:{accent:'#ff9999'}};
- const data={id:'night',title:'Night',theme,order:10};
- const from=(point,catalog)=>viewContributions({querySourced:async()=>[reply(data)]},point,'title',undefined,catalog);
- const themes='rintawa/ui/themes/v1';
- assert.deepEqual((await from(themes,[view])).items[0].theme,theme);
- assert.equal((await from(themes,[{...view,activation:'8'}])).rejected,1);
- assert.equal((await from('rintawa/ui/navigation/v1',[view])).rejected,1);
-});
-
 test('settings icons use known symbols and cannot supply arbitrary image sources', async()=>{
   const data={id:'extension',title:'Extension',order:2};
-  const client={views:async()=>[view],querySourced:async()=>[reply({...data,icon:'bolt'}),reply({...data,id:'invalid',icon:'remote.svg'})]};
-  const result=await viewContributions(client,'rintawa/ui/settings/sections/v1','title');
+  const result=await publish('rintawa/ui/settings/sections/v1',[{...data,icon:'bolt'},{...data,id:'invalid',icon:'remote.svg'}]);
   assert.equal(result.items[0].icon,'bolt');
   assert.equal(result.rejected,1);
 });
@@ -87,7 +83,7 @@ test('Manage accepts localized overview data only from the live section',async()
   const preset={label:'Forest',mode:'dark',background:'#101010',text:'#ffffff',accent:'#88ccdd',tint:'#223344'};
   const data={id:'sample',title:'Sample',order:0,featured:true,icon:'terminal',summary:{label:'Build',translations:{ru:'Сборка'}},presets:[preset]};
   const discover=(payload,point='rintawa/ui/settings/sections/v1',views=[view])=>
-    viewContributions({querySourced:async()=>[reply(payload)]},point,'title',undefined,views);
+    publish(point,[payload],views);
   const {items:[row]}=await discover(data);
   assert.equal(contributionLabel(row.summary,'ru'),'Сборка');
   const seed={label:preset.label,accent:preset.accent,translations:undefined};
@@ -95,7 +91,7 @@ test('Manage accepts localized overview data only from the live section',async()
   assert.deepEqual((await discover({...data,presets:[seed]})).items[0].presets,[seed]);
   assert.equal(row.featured,true);
   assert.equal((await discover(data,'rintawa/ui/navigation/v1')).rejected,1);
-  assert.equal((await discover(data,undefined,[])).rejected,1);
+  assert.equal((await discover(data,undefined,[])).items.length,0);
   for(const invalid of [{html:'<img>'},{featured:1},{summary:{label:''}},{presets:Array(9).fill(preset)},
       {presets:[{...preset,accent:'url(unsafe)'}]},{presets:[{...preset,mode:'auto'}]}]){
     assert.equal((await discover({...data,...invalid})).rejected,1);
@@ -104,9 +100,8 @@ test('Manage accepts localized overview data only from the live section',async()
 
 test('only launchable global navigation entries can opt into the world chooser',async()=>{
   const data={id:'gallery',title:'Gallery',order:10,icon:'diamond'};
-  const global={...view,worldId:null,launchable:true};
-  const discover=(payload,candidate=global)=>viewContributions({querySourced:async()=>[reply(payload)]},
-    'rintawa/ui/navigation/v1','title',undefined,[candidate]);
+  const global={...view,worldId:null,launchable:true,restoreKey:{...view.restoreKey,worldId:null}};
+  const discover=(payload,candidate=global)=>publish('rintawa/ui/navigation/v1',[payload],[candidate]);
   assert.equal((await discover(data)).items[0].worldSource,undefined);
   const source={...data,worldSource:true};
   assert.equal((await discover(source)).items[0].worldSource,true);
@@ -117,12 +112,12 @@ test('only launchable global navigation entries can opt into the world chooser',
 
 test('profile shortcuts require explicit settings opt-in and system editors retain their own activation', async()=>{
  const data={id:'connection',title:'Connection',icon:'globe',order:2,summary:{label:'Port'}};
- const read=(point,extra={})=>viewContributions({querySourced:async()=>[reply({...data,...extra})],views:async()=>[view]},point,'title');
+ const read=(point,extra={})=>publish(point,[{...data,...extra}]);
  const settings='rintawa/ui/settings/sections/v1',system='rintawa/ui/system/sections/v1';
  assert.equal((await read(settings,{profileLink:true})).items[0].profileLink,true);
  assert.equal((await read(settings,{profileLink:1})).rejected,1);
  assert.equal((await read(system,{profileLink:true})).rejected,1);
- assert.equal((await read(system)).items[0].view,view);
+ assert.equal((await read(system)).items[0].view.id,view.id);
  assert.equal((await read(system)).items[0].summary.label,'Port');
 });
 
@@ -140,7 +135,7 @@ test('Orbit preset surfaces and secondary text follow the selected background',(
 test('settings search uses only published descriptions and bounded keywords of live sections', async () => {
   const data={id:'models',order:1,title:'AI models',translations:{ru:'Модели ИИ'},
     keywords:['OpenAI','API key','ключ'],summary:{label:'Connections',translations:{ru:'Подключения'}}};
-  const read=(values,views=[view])=>viewContributions({querySourced:async()=>values.map(value=>reply(value)),views:async()=>views},'rintawa/ui/settings/sections/v1','title');
+  const read=(values,views=[view])=>publish('rintawa/ui/settings/sections/v1',values,views);
   const {items}=await read([data]);
   assert.equal(items.length,1);
   for(const query of ['  OPENai  ','модели ключ','OpenAI подключения','models API key','connections'])

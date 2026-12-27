@@ -1,9 +1,10 @@
-import { getLocale, parseUniqueJson, type Client, type View } from '@rintawa/bridge';
+import { indexOffers, orderedFacet } from './offers.ts';
+import { getLocale, parseThemePreference, type Client, type View } from '@rintawa/bridge';
 export const sectionIcons=['globe','grid','settings','bolt','world','diamond','notes','download','book','branch','chat','user','pin','heart','smile','lock','package','database','bot','palette','circleUserRound','terminal','usersRound','feather','slidersHorizontal'] as const;
 type Localized={label:string;translations?:Record<string,string>};
 export type Preset = Localized & {accent:string};
 type Summary={keywords?:string[];profileLink?:boolean;summary?:Localized;featured?:boolean;presets?:Preset[]};
-export type ViewContribution = Summary & { tabId?: string; worldSource?:boolean; icon?: typeof sectionIcons[number]; id: string; label: string; translations?: Record<string, string>; order: number; view: View; characterRoles?: string[]; theme?:unknown };
+export type ViewContribution = Summary & { localId?: string; tabId?: string; worldSource?:boolean; icon?: typeof sectionIcons[number]; id: string; label: string; translations?: Record<string, string>; order: number; view: View; characterRoles?: string[]; theme?:unknown; home?:boolean };
 const characterViews = 'rintawa/character/detail-views/v1';
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const encoder = new TextEncoder();
@@ -102,11 +103,7 @@ export function contributionMatches(query: string, locale: string = getLocale())
     ...(item.presets ?? []).flatMap(names), ...(item.keywords ?? []),
   ]);
 }
-/** Consumers validate their own point. Only Native responder identity can select a view. */
-export async function viewContributions(client: Client, point: string, labelKey: 'title' | 'label', signal?: AbortSignal, catalog?: View[]): Promise<{ items: ViewContribution[]; rejected: number }> {
-  const replies = await client.querySourced(point, encoder.encode('{"method":"describe"}'), signal);
-  const views = catalog ?? await client.views(); let rejected = 0; const items: ViewContribution[] = [], duplicate = new Set<string>(), seen = new Set<string>();
-  const tabOwners = new Map<string,string>();
+export function collectViews(bind: ReturnType<typeof indexOffers>, point: string, labelKey: 'title' | 'label') {
   const fields = ['id', labelKey, 'translations', 'order', 'scope'];
   const settings=point==='rintawa/ui/settings/sections/v1';
   const system=point==='rintawa/ui/system/sections/v1';
@@ -114,33 +111,77 @@ export async function viewContributions(client: Client, point: string, labelKey:
   if(settings)fields.push('keywords','featured','presets','profileLink');
   if (point === 'rintawa/ui/navigation/v1') fields.push('icon','worldSource');
   if (point === characterViews) fields.push('characterRoles','tabs');
-  if (point === 'rintawa/ui/themes/v1') fields.push('theme');
-  for (const reply of replies) {
-    try {
-      const data: unknown = parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(reply.payload));
-      if (!object(data) || Object.keys(data).some(key => !fields.includes(key)) || (data.scope !== undefined && (typeof data.scope !== 'string' || !['global','world','all'].includes(data.scope))) || typeof data.id !== 'string' || !/^[\x21-\x7e]{1,64}$/.test(data.id) || !validLabel(data[labelKey]) || typeof data.order !== 'number' || !Number.isInteger(data.order) || Math.abs(data.order) > 1000) { rejected++; continue; }
-      const icon=sectionIcons.find(name=>data.icon===name);
-      if(data.icon!==undefined&&!icon){rejected++;continue}
-      const translations = readTranslations(data.translations);
-      const characterRoles = readCharacterRoles(data.characterRoles);
-      const candidates = views.filter(view => view.restoreKey.instanceId === reply.provider.instanceId && view.restoreKey.componentId === reply.provider.componentId && view.activation === reply.provider.activation);
-      if (candidates.length !== 1) { rejected++; continue; }
-      const view = candidates[0], id = `${view.id}/${data.id}`;
-      if ((data.scope === 'global' && view.worldId !== null) || (data.scope === 'world' && view.worldId === null)) continue;
-      if(data.worldSource!==undefined&&(typeof data.worldSource!=='boolean'||view.worldId!==null||!view.launchable)){rejected++;continue;}
-      const tabs = data.tabs === undefined ? undefined : detailTabs(data.tabs);
-      if (tabs && characterRoles) { rejected++; continue; }
-      if (seen.has(id)) { duplicate.add(id); rejected++; continue; } seen.add(id);
-      if(tabs){
-        for(const tab of tabs){
-          const key=JSON.stringify([id,tab.tabId]);
-          tabOwners.set(key,id);
-          items.push({...tab,view,id:key});
-        }
-        continue;
-      }
-      items.push({ id, ...(data.worldSource?{worldSource:true}:{}), ...(settings||system?overview(data):{}), ...(icon?{icon}:{}), label: data[labelKey] as string, translations, order: data.order, view, characterRoles, ...(data.theme===undefined?{}:{theme:data.theme}) });
-    } catch { rejected++; /* Malformed extension data cannot supply a route. */ }
-  }
-  return { items: items.filter(item => !duplicate.has(tabOwners.get(item.id)??item.id)).sort((a, b) => a.order - b.order || a.label.localeCompare(b.label) || a.id.localeCompare(b.id)), rejected };
+  const themePoint = point === 'rintawa/ui/themes/v2';
+  if (themePoint) fields.push('theme', 'home');
+  const {items: matches, rejected} = bind<ViewContribution[]>(point, (data, view) => {
+    if (Object.keys(data).some(key => !fields.includes(key))
+      || (data.scope !== undefined && !['global','world','all'].some(scope => data.scope === scope))
+      || !validLabel(data[labelKey]) || typeof data.order !== 'number'
+      || !Number.isInteger(data.order) || Math.abs(data.order) > 1000) throw new TypeError('Invalid view offer');
+    if ((data.scope === 'global' && view.worldId !== null) || (data.scope === 'world' && view.worldId === null)) return null;
+    const icon = sectionIcons.find(name => data.icon === name);
+    if (data.icon !== undefined && !icon) throw new TypeError('Invalid view icon');
+    if (data.worldSource !== undefined && (typeof data.worldSource !== 'boolean' || view.worldId !== null || !view.launchable))
+      throw new TypeError('Invalid world source');
+    if (themePoint && (view.worldId !== null || (data.home !== undefined && typeof data.home !== 'boolean')
+      || (!data.home && data.theme === undefined) || (data.theme !== undefined && !parseThemePreference(data.theme))))
+      throw new TypeError('Invalid theme');
+    const translations = readTranslations(data.translations);
+    const characterRoles = readCharacterRoles(data.characterRoles);
+    const tabs = data.tabs === undefined ? undefined : detailTabs(data.tabs);
+    if (tabs && characterRoles) throw new TypeError('Conflicting detail roles');
+    const id = view.id + '/' + data.id;
+    if (tabs) return tabs.map(tab => ({...tab, view, id: JSON.stringify([id, tab.tabId])}));
+    return [{
+      id, view, label: data[labelKey] as string, translations, order: data.order, characterRoles,
+      ...(data.worldSource ? {worldSource:true} : {}), ...(settings || system ? overview(data) : {}),
+      ...(icon ? {icon} : {}), ...(themePoint ? {theme:data.theme, home:data.home === true} : {}),
+    }];
+  });
+  // Equal order keeps the deterministic binding order, independent of locale and activation.
+  const items = matches.flatMap(match => match.value.map(row => ({
+    ...row, localId: match.localId, key: row.tabId ? JSON.stringify([match.key, row.tabId]) : match.key,
+  })));
+  return {items: items.sort((a,b) => a.order - b.order), rejected};
+}
+
+export function themeChoices(bind: ReturnType<typeof indexOffers>) {
+  const {items} = collectViews(bind, 'rintawa/ui/themes/v2', 'title');
+  // A change from inert tokens to an executable Home needs a fresh choice.
+  return items.map(item => ({...item, key: (item.home ? 'home:' : 'style:') + item.key}));
+}
+
+export function viewFacet(scope: string | null, point: string, label: 'title' | 'label') {
+  return orderedFacet(scope, point, bind => collectViews(bind, point, label));
+}
+
+export function contextFacet(scope: string | null, context: string) {
+  return orderedFacet(scope, 'rintawa/ui/context-views/v1', bind => collectContextViews(bind, context));
+}
+
+export async function viewContributions(client: Client, point: string, labelKey: 'title' | 'label', signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const views = await client.views();
+  signal?.throwIfAborted();
+  return collectViews(indexOffers(views, client.worldId), point, labelKey);
+}
+
+export type ContextView = ViewContribution & {action: string};
+
+/** Only match an input schema. The owner supplies the actual state on selection. */
+export async function contextViews(client: Client, context: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const bind = indexOffers(await client.views(), client.worldId);
+  signal?.throwIfAborted();
+  return collectContextViews(bind, context);
+}
+export function collectContextViews(bind: ReturnType<typeof indexOffers>, context: string) {
+  const {items, rejected} = bind('rintawa/ui/context-views/v1', (data, view): ContextView | null => {
+    if (data.context !== context) return null;
+    if (Object.keys(data).some(k => !['id','context','label','translations','order'].includes(k))
+      || typeof data.order !== 'number' || !Number.isInteger(data.order) || Math.abs(data.order) > 1000)
+      throw new TypeError('Invalid context view');
+    return {...localized(data), order:data.order, view, action:data.id, id:view.id + '/' + data.id};
+  });
+  return {items:items.map(match => match.value).sort((a,b) => a.order - b.order), rejected};
 }

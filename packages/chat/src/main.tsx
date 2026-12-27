@@ -1,6 +1,8 @@
 import {SceneFields} from '@rintawa/ui/scene-fields';
 import {imageSeed} from '@rintawa/ui/material';
-import { useScenePreview, ScenePanel, useSceneTools } from './SceneTools';
+import {RendererPicker, RendererSlot, useRenderer} from '@rintawa/ui/renderer';
+import { useChatTools } from './useChatTools';
+import { useScenePreview, ScenePanel } from './SceneTools';
 import { contributionLabel } from '@rintawa/ui/contributions';
 import { VersionControls } from './VersionControls';
 import { splitTrash, messageVersions, type Conversation, type ConversationRow, type VersionAction } from './versions';
@@ -140,7 +142,10 @@ function Chat() {
   };
   const attachmentPicker = (edit = false) => <label className="attachment-picker" title={t('Attach files')}><Icon name="paperclip" size={20}/><input type="file" multiple aria-label={t('Attach files')} disabled={busy || aiBusy || upload !== null} onChange={event => { const files=Array.from(event.target.files ?? []); event.target.value=''; if (files.length) void addFiles(files, edit); }}/></label>;
   const messageActions = useMessageActions(bridge.current, selected);
-  const messageViews = useMessageViews(bridge.current, selected, conversation?.revision);
+  const catalog = useChatTools(ready ? bridge.current : null);
+  const timeline = useRenderer(catalog.timelines);
+  const timelineView = selected && timeline.current;
+  const messageViews = useMessageViews(catalog.messages, selected, conversation?.revision);
   selectedRef.current = selected;
   const selectedConversation = conversation ?? rows.find(row => row.id === selected)?.conversation ?? null;
   const saveState = (patch: Record<string, string>) => {
@@ -273,7 +278,7 @@ function Chat() {
       transcript.current.querySelectorAll('article.message')[index]?.scrollIntoView({ block: 'center' });
     }
     if (followTranscript.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [entries.length, selected, replyProgress, conversation?.revision]);
+  }, [entries.length, selected, replyProgress, conversation?.revision, timelineView]);
   // Resizing a drawer reflows earlier lines without changing the conversation.
   useLayoutEffect(()=>{
     const node=transcript.current;
@@ -285,7 +290,7 @@ function Chat() {
     resize.observe(column);
     resize.observe(node);
     return ()=>resize.disconnect();
-  },[selected]);
+  },[selected,timelineView]);
   // Transcript observation often publishes a fresh array even when its cast
   // has not changed. Fetch artwork/names by the distinct actor set, not every
   // history refresh or streamed token; invalidate on real Character changes.
@@ -577,7 +582,7 @@ function Chat() {
     }catch(e){setError(reason(e))}
     finally{setExporting(false)}
   }
-  const tools=useSceneTools(ready&&(!selected||conversation)?bridge.current:null);
+  const tools=catalog.scenes;
   const [panels,setPanels]=useState<StagePanel[]>([]);
   useEffect(()=>{if(ready)return bridge.current?.onStagePanels(setPanels)},[ready]);
   const panelAction=(id:string,action:StageAction='toggle')=>{
@@ -628,6 +633,7 @@ function Chat() {
     </header>
     {menu&&page===':options'&&<StageDrawer {...drawer(menu,t('Chat settings'))}><section>
       <div className="chat-preferences">
+        <RendererPicker selection={timeline} label={t('Message display')} original={t('Standard')}/>
         {conversation?.version&&!conversation.version.alternative&&<Button disabled={locked} onClick={()=>{
           choose(conversation.version!.parent);closeDrawer();
         }}>{t('Restore previous messages')}</Button>}
@@ -655,6 +661,7 @@ function Chat() {
         {!entries.some(e=>marks.includes(e.messageId))&&<Status>{t('Bookmark messages using the ••• menu.')}</Status>}
         {entries.map((e,i)=>marks.includes(e.messageId)&&<Button key={e.messageId} onClick={()=>{
           closeDrawer();followTranscript.current=false;
+          timeline.select('');
           requestAnimationFrame(()=>transcript.current?.querySelectorAll('article.message')[i]?.scrollIntoView({block:'center'}));
         }}>{e.attribution?.name??e.message.role} · {e.message.text.slice(0,120)}</Button>)}
         {cursor&&<Button onClick={()=>setThreadPages(count=>count+1)}>{t('Load older messages')}</Button>}
@@ -693,7 +700,10 @@ function Chat() {
       {trash.length>0&&<Button onClick={()=>setPage(':trash')}><Icon name="trash"/>{t('Trash')} · {trash.length}</Button>}
       <Button onClick={()=>setPage(':marks')}><Icon name="book"/>{t('Bookmarks')}</Button>
     </section></StageDrawer>}
-      <div className="transcript" ref={transcript} onScroll={event => { const node=event.currentTarget; node.querySelector<HTMLElement>('.history-menu:popover-open')?.hidePopover(); followTranscript.current=node.scrollHeight-node.scrollTop-node.clientHeight<80; }} aria-live="polite">{selected ? <div className="message-column">{conversation&&!entries.length&&!aiBusy&&<div className="story-hint">{t('Start a conversation or send an empty message to continue.')}</div>}{cursor && <Button className="load-more" onClick={() => { followTranscript.current=false; setThreadPages(value => value + 1); }}>{t('Load older messages')}</Button>}{entries.map((entry,index) => <MessageRow role={narrator&&entry.attribution?.actorId===narrator?'narrator':entry.message.role} key={entry.entryId} index={index} actions={<>
+      {timelineView && bridge.current && selected ?
+        <RendererSlot className="timeline-renderer" item={timelineView} client={bridge.current}
+          state={{conversationId:selected}} onLeave={()=>timeline.select('')}/> :
+      <div data-rtw-part="timeline" className="transcript" ref={transcript} onScroll={event => { const node=event.currentTarget; node.querySelector<HTMLElement>('.history-menu:popover-open')?.hidePopover(); followTranscript.current=node.scrollHeight-node.scrollTop-node.clientHeight<80; }} aria-live="polite">{selected ? <div key={selected} data-rtw-part="conversation" className="message-column">{conversation&&!entries.length&&!aiBusy&&<div className="story-hint">{t('Start a conversation or send an empty message to continue.')}</div>}{cursor && <Button className="load-more" onClick={() => { followTranscript.current=false; setThreadPages(value => value + 1); }}>{t('Load older messages')}</Button>}{entries.map((entry,index) => <MessageRow role={narrator&&entry.attribution?.actorId===narrator?'narrator':entry.message.role} key={entry.entryId} index={index} actions={<>
         <Button onClick={()=>bookmark(entry.messageId)}>{marks.includes(entry.messageId)?t('Remove bookmark'):t('Bookmark')}</Button>
         <Button disabled={locked} onClick={() => history('edit',entry)}>{t('Edit')}</Button>
         <Button disabled={locked} onClick={() => history('fork',entry)}>{t('Fork here')}</Button>
@@ -701,23 +711,25 @@ function Chat() {
         {entry.message.interrupted && entry.attribution && entry.entryId === selectedConversation?.lastEntryId &&
           <Button disabled={locked || !aiAvailable} onClick={() => history('resume',entry)}>{t('Continue')}</Button>}
         {entry.message.role === 'user' && entry.entryId === selectedConversation?.lastEntryId && aiAvailable && <Button disabled={locked} onClick={() => void generate(selected!,entry.messageId)}>{t('Generate reply')}</Button>}
+        {messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item,{ conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId! })}>{contributionLabel(item)}</Button>)}
+        {messageActions.items.map(action => <Button key={action.key} disabled={messageActions.busy} onClick={() => void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}
         <Button disabled={locked} onClick={() => history('delete',entry)}>{t('Delete')}</Button>
       </>}><div className={`message-avatar ${entry.message.role}`}><AssetImage client={bridge.current!} reference={entry.attribution ? portraits[entry.attribution.actorId] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&entry.attribution?.actorId===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? t('You') : t('Assistant'))}</strong>{index===0 && entries.length===1 && !cursor && !aiBusy && conversation?.lastEntryId===entry.entryId && selected && bridge.current && entry.message.role==='assistant' && <OpeningControls client={bridge.current} conversationId={selected} revision={conversation.revision} entryId={entry.entryId} messageId={entry.messageId} disabled={busy||aiBusy||!!unknown||upload!==null} onSelect={id=>{if(workflow.current)void mutate(workflow.current,'begin-select-opening',{conversationId:selected,expectedConversationRevision:conversation.revision,expectedLastEntryId:entry.entryId,openingId:id},[selected]);}}/>}<VersionControls options={alternatives.get(entry.messageId)} message={entry.messageId} disabled={locked}
         onSelect={option => choose(option.chat, option.message)}/>
-      <MessageMarkdown text={entry.message.text} client={bridge.current!} attachments={entry.message.attachments}/>{messageViews.items.map(item => <Button key={item.id} onClick={() => messageViews.open(item,{ conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId! })}>{item.label}</Button>)}{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)}/>)}{messageActions.items.map(action => <Button key={action.key} disabled={messageActions.busy} onClick={() => void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}</div></MessageRow>)}{aiBusy && replyProgress && <div className="reply-live" data-testid="reply-live">{!previews.length&&<div className="reply-live-status" role="status"><span className="signal" aria-hidden="true"><i/><i/><i/><i/><i/></span>{replyStatus}</div>}{previews.map(preview => { const label = preview.subject && speakerNames[preview.subject] || preview.label; const text = (resuming?.prefix ?? '') + replyText(preview.text, label); return <article className="message reply-preview" key={preview.callId} data-testid="reply-preview" aria-label={t('Live reply from {name}', {name:label || t('Scene')})}><div className="message-avatar assistant"><AssetImage client={bridge.current!} reference={preview.subject ? portraits[preview.subject] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&preview.subject===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{label || t('Scene')}</strong>{text ? <MessageMarkdown text={text} streaming client={bridge.current!}/> : <div className="reply-typing" aria-label={t('Waiting for text')}><i/><i/><i/></div>}</div></article>; })}</div>}</div> : <div className="chat-empty">
+      <MessageMarkdown key={JSON.stringify([entry.messageId,entry.message.revision])} text={entry.message.text} client={bridge.current!} attachments={entry.message.attachments}/>{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)}/>)}</div></MessageRow>)}{aiBusy && replyProgress && <div className="reply-live" data-testid="reply-live">{!previews.length&&<div className="reply-live-status" role="status"><span className="signal" aria-hidden="true"><i/><i/><i/><i/><i/></span>{replyStatus}</div>}{previews.map(preview => { const label = preview.subject && speakerNames[preview.subject] || preview.label; const text = (resuming?.prefix ?? '') + replyText(preview.text, label); return <article className="message reply-preview" key={preview.callId} data-testid="reply-preview" aria-label={t('Live reply from {name}', {name:label || t('Scene')})}><div className="message-avatar assistant"><AssetImage client={bridge.current!} reference={preview.subject ? portraits[preview.subject] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&preview.subject===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{label || t('Scene')}</strong>{text ? <MessageMarkdown text={text} streaming client={bridge.current!}/> : <div className="reply-typing" aria-label={t('Waiting for text')}><i/><i/><i/></div>}</div></article>; })}</div>}</div> : <div className="chat-empty">
         {ready&&<Button className="primary" disabled={busy||!!unknown} onClick={groups.size?()=>toggleMenu(':chats'):newChat}>
           <Icon name={groups.size?'chat':'plus'}/>{t(groups.size?'Choose chat':'New scene')}
         </Button>}
-      </div>}</div>
+      </div>}</div>}
       <Notice level="error" message={threadError === 'Refreshing the saved conversation…' ? '' : t(threadError)} />
       <Notice level="error" message={t(error)} />
-      <div className="thread-notices">{messageViews.error && <Notice level="error" message={t(messageViews.error)} />}{messageActions.error && <Notice level="error" message={t(messageActions.error)} />}{notice && (unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />)}{unknown && <div className="unknown"><Button disabled={busy || aiBusy} onClick={() => { if(pendingReply)void generate(pendingReply.conversationId,undefined,pendingReply.operation);else void reread().then(() => { setUnknown(null); setNotice(''); setError(''); }).catch(failure => setError(reason(failure))); }}>{pendingReply? t('Check reply') : t('Check saved chat')}</Button><details><summary>{t('Technical details')}</summary>{unknown.cause && <p>{t('Reason: {reason}', {reason:unknown.cause})}</p>}<p>{t('Known item IDs: {ids}', {ids:unknown.itemIds.join(', ')})}</p></details></div>}</div>
+      <div className="thread-notices">{catalog.error && <Notice level="error" message={t(catalog.error)} />}{messageViews.notice&&<Notice message={t(messageViews.notice)}/>}{messageActions.notice&&<Notice message={messageActions.notice}/>}{messageActions.error && <Notice level="error" message={t(messageActions.error)} />}{notice && (unknown ? <Status>{t(notice)}</Status> : <Notice message={t(notice)} />)}{unknown && <div className="unknown"><Button disabled={busy || aiBusy} onClick={() => { if(pendingReply)void generate(pendingReply.conversationId,undefined,pendingReply.operation);else void reread().then(() => { setUnknown(null); setNotice(''); setError(''); }).catch(failure => setError(reason(failure))); }}>{pendingReply? t('Check reply') : t('Check saved chat')}</Button><details><summary>{t('Technical details')}</summary>{unknown.cause && <p>{t('Reason: {reason}', {reason:unknown.cause})}</p>}<p>{t('Known item IDs: {ids}', {ids:unknown.itemIds.join(', ')})}</p></details></div>}</div>
       {selected&&speaker&&<button className="speaker-choice" onClick={()=>setSpeaker('')} disabled={locked}>
         {t('Next turn')} · {silent?t('No reply'):nextSpeaker?.name??t('Unavailable')} ×</button>}
       {selected&&!speaker&&quick&&entries.length>0&&entries.length<=5&&!text&&!busy&&!aiBusy&&!attachments.length&&
         <div className="quick-replies">{[t('Look around'),t('What happens next?')].map(hint=><Button key={hint}
           onClick={()=>{changeText(hint);textarea.current?.focus()}}>{hint}</Button>)}</div>}
-      {selected && <div className="composer-area">{upload !== null && <progress max={1} value={upload}/>} {!!attachments.length && bridge.current && <AttachmentList client={bridge.current} attachments={attachments} disabled={busy || aiBusy || upload !== null} onRemove={id => !uploading.current && changeAttachments(attachments.filter(a => a.id !== id))} onInsert={a => changeText(text + "\n" + attachmentImageMarkdown(a.name, a.id))} />}<div className="composer" role="form" aria-label={t('Send a message')}>{attachmentPicker()}<textarea aria-label={t('Message')} ref={textarea} value={text} onChange={event => changeText(event.target.value)} placeholder={busy&&!aiBusy?t('Saving message…'):t('Your move…')} disabled={busy || aiBusy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/><ComposerViewShortcuts client={conversation?bridge.current:null}/><DraftActions client={conversation?bridge.current:null} draft={draft.current} revision={selectedConversation?.revision ?? '0'} textarea={textarea} onApply={changeText} disabled={busy || !!unknown}/><ContextMeter key={selected} client={bridge.current} entries={entries} draft={text} older={!!cursor} last={lastUsage?.conversation === selected ? lastUsage : null} running={aiBusy} hasContent={!!text.trim() || attachments.length > 0} disabled={!aiBusy && !canSend} onSend={() => aiBusy ? void stop() : void send()}/></div></div>}</section>
+      {selected && <div data-rtw-part="composer" className="composer-area">{upload !== null && <progress max={1} value={upload}/>} {!!attachments.length && bridge.current && <AttachmentList client={bridge.current} attachments={attachments} disabled={busy || aiBusy || upload !== null} onRemove={id => !uploading.current && changeAttachments(attachments.filter(a => a.id !== id))} onInsert={a => changeText(text + "\n" + attachmentImageMarkdown(a.name, a.id))} />}<div className="composer" role="form" aria-label={t('Send a message')}>{attachmentPicker()}<textarea aria-label={t('Message')} ref={textarea} value={text} onChange={event => changeText(event.target.value)} placeholder={busy&&!aiBusy?t('Saving message…'):t('Your move…')} disabled={busy || aiBusy} rows={1} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/><ComposerViewShortcuts items={catalog.composer} client={conversation?bridge.current:null}/><DraftActions client={conversation?bridge.current:null} draft={draft.current} revision={selectedConversation?.revision ?? '0'} textarea={textarea} onApply={changeText} disabled={busy || !!unknown}/><ContextMeter key={selected} client={bridge.current} entries={entries} draft={text} older={!!cursor} last={lastUsage?.conversation === selected ? lastUsage : null} running={aiBusy} hasContent={!!text.trim() || attachments.length > 0} disabled={!aiBusy && !canSend} onSend={() => aiBusy ? void stop() : void send()}/></div></div>}</section>
     {createOpen&&<Dialog open title={t('New scene')} onClose={()=>{if(!busy)setCreateOpen(false)}}>
       <section className="manage-stack" role="form" aria-label={t('New scene')}>
         <label className="scene-field">{t('Chat name')}

@@ -186,6 +186,7 @@ pub enum Call {
         origin: String,
     },
     ListUi,
+    Offers(Vec<String>),
     WebAccess(String, Option<String>),
     Mount(String),
     Unmount(String),
@@ -218,6 +219,7 @@ impl Call {
                 | Self::BeginSelection(_)
                 | Self::PollSelection(_)
                 | Self::ListUi
+                | Self::Offers(_)
                 | Self::WebAccess(_, _)
                 | Self::Mount(_)
                 | Self::Unmount(_)
@@ -340,6 +342,11 @@ struct Metadata {
 struct Active {
     world_id: String,
     active: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offers {
+    ids: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -875,6 +882,15 @@ impl Request {
                 empty(value)?;
                 Call::ListUi
             }
+            "ui.offers" => {
+                let ids = args::<Offers>(value)?.ids;
+                if !(1..=32).contains(&ids.len())
+                    || ids.iter().any(|id| id.is_empty() || id.len() > 128)
+                {
+                    return Err("invalid catalog batch");
+                }
+                Call::Offers(ids)
+            }
             "ui.mount" => Call::Mount(args::<Mount>(value)?.id),
             "ui.unmount" => Call::Unmount(args::<Unmount>(value)?.channel),
             "session.close" => {
@@ -1189,6 +1205,15 @@ mod tests {
                 .shell_only()
         );
         assert!(Request::decode(&request("ui.list", json!({"key":"other"}))).is_err());
+        assert!(
+            Request::decode(&request("ui.offers", json!({"ids":["a"]})))
+                .unwrap()
+                .call
+                .shell_only()
+        );
+        for ids in [vec![], vec![""], vec!["a"; 33]] {
+            assert!(Request::decode(&request("ui.offers", json!({"ids":ids}))).is_err());
+        }
         assert!(Request::decode(&request("host.random-bytes", json!({"count":32}))).is_err());
         assert!(
             Request::decode(&request(

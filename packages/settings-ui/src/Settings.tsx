@@ -4,7 +4,7 @@ import { connectPanel, type Client, type ResolvedTheme } from '@rintawa/bridge';
 import { observeResource, type Observation } from '@rintawa/domain';
 import { t, useLocale } from './i18n.ts';
 import { Button, Icon, Status } from '@rintawa/ui';
-import { contributionMatches, contributionLabel, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { contributionMatches, contributionLabel, viewFacet, type ViewContribution } from '@rintawa/ui/contributions';
 import '@rintawa/ui/style.css';
 import './style.css';
 function Section({ client, item }: { client: Client; item: ViewContribution | null }) {
@@ -13,7 +13,7 @@ function Section({ client, item }: { client: Client; item: ViewContribution | nu
     if (!item || !element.current) return;
     let disposed = false, mount: { close: () => Promise<void> } | undefined; setError('');
     const {section,sectionName,sectionView,scopeTitle,...state}=client.initialState;
-    client.mountView(item.view, element.current, {...(section===item.id?state:{}),...(scopeTitle?{scopeTitle}:{}),presentedAs:'settings'}, () => { if (!disposed) setError('Section unavailable.'); }).then(value => { if (disposed) void value.close().catch(() => {}); else mount = value; }).catch(error => { if (!disposed) setError(error instanceof Error ? error.message : 'Section unavailable.'); });
+    client.mountView(item.view, element.current, {...(section===item.id?state:{}),...(scopeTitle?{scopeTitle}:{}),presentedAs:'settings',offerId:item.localId!}, () => { if (!disposed) setError('Section unavailable.'); }).then(value => { if (disposed) void value.close().catch(() => {}); else mount = value; }).catch(error => { if (!disposed) setError(error instanceof Error ? error.message : 'Section unavailable.'); });
     return () => { disposed = true; void mount?.close().catch(() => {}); };
   }, [client, item?.id, item?.view.activation, attempt]);
   return <section className="settings-content"><div className="settings-section-slot" hidden={!!error || !item} ref={element} />{error && <div className="settings-section-recovery"><Status error>{error}</Status>{item && <Button onClick={()=>setAttempt(v=>v+1)}>{t('Reconnect section')}</Button>}</div>}{!item && <Status>{t('No active settings sections.')}</Status>}</section>;
@@ -42,10 +42,11 @@ function App() {
     connectPanel(updateTheme).then(value=>{
       if(disposed){value.dispose();return;}active=value;setSelected(value.initialState.section??'');setClient(value);
       let target=value.initialState.sectionName, targetView=value.initialState.sectionView;
-      watch.current=observeResource({client:value,read:signal=>viewContributions(value,'rintawa/ui/settings/sections/v1','title',signal),
+      const plan = viewFacet(value.worldId, 'rintawa/ui/settings/sections/v1', 'title');
+      watch.current=observeResource({client:value,read: async () => plan(await value.views()),
         apply:next=>{
           if(target||targetView){
-            const found=next.items.filter(item=>targetView?item.view.id===targetView:item.id===item.view.id+'/'+target);
+            const found=next.items.filter(item=>targetView?item.view.id===targetView:item.localId===target);
             if(found.length===1){setSelected(found[0].id);target='';targetView=''}
           }
           setItems(next.items);setError(next.rejected?'Some settings contributions are invalid or ambiguous.':'');},

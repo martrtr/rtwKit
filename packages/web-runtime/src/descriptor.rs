@@ -10,7 +10,7 @@ pub struct ProvidedContract {
     pub version: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contribution {
     pub point: String,
@@ -56,6 +56,9 @@ pub struct Descriptor {
     pub provides: Vec<ProvidedContract>,
     #[serde(default)]
     pub contributions: Vec<Contribution>,
+    /// Public catalog metadata. Never registers a transport responder.
+    #[serde(default)]
+    pub offers: Vec<Contribution>,
 }
 
 fn launchable_by_default() -> bool {
@@ -86,7 +89,11 @@ impl Descriptor {
         if descriptor.title.trim().is_empty()
             || descriptor.title.chars().count() > 128
             || descriptor.provides.len() > 8
-            || descriptor.contributions.len() > MAX_CONTRIBUTIONS
+            || descriptor.contributions.len() + descriptor.offers.len() > MAX_CONTRIBUTIONS
+            || !descriptor.offers.iter().all(|offer| valid_point(&offer.point))
+            // Bound the actual serialized size, including JSON escaping. A batch
+            // of 32 catalog entries must fit in a single shell response.
+            || serde_json::to_vec(&descriptor.offers).map_err(|_| ())?.len() > 16 * 1024
             || descriptor
                 .contributions
                 .iter()
@@ -111,6 +118,21 @@ impl Descriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_offers_are_bounded_and_distinct_from_transport() {
+        let row = "[[offers]]\npoint = 'example/editor/v1'\npayload = '{}'\n";
+        let descriptor = Descriptor::parse(format!("{BASE}{row}{row}").as_bytes()).unwrap();
+        assert_eq!(descriptor.offers.len(), 2);
+        assert!(descriptor.contributions.is_empty());
+        for bad in [
+            row.replace("v1", "*"),
+            row.replace("{}", &"\\".repeat(8192)),
+            row.repeat(17),
+        ] {
+            assert!(Descriptor::parse(format!("{BASE}{bad}").as_bytes()).is_err());
+        }
+    }
 
     const BASE: &str = "entry = 'web/index.html'\ntitle = 'View'\n";
 

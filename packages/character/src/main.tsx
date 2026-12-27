@@ -6,7 +6,7 @@ import { DomainClient, observeResource, readRoleplayRoles, type Observation, typ
 import { NotificationProvider, Notice, AssetImage, Button, Icon, Status } from '@rintawa/ui';
 import '@rintawa/ui/style.css';
 import './style.css';
-import { contributionLabel, isCustomCharacterRole, viewContributions, type ViewContribution } from '@rintawa/ui/contributions';
+import { contributionLabel, isCustomCharacterRole, viewFacet, type ViewContribution } from '@rintawa/ui/contributions';
 import { ProfileEditor, type Character } from './ProfileEditor';
 
 import { readCharacterRoles } from './detail-roles';
@@ -85,8 +85,9 @@ function App() {
   }, []);
   useEffect(() => {
     if (!client) return;
+    const plan = viewFacet(client.worldId, 'rintawa/character/detail-views/v1', 'label');
     const watch = observeResource({ client,
-      read: signal => viewContributions(client, 'rintawa/character/detail-views/v1', 'label', signal),
+      read: async () => plan(await client.views()),
       apply: result => { setViews(result.items); setViewError(result.rejected ? 'Some character views were rejected.' : ''); },
       failed: e => setViewError(String(e)),
     });

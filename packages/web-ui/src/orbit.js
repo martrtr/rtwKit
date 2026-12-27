@@ -1,3 +1,4 @@
+import {graphTargets} from '@rintawa/ui/graph';
 import {populate, step, constrain} from './orbit-physics.js';
 import {bindPinch} from '@rintawa/ui';
 import {mountLogo} from './planet.js';
@@ -6,7 +7,8 @@ const { cos, hypot, min, max } = Math;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (x, a, b) => max(a, min(b, x));
 
-export function mountGraph(surface, action) {
+export function mountGraph(surface, action, client) {
+  let pendingLayout, targetPositions, timer;
   const el = surface.querySelector('#space');
   const globe = surface.querySelector('.planet');
   const emblem = surface.querySelector('canvas');
@@ -90,7 +92,15 @@ export function mountGraph(surface, action) {
     ticks = 0;
   }
   function simulate() {
-    step(nodes,size,R,{width:W,height:H,zoom,px,py},drag?.node);
+    if (targetPositions) {
+      for (const node of nodes) {
+        if (node === drag?.node) continue;
+        const [x,y] = targetPositions[node.i+1];
+        const amount = reduced.matches ? 1 : .15;
+        node.x += (x-node.x)*amount;
+        node.y += (y-node.y)*amount;
+      }
+    } else step(nodes,size,R,{width:W,height:H,zoom,px,py},drag?.node);
     // Reproject the requested pan as the edge worlds relax. Reusing the
     // clamped offset here would strand several worlds inside the viewport.
     if (!drag?.node) camera(panTarget?.x??px,panTarget?.y??py);
@@ -132,6 +142,9 @@ export function mountGraph(surface, action) {
     frame = requestAnimationFrame(animate);
   }
   function resize() {
+    clearTimeout(timer);
+    pendingLayout?.abort();
+    targetPositions = null;
     // A collapsed iframe has no coordinate system. Keep the last valid layout
     // until ResizeObserver supplies a measurable viewport again.
     if (layout() === false) {
@@ -141,6 +154,19 @@ export function mountGraph(surface, action) {
     if (!el) {
       wake();
       return;
+    }
+    if (client && nodes.length) {
+      const controller = pendingLayout = new AbortController();
+      timer = setTimeout(async () => {
+        const points = await graphTargets(client, {
+          width: W, height: H, fixed: 0, radii: [R,...nodes.map(n=>n.r)],
+          edges: nodes.map(n=>[0,n.i+1]),
+        }, controller.signal);
+        if (points && !controller.signal.aborted) {
+          targetPositions = points;
+          wake();
+        }
+      }, 80);
     }
     for (let i = 0; i < min(65, 12000 / max(1,nodes.length)); i++) simulate();
     render();
@@ -179,7 +205,7 @@ export function mountGraph(surface, action) {
       return all('.node,.worldCard', surface).find((b) => inside(b, e, 4));
     }
     if (d.node || d.card) {
-      if (inside(actions, e, 6)) {
+      if ((d.node?.b ?? d.card).dataset.id && inside(actions, e, 6)) {
         // Test actual button bounds so a gap cannot accidentally mean delete.
         return [configure, power, remove].find(button => inside(button,e));
       }
@@ -244,7 +270,7 @@ export function mountGraph(surface, action) {
       surface.classList.add('pull');
       logo.move(e);
     } else if (drag.card) {
-      surface.classList.add('carry');
+      if (drag.card.dataset.id) surface.classList.add('carry');
       if (!drag.ghost) {
         drag.card.classList.add('moving');
         drag.ghost = drag.card.querySelector('.cover').cloneNode(true);
@@ -254,7 +280,7 @@ export function mountGraph(surface, action) {
       drag.ghost.style.left = e.clientX + 'px';
       drag.ghost.style.top = e.clientY + 'px';
     } else if (drag.node) {
-      surface.classList.add('carry');
+      if (drag.node.b.dataset.id) surface.classList.add('carry');
       drag.node.x = drag.ox + dx / zoom;
       drag.node.y = drag.oy + dy / zoom;
       drag.node.b.classList.add('moving');
@@ -294,7 +320,9 @@ export function mountGraph(surface, action) {
       }
       return action(target===remove?'ui.review-delete-world':'ui.configure-world',{worldId:id});
     }
-    action('ui.open-world',{worldId:target===globe?id:target.dataset.id});
+    const button = target===globe ? (d.node?.b ?? d.card) : target;
+    if (!button.dataset.id) return button.click();
+    action('ui.open-world',{worldId:button.dataset.id});
   }
   surface.onpointerup = surface.onpointercancel = surface.onlostpointercapture = finish;
   surface.onclick = (e) => {
@@ -302,6 +330,8 @@ export function mountGraph(surface, action) {
   };
   const dispose = () => {
     cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    pendingLayout?.abort();
     stopPinch?.();
     ro.disconnect();
     logo?.stop();

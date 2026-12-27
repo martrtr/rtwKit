@@ -27,6 +27,8 @@ export const messages = catalogFromRows([
   ["Restore","Восстановить","Wiederherstellen","Restaurer","Restaurar","Restaurar","恢复","復元"],
   ["Move to trash","В корзину","In den Papierkorb","Mettre à la corbeille","Mover a la papelera","Mover para a lixeira","移至回收站","ゴミ箱に移動"],
   ["You can restore this chat from Trash. Separate forks will stay in the list.","Чат можно восстановить из корзины. Отдельные ветки останутся в списке.","Du kannst diesen Chat aus dem Papierkorb wiederherstellen. Separate Zweige bleiben in der Liste.","Vous pouvez restaurer cette discussion depuis la corbeille. Les branches distinctes restent dans la liste.","Puedes restaurar este chat desde la papelera. Las ramas independientes seguirán en la lista.","Você pode restaurar esta conversa da lixeira. As ramificações separadas continuarão na lista.","可从回收站恢复此聊天。独立分支将保留在列表中。","このチャットはゴミ箱から復元できます。個別の分岐はリストに残ります。"],
+  ["Message display", "Вид сообщений", "Nachrichtenansicht", "Affichage des messages", "Vista de mensajes", "Exibição de mensagens", "消息显示", "メッセージ表示"],
+  ["Standard", "Стандартный", "Standard", "Standard", "Estándar", "Padrão", "标准", "標準"],
   ["Chat settings", "Настройки чата", "Chat-Einstellungen", "Réglages du chat", "Ajustes del chat", "Configurações do chat", "聊天设置", "チャット設定"],
   ["Text size", "Размер текста", "Schriftgröße", "Taille du texte", "Tamaño del texto", "Tamanho do texto", "文字大小", "文字サイズ"],
   ["Location background", "Фон локации", "Ortshintergrund", "Fond du lieu", "Fondo del lugar", "Fundo do local", "地点背景", "場所の背景"],

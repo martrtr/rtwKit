@@ -136,7 +136,7 @@ tags to local presentation choices. Ignore unknown tags. Never execute tags
 as commands or interpret them as paths. These hints apply to one message and
 do not modify the character's persistent psychological state.
 
-A view at `rintawa/chat/message-views/v1` can pass its supplied message
+A `rintawa/ui/context-views/v1` tool accepting `rintawa.chat.entry-ref@1` can pass its supplied message
 context identifiers to `get-message`. Only interpret schemas and values
 your renderer understands. For example, look up `example.tail@1` and
 `speed` together. These are model suggestions, never proof of origin or
