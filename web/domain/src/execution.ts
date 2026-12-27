@@ -1,12 +1,20 @@
 /** Observation of a generic run over the existing application transport. */
-import { BridgeError, type Client } from '@rintawa/bridge';
+import { BridgeError, type Caller, type Client } from '@rintawa/bridge';
 import { DomainClient, DomainError } from './index.ts';
-export type ExecutionOperation = { operation: string; deadlineMillis: number };
-export class ExecutionAdmissionUnknown extends Error {
-  readonly operation:string;
+const endpoint = 'rintawa/execution/v3';
+export type ExecutionReference = Readonly<{ operation: string; provider: Readonly<Caller> }>;
+export type ExecutionOperation = ExecutionReference & { readonly deadlineMillis: number };
+export class ExecutionAdmissionUnknown extends Error implements ExecutionReference {
+  readonly operation: string;
+  readonly provider: Readonly<Caller>;
   readonly code='execution-admission-unknown';
   readonly outcome='unknown';
-  constructor(operation: string) { super('execution-admission-unknown'); this.name='ExecutionAdmissionUnknown'; this.operation=operation; }
+  constructor(ref: ExecutionReference) {
+    super('execution-admission-unknown');
+    this.name='ExecutionAdmissionUnknown';
+    this.operation=ref.operation;
+    this.provider=ref.provider;
+  }
 }
 const operationToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
 
@@ -48,26 +56,59 @@ async function pause(signal?: AbortSignal): Promise<void> {
   });
 }
 export class ExecutionClient {
-  readonly domain: DomainClient;
-  constructor(client: Pick<Client, 'query'>) { this.domain = new DomainClient(client, 'rintawa/execution/v3'); }
-  async describe(signal?: AbortSignal): Promise<unknown> { return this.domain.request('describe', {}, signal); }
-  private admission(value: unknown, operation: string): ExecutionOperation {
-    if (!record(value) || value.status !== 'pending' || value.operation !== operation || !Number.isInteger(value.deadlineMillis) || (value.deadlineMillis as number) < 1 || (value.deadlineMillis as number) > 900_000) invalid();
-    return { operation, deadlineMillis: value.deadlineMillis as number };
+  private readonly client: Pick<Client, 'request' | 'queryPeer'>;
+  constructor(client: Pick<Client, 'request' | 'queryPeer'>) { this.client = client; }
+
+  private async selected(): Promise<Readonly<Caller>> {
+    const owners = await this.client.request('runtime-context.selected-providers', {
+      id: 'rintawa.execution', version: 3,
+    }) as Caller[];
+    if (owners.length !== 1) throw new DomainError(owners.length ? 'ambiguous-owner' : 'unavailable', 'not-started');
+    return Object.freeze({ ...owners[0] });
   }
-  async recover(operation: string): Promise<ExecutionOperation> {
-    if (!/^[A-Za-z0-9_-]{43}$/.test(operation)) throw new DomainError('invalid-operation','not-started');
-    return this.admission(await this.domain.request('recover', { operation }),operation);
+  // A missing response can be transient. Only recheck selection after a failed
+  // read, never to redirect a handle or to infer that no effect occurred.
+  private async checkOwner(error: unknown, provider: Readonly<Caller>): Promise<void> {
+    if (!(error instanceof DomainError || error instanceof BridgeError) || error.code !== 'unavailable') return;
+    const current = await this.selected().catch(() => null);
+    if (current && (current.instanceId !== provider.instanceId || current.componentId !== provider.componentId
+      || current.activation !== provider.activation)) throw new DomainError('execution-provider-changed');
+  }
+  private bound(ref: ExecutionReference) {
+    if (!ref?.provider || typeof ref.operation !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ref.operation))
+      throw new DomainError('invalid-operation','not-started');
+    return DomainClient.forPeer(this.client, endpoint, ref.provider);
+  }
+  async describe(signal?: AbortSignal): Promise<unknown> {
+    stopped(signal);
+    const owner = await this.selected();
+    return DomainClient.forPeer(this.client, endpoint, owner).request('describe', {}, signal);
+  }
+  private admission(value: unknown, ref: ExecutionReference): ExecutionOperation {
+    if (!record(value) || value.status !== 'pending' || value.operation !== ref.operation || !Number.isInteger(value.deadlineMillis) || (value.deadlineMillis as number) < 1 || (value.deadlineMillis as number) > 900_000) invalid();
+    return Object.freeze({ operation: ref.operation, provider: ref.provider, deadlineMillis: value.deadlineMillis as number });
+  }
+  async recover(ref: ExecutionReference): Promise<ExecutionOperation> {
+    const domain = this.bound(ref);
+    const snapshot = { operation: ref.operation, provider: Object.freeze({ ...ref.provider }) };
+    try {
+      return this.admission(await domain.request('recover', { operation: snapshot.operation }), snapshot);
+    } catch (error) {
+      await this.checkOwner(error, snapshot.provider);
+      throw error;
+    }
   }
   async begin(profileId: string, inputSchema: string, input: unknown, shouldStop?: () => boolean): Promise<ExecutionOperation> {
-    const operation=operationToken();
+    if (shouldStop?.()) throw new DomainError('generation-stopped','not-started');
+    const ref = { operation: operationToken(), provider: await this.selected() };
+    const domain = this.bound(ref);
     const deadline = performance.now() + 65_000;
     // Retry only the explicit, known-not-started maintenance rejection. A
     // missing reply remains an unknown admission and gets exact recovery.
     for (;;) {
       if (shouldStop?.()) throw new DomainError('generation-stopped','not-started');
       try {
-        return this.admission(await this.domain.request('begin', { operation,profileId,inputSchema,input }),operation);
+        return this.admission(await domain.request('begin', { operation: ref.operation, profileId, inputSchema, input }), ref);
       } catch(error) {
         if ((error instanceof DomainError || error instanceof BridgeError) && error.outcome==='not-started') {
           if (error instanceof DomainError && error.code==='maintenance-busy' && performance.now()<deadline) {
@@ -75,16 +116,27 @@ export class ExecutionClient {
           }
           throw error;
         }
-        try { return await this.recover(operation); }
-        catch { throw new ExecutionAdmissionUnknown(operation); }
+        try { return await this.recover(ref); }
+        catch { throw new ExecutionAdmissionUnknown(ref); }
       }
     }
   }
-  async status(operation: ExecutionOperation, after: string | null, signal?: AbortSignal): Promise<ExecutionReport> { return report(await this.domain.request('status', { operation: operation.operation, after }, signal)); }
-  async cancel(operation: ExecutionOperation): Promise<void> { await this.domain.request('cancel', { operation: operation.operation }); }
+  async status(operation: ExecutionOperation, after: string | null, signal?: AbortSignal): Promise<ExecutionReport> {
+    const domain = this.bound(operation);
+    try {
+      return report(await domain.request('status', { operation: operation.operation, after }, signal));
+    } catch (error) {
+      stopped(signal);
+      await this.checkOwner(error, operation.provider);
+      throw error;
+    }
+  }
+  async cancel(operation: ExecutionOperation): Promise<void> {
+    await this.bound(operation).request('cancel', { operation: operation.operation });
+  }
   async release(operation: ExecutionOperation): Promise<void> {
     // Existing bounded cleanup handling; this does not start/replay a run.
-    await this.domain.release(operation);
+    await this.bound(operation).release(operation);
   }
   /** Follows progress on a borrowed handle; the caller owns recovery and release. */
   async observe(operation: ExecutionOperation, signal?: AbortSignal, progress?: (row: ExecutionProgress) => void): Promise<ExecutionReport> {

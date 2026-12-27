@@ -120,8 +120,18 @@ fit; structural candidates/references and dependent pages remain sequential.
 Collection replies use null receipt, and their values must fit budgetBytes.
 Optional omissions are visible.
 
-The browser `ExecutionClient` in `web/domain` uses the existing transport and codec,
-requires status cursors, drains terminal receipt pages, and never replays begin.
+The browser `ExecutionClient` resolves one selected `rintawa.execution@3` provider
+for each new run. Missing or ambiguous selection prevents dispatch. The local
+`ExecutionReference` includes the operation token and the selected instance,
+component and activation. Keep the reference for recovery. Pass the operation
+or the caught `ExecutionAdmissionUnknown` to `client.recover` instead of a bare
+token. Only the token travels in the request body. Maintenance retries, recovery,
+observation, cancellation and release target the original activation even when
+another provider is selected. If an unavailable read reveals a replacement,
+`execution-provider-changed` leaves the outcome unknown. Reconcile saved state
+before starting a new run.
+
+Use `observe` to drain terminal receipt pages and `release` to retire the handle.
 After cursor expiry it reads the retained snapshot and suppresses repeated delivered
 progress. Its local observation timeout does not assert remote cancellation.
 

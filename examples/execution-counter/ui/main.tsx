@@ -8,7 +8,7 @@ function Counter() {
  useEffect(()=>{alive.current=true;void connectPanel().then(c=>{if(!alive.current){c.dispose();return;}client.current=c;execution.current=new ExecutionClient(c);setReady(true);}).catch(e=>setResult(String(e)));return()=>{alive.current=false;if(operation.current)void execution.current?.release(operation.current).catch(()=>{});client.current?.dispose();};},[]);
  async function run(){if(!execution.current)return;setBusy(true);setResult('Running…');let admitted=false;
   try{const op=await execution.current.begin('12c0a39c-7cba-4b90-bcbf-ceb446ac0788','example.mechanics.input@1',{binding:'mechanics',operation:'increment',inputSchema:'example.counter.action@1',input:{amount:Number(amount)}});admitted=true;operation.current=op;if(alive.current)setCanCancel(true);
-   const report=await execution.current.wait(op);if(alive.current){setResult(JSON.stringify(report,null,2));setUnknown(report.status==='unknown');}
+   const report=await execution.current.observe(op);if(alive.current){setResult(JSON.stringify(report,null,2));setUnknown(report.status==='unknown');}
   }catch(e){if(alive.current){setResult(String(e));if(admitted || !((e instanceof DomainError || e instanceof BridgeError) && e.outcome==='not-started'))setUnknown(true);}}
   finally{if(operation.current){await execution.current.release(operation.current).catch(()=>{});operation.current=null;}if(alive.current){setCanCancel(false);setBusy(false);}}
  }

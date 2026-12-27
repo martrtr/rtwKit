@@ -407,7 +407,16 @@ try{
   await cdp.evaluate("document.querySelector('[data-narration=classic]').click()",panel,true);
   await cdp.click('Save changes',panel);
   await eventually(async()=>(await nc('get-roles')).narration==='classic','Mode saved',30000);
-  assert.deepEqual((await turn(conversationId,'direct')).map(r=>r.attribution.actorId),[actor]);
+  // Exercise the browser ExecutionClient here, including directed admission and polling.
+  await cdp.openPanel('Chat');
+  const chatFrame=await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'Chat after mode change',30000);
+  await cdp.selectConversation('Native story',chatFrame);
+  const beforeTurn=(await cc('recent',{conversationId})).items.length;
+  await cdp.setInput('textarea[aria-label="Message"]','CASE:direct',chatFrame);
+  await cdp.click('Send',chatFrame);
+  await cdp.waitText('Just us.',chatFrame);
+  const added=(await cc('recent',{conversationId})).items.slice(beforeTurn);
+  assert.deepEqual(added.map(r=>[r.attribution.actorId,r.message.text]),[[roles.playerId,'CASE:direct'],[actor,'Just us.']]);
   checks.push('Scene and Narrator UI persist the new cast and mode for the next turn');
 
  }else if(process.env.RTWKIT_EXPRESSIONS_ONLY==='1'){

@@ -12,7 +12,7 @@ import { branchTitle } from './branch-title';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { connectPanel, BridgeError, type StagePanel, type StageAction, type Client, type AssetRef } from '@rintawa/bridge';
-import { readRoleplayRoles, DomainClient, DomainError, ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
+import { readRoleplayRoles, DomainClient, DomainError, ExecutionClient, ExecutionAdmissionUnknown, type ExecutionOperation, type ExecutionReference, type Operation, type OperationStatus, observeResource, type Observation } from '@rintawa/domain';
 import { StageDrawer, TitleImage, NotificationProvider, Notice, uploadAsset, AssetImage, Button, Dialog, Icon, Input, Status } from '@rintawa/ui';
 import { ContextMeter } from './ContextMeter';
 import { publishedReplyId, readReplyUsage, type ReplyUsage } from './context-usage';
@@ -105,7 +105,7 @@ function Chat() {
   const [threadError, setThreadError] = useState('');
   const [notice, setNotice] = useState('');
   const [unknown, setUnknown] = useState<{ itemIds: string[]; cause?: string } | null>(null);
-  const [pendingReply, setPendingReply] = useState<{conversationId:string;operation:string} | null>(null);
+  const [pendingReply, setPendingReply] = useState<{conversationId:string;operation:ExecutionReference} | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [replacement, setReplacement] = useState('');
   const [queuedReply, setQueuedReply] = useState<{ conversationId: string; source: string; resume?: Resume } | null>(null);
@@ -376,7 +376,7 @@ function Chat() {
     }
     await refreshThread();
   };
-  const generate = async (id: string, userMessageId?: string, recovery?: string, resume?: Resume, requestedSubject?:string) => {
+  const generate = async (id: string, userMessageId?: string, recovery?: ExecutionReference, resume?: Resume, requestedSubject?:string) => {
     if (!execution.current || !chat.current || generating.current) return;
     generating.current = true;
     stopRequested.current = false;
@@ -435,12 +435,18 @@ function Chat() {
         } else await reconcileReply(id);
       }
     } catch (failure) {
-      const token = failure instanceof ExecutionAdmissionUnknown ? failure.operation : recovery ?? operation?.operation;
+      const reference = failure instanceof ExecutionAdmissionUnknown ? failure : recovery ?? operation;
       const absent = !!recovery && !operation && failure instanceof DomainError && failure.code==='invalid-operation' && failure.outcome==='not-started';
-      if (token && !terminalKnown && !absent) {
+      if (reference && failure instanceof DomainError && failure.code === 'execution-provider-changed') {
+        if (mounted.current) {
+          setPendingReply(null);
+          setUnknown({itemIds:[id],cause:failure.code});
+          setNotice('The reply could not be confirmed. Check the saved conversation before starting another reply.');
+        }
+      } else if (reference && !terminalKnown && !absent) {
         retainOperation = true;
         if (mounted.current) {
-          setPendingReply({conversationId:id,operation:token}); setUnknown({itemIds:[id],cause:reason(failure)});
+          setPendingReply({conversationId:id,operation:reference}); setUnknown({itemIds:[id],cause:reason(failure)});
           setNotice('The reply may still be running. Check the exact reply before starting another.');
         }
       } else if (absent && mounted.current) {
