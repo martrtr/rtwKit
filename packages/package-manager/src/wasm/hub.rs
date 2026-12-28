@@ -429,6 +429,8 @@ impl Media {
         let media = match p.file.rsplit_once('.').map(|(_, ext)| ext) {
             Some("png") => "image/png",
             Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            Some("jpeg") => "image/jpeg",
             Some("mp4") => "video/mp4",
             Some("webm") => "video/webm",
             _ => return Err("invalid"),

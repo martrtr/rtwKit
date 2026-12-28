@@ -171,13 +171,15 @@ pub fn append(items: &mut Items, page: &Blob, bytes: &[u8]) -> Result<()> {
         }
         row.file.check(&["rtw"], 256 * 1024 * 1024)?;
         if let Some(avatar) = &row.avatar {
-            avatar.image.check(&["webp", "png"], 256 * 1024)?;
+            avatar
+                .image
+                .check(&["webp", "png", "gif", "jpeg"], 256 * 1024)?;
         }
         for p in &row.previews {
             if p.file.ends_with(".webm") || p.file.ends_with(".mp4") {
                 p.check(&["webm", "mp4"], 8 * 1024 * 1024)?;
             } else {
-                p.check(&["webp", "png"], 4 * 1024 * 1024)?;
+                p.check(&["webp", "png", "gif", "jpeg"], 4 * 1024 * 1024)?;
             }
         }
         if items.insert(row.id.clone(), row).is_some() {
@@ -245,6 +247,10 @@ mod tests {
             };
             append(&mut Items::new(), &descriptor, &data).is_ok()
         };
+        for format in ["png", "webp", "gif", "jpeg"] {
+            assert!(accepts(format, format, 4 * 1024 * 1024));
+            assert!(!accepts(format, format, 4 * 1024 * 1024 + 1));
+        }
         assert!(accepts("png", "webm", 8 * 1024 * 1024));
         assert!(accepts("webp", "mp4", 1000));
         assert!(!accepts("mp4", "mp4", 1000));
