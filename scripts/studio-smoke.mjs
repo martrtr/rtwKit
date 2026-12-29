@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
-import { access, appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installDesktop, openBrowser } from './launcher-fixture.mjs';
@@ -179,6 +179,24 @@ try {
   await cdp.waitText('first', firstView);
   await cdp.manageSection('Studio');
   panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after opening the first build');
+  // A new Host import cannot be fixed by approving the build again.
+  const backend = join(project, 'backend.wasm');
+  await writeFile(backend, '(component (import "missing-host-function" (func)))');
+  await writeFile(join(project, 'manifest.toml'), manifest +
+    '[[components]]\nid="backend"\nkind="runtime"\ntarget="rintawa.runtime.wasm-component@1"\nentry="backend.wasm"\n');
+  await click('Rebuild');
+  await cdp.waitText('Core rejected this build in General', panel);
+  assert.equal(await selected(), first);
+  await checkWorlds(first);
+  assert.match(log, /missing-host-function/);
+  assert.equal(await cdp.evaluate('!!document.querySelector(".update-consent")'), false);
+  await openProbe();
+  await cdp.waitText('first', await eventually(async () => (await cdp.panelContexts('.probe'))[0], 'preserved build'));
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after rejection');
+  await cdp.waitText('Build not applied', panel);
+  await rm(backend);
+  await writeFile(join(project, 'manifest.toml'), manifest);
   await writeFile(entry, '<div class="probe">second</div><script type="module" src="./main.js"></script>');
   // Batch builds must leave even followed instances untouched until approval.
   await click('Rebuild all and restart');

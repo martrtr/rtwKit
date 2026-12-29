@@ -796,7 +796,10 @@ impl Project {
             target.slot.as_deref(),
             None,
         )
-        .map_err(error)?;
+        .map_err(|err| match err {
+            composition::Error::Rejected if target.scope == "host" => "host-rejected".into(),
+            other => error(other),
+        })?;
         if selected.instance_id != target.instance {
             return Err("selection-changed".into());
         }

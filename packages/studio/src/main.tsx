@@ -33,6 +33,9 @@ type Row = {
 function needsReview(work: Row['work']) {
   return Object.values(work.issues).some(issue => issue !== 'selection-changed');
 }
+function hostRejected(work: Row['work']) {
+  return Object.values(work.issues).includes('host-rejected');
+}
 type Project = { path: string; recipe: boolean };
 type World = { scope: string; title: string };
 type Snapshot = {
@@ -197,7 +200,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     pendingReview.current = null;
     if (typeof request === 'string') {
       const result = state.projects.find(p => p.config.path === request)?.work;
-      if (result && !result.error && needsReview(result))
+      if (result && !result.error && !hostRejected(result) && needsReview(result))
         void run(() => reviewBatch(state));
     } else if (state.batch === request) {
       void run(() => reviewBatch(state));
@@ -259,6 +262,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     ),
     'project-unavailable': t('Check the directory path and access.', 'Проверьте путь и доступ к папке.'),
   };
+  const rejected = work && hostRejected(work);
   const buildError = work?.error && work.error !== 'build-error' ? work.error : null;
   const buildNotice = buildError && (messages[buildError] ?? t(
     'Build failed. See the details in Studio.',
@@ -275,6 +279,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     if (work?.building) return t('Building…', 'Сборка…');
     if (work?.queued) return t('Build queued', 'Сборка в очереди');
     if (work?.error) return t('Check build', 'Проверьте сборку');
+    if (rejected) return t('Build not applied', 'Сборка не применена');
     if (work && needsReview(work)) return t('Review required', 'Нужно подтверждение');
     if (work && Object.keys(work.issues).length) return t('Manual selection preserved', 'Ручной выбор сохранён');
     if (work?.selected) return t('Build selected', 'Сборка выбрана') + ' · ' + work.selected;
@@ -404,7 +409,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
             {!hub && (
               <>
                 <section>
-                  <header>
+                  <header className={rejected ? 'build-rejection' : undefined}>
                     <strong>
                       {buildStatus()}
                     </strong>
@@ -413,6 +418,10 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                         {work.version} · {short(work.digest)}
                       </code>
                     )}
+                    {rejected && <p role="alert">{t(
+                      'Core rejected this build in General. The previous build is still selected. Check the Host log for details.',
+                      'Core отклонил обновление в разделе «Общие». Там осталась прежняя сборка. Подробности в журнале Host.',
+                    )}</p>}
                   </header>
                   {buildError && !messages[buildError] && (
                     <details className="build-details" open>
@@ -452,7 +461,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                                 <small title={a.instance}>
                                   {a.slot ?? t('Default', 'По умолчанию')} · {short(a.digest)}
                                 </small>
-                                {issue && <small>{messages[issue] ?? issue}</small>}
+                                {issue && issue !== 'host-rejected' && <small>{messages[issue] ?? issue}</small>}
                               </div>
                               {work.digest && !linked.includes(a) && (
                                 <Button className="primary" disabled={blocked} onClick={() => review(scope, a.slot)}>
