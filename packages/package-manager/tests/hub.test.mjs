@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {alternativeContracts,compareReleases,entries,readCatalog,matches} from '../src/hub.ts';
+import {alternativeContracts,compareReleases,entries,readCatalog,matches,matchingWorlds} from '../src/hub.ts';
 
 import {contracts,prepare,resolve} from '../src/dependencies.ts';
 
@@ -9,6 +9,32 @@ const row={id:'author/example',subject:'author.example',platform:'any',content:'
 const snapshot={platform:'linux-x86_64',rows:[row]};
 const old={digest:'old',subject:row.subject,slot:null};
 const local={...old,content:row.content,version:row.card.version};
+
+test('World search finds distinct templates and keeps other builds separate from exact matches',()=>{
+  const digest=letter=>'sha256:'+letter.repeat(64);
+  const extension={...row,file:{digest:digest('a'),bytes:32},card:{...row.card,name:'Story Notes'}};
+  const build={subject:row.subject,digest:digest('a')};
+  const other={...build,digest:digest('b')};
+  const template=(id,worldExtensions)=>({...row,id,subject:null,content:'rintawa.world-template@1',worldExtensions});
+  const list=(...rows)=>entries({...snapshot,rows},new Map(),[]);
+  const items=list(template('both',[build,other]),template('previous',[other]),
+    template('similar',[{...build,subject:row.subject+'.plus',digest:digest('c')}]),
+    template('empty',[]),template('unknown'),template('invalid',[build,build]),
+    template('broken',[build,null]),{...extension,worldExtensions:[build],platform:'windows-x86_64'});
+  const ids=query=>[...matchingWorlds(items,query).keys()].map(item=>item.row.id);
+  assert.deepEqual(ids(''),['both','previous','similar']);
+  assert.deepEqual(ids(' nOteS '),['both','previous']);
+  assert.deepEqual(ids(row.subject),['both','previous']);
+  assert.deepEqual(ids(digest('a')),['both']);
+  assert.deepEqual(ids('1.0.0'),[]);
+  assert.deepEqual(items[0].members.map(m=>m.exact),[true,false]);
+  assert.deepEqual(items[3].members,[]);
+  for(const item of items.slice(4))assert.equal(item.members,undefined);
+  const [ambiguous]=list(template('world',[build,other]),extension,
+    {...extension,id:'different/listing',file:{digest:digest('c'),bytes:11}});
+  assert.equal(ambiguous.members[0].listing.id,extension.id);
+  assert.equal(ambiguous.members[1].listing,null);
+});
 
 test('only an exact receipt links a selected extension to Hub updates',()=>{
   const entry=(item,src=snapshot)=>entries(src,new Map([[item.digest,item]]),[old])[0];

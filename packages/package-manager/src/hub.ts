@@ -3,12 +3,14 @@ import type { Artifact } from './inventory';
 import type { Selection } from './scope';
 
 type Media = {digest:string;file:string;bytes:number};
+type WorldExtension={subject:string;digest:string};
 export type HubRelease = {version:string;file:Media;contracts?:Partial<Contracts>};
 export type Listing = {
   contracts?:Partial<Contracts>; downloads?:number|null;
   id:string; subject:string|null; platform:string; content:string;
   file:{digest:string;bytes:number}; avatar?:{image:Media;pixelated:boolean}; previews:Media[];
   history?:HubRelease[];
+  worldExtensions?:WorldExtension[];
   card:{ name:string; version:string; summary:string; license:string; tags:string[]; changes:string[] };
 };
 export type Snapshot = { rows:Listing[]; platform:string };
@@ -52,6 +54,12 @@ export function hubTarget(subject:string|null,selections:Selection[]) {
 }
 
 export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selections:Selection[]) {
+  // A package ID can be shared by several listings. Never pick one by order.
+  const listings=new Map<string,Listing|null>(),byDigest=new Map<string,Listing|null>();
+  for(const row of snapshot.rows)if(row.subject&&row.content==='rintawa.extension@1'){
+    listings.set(row.subject,listings.has(row.subject)?null:row);
+    byDigest.set(row.file.digest,byDigest.has(row.file.digest)?null:row);
+  }
   const byListing=new Map<string,Artifact[]>();
   const bySubject=new Map<string,Artifact[]>();
   for (const item of library.values()) {
@@ -86,10 +94,42 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
     const update=compatible && (subject ? !!installed && !installed.local && !active && !library.get(installed.digest)?.error && library.get(installed.digest)?.hubId===row.id
       : builds.length>0 && !cached);
     const declared=subject && content==='rintawa.extension@1' ? parseContracts(row.contracts) : null;
-    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds,declared,history};
+    const members=worldMembers(row,listings,byDigest);
+    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds,declared,history,members};
   });
 }
 export type Entry=ReturnType<typeof entries>[number];
+
+function worldMembers(row:Listing,listings:Map<string,Listing|null>,byDigest:Map<string,Listing|null>){
+  const builds=row.worldExtensions;
+  if(row.content!=='rintawa.world-template@1'||!Array.isArray(builds)||builds.length>128)return;
+  const seen=new Set<string>();
+  const members=[];
+  for(const build of builds){
+    if(typeof build?.subject!=='string'||!build.subject.trim()||build.subject.length>128||
+      typeof build.digest!=='string'||!/^sha256:[a-f0-9]{64}$/.test(build.digest)||seen.has(build.digest))return;
+    const {subject,digest}=build;
+    seen.add(digest);
+    const exact=byDigest.get(digest);
+    const listing=exact?.subject===subject?exact:listings.get(subject);
+    members.push({subject,digest,listing,exact:listing?.file.digest===digest});
+  }
+  return members;
+}
+
+// Use exact identifiers for links. A display name is only a search hint.
+export function matchingWorlds(items:Entry[],search:string){
+  const result=new Map<Entry,NonNullable<Entry['members']>>();
+  const query=search.trim();
+  const exact=items.some(item=>item.row.subject===query||item.members?.some(build=>build.subject===query));
+  const name=query.toLowerCase();
+  for(const item of items){
+    const matches=item.members?.filter(build=>!query || (exact ? build.subject===query :
+      build.digest===query||build.subject.toLowerCase().includes(name)||build.listing?.card.name.toLowerCase().includes(name)));
+    if(matches?.length)result.set(item,matches);
+  }
+  return result;
+}
 
 export type ReleaseCheck={
   digest:string;version:string;

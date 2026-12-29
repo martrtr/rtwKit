@@ -57,6 +57,17 @@ and major version, **Compare providers** shows the matching listings and their
 platform availability. These links reflect declarations in the catalog.
 An extension without published metadata may still implement a contract.
 
+Choose **Search filters → Worlds by extension** to find World templates by
+extension name or ID. **Worlds with this extension** on an extension page
+searches by its exact ID. Open **Extensions in this template** to see which
+enabled builds match the current Hub listings. A different build can have
+the same version number. Following a link opens the current listing and
+leaves the template unchanged.
+
+This search covers templates whose enabled extensions the catalog could
+identify in full. Disabled slots, unused archives and Host requirements
+are excluded. You can still find other templates by their own names.
+
 Local edits and Hub releases with the same extension manifest ID share a
 version picker. Open a Hub card to see other builds in the library. When the
 catalog is loaded, the package details also link back to matching Hub cards.

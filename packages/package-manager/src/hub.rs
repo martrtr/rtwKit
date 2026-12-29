@@ -135,6 +135,36 @@ pub enum Contracts {
     },
 }
 #[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum WorldExtension {
+    Build { subject: String, digest: String },
+}
+fn world_extensions<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<WorldExtension>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let builds = Vec::deserialize(deserializer)?;
+    let mut seen = std::collections::BTreeSet::new();
+    if builds.len() > 128
+        || builds
+            .iter()
+            .any(|WorldExtension::Build { subject, digest }| {
+                subject.trim().is_empty()
+                    || subject.len() > 128
+                    || subject.chars().any(char::is_control)
+                    || !digest
+                        .strip_prefix("sha256:")
+                        .is_some_and(|hash| feed::hex(hash, 64))
+                    || !seen.insert(digest)
+            })
+    {
+        return Err(serde::de::Error::custom("invalid World extensions"));
+    }
+    Ok(Some(builds))
+}
+#[derive(Deserialize, Serialize)]
 pub struct Avatar {
     pub image: Blob,
     pixelated: bool,
@@ -153,6 +183,13 @@ pub struct Listing {
     pub avatar: Option<Avatar>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contracts: Option<Contracts>,
+    #[serde(
+        default,
+        deserialize_with = "world_extensions",
+        skip_serializing_if = "Option::is_none",
+        rename = "worldExtensions"
+    )]
+    world_extensions: Option<Vec<WorldExtension>>,
     pub id: String,
     pub card: Card,
     pub platform: String,
@@ -216,6 +253,7 @@ pub fn append(items: &mut Items, page: &Blob, bytes: &[u8]) -> Result<()> {
             || row.content.is_empty()
             || (row.content == "rintawa.extension@1") != row.subject.is_some()
             || row.history.len() > 5
+            || (row.world_extensions.is_some() && row.content != "rintawa.world-template@1")
             || row.previews.len() > 8
             || serde_json::to_vec(&row).map_err(|_| "invalid")?.len() > 48 * 1024
         {
@@ -290,6 +328,58 @@ mod tests {
         assert!(parse(&sign(&root), 1).is_err());
         root["source"] = json!("other");
         assert!(matches!(parse(&sign(&root), 1), Err("identity")));
+    }
+    #[test]
+    fn world_membership_requires_a_bounded_template_declaration() {
+        let hash = "a".repeat(64);
+        let file =
+            json!({"digest":format!("sha256:{hash}"),"file":format!("{hash}.rtw"),"bytes":123});
+        let base = json!({"id":"user/world","content":"rintawa.world-template@1",
+            "card":{"name":"World","summary":"","version":"1.0.0","license":"MIT"},
+            "platform":"any","previews":[],"file":file});
+        let load = |row: serde_json::Value| -> Result<serde_json::Value> {
+            let bytes = serde_json::to_vec(&json!([row])).unwrap();
+            let digest = format!("{:x}", Sha256::digest(&bytes));
+            let page = Blob {
+                digest: format!("sha256:{digest}"),
+                file: format!("{digest}.json"),
+                bytes: bytes.len() as u64,
+            };
+            let mut items = Items::new();
+            append(&mut items, &page, &bytes)?;
+            Ok(json!(items["user/world"]))
+        };
+        assert!(load(base.clone()).unwrap().get("worldExtensions").is_none());
+        let mut row = base.clone();
+        row["worldExtensions"] = json!([]);
+        assert_eq!(load(row.clone()).unwrap()["worldExtensions"], json!([]));
+        let exact =
+            json!({"subject":"developer.story","digest":format!("sha256:{}", "b".repeat(64))});
+        row["worldExtensions"] = json!([exact]);
+        assert_eq!(
+            load(row.clone()).unwrap()["worldExtensions"],
+            json!([exact])
+        );
+        for invalid in [
+            json!(null),
+            json!([exact, exact]),
+            json!([{"subject":" ","digest":exact["digest"]}]),
+            json!([{"subject":"developer.story","digest":"sha256:ABC"}]),
+            json!([["developer.story", exact["digest"]]]),
+            json!([{"subject":"developer.story","digest":exact["digest"],"extra":true}]),
+            json!(vec![exact.clone(); 129]),
+        ] {
+            row["worldExtensions"] = invalid;
+            assert!(load(row.clone()).is_err());
+        }
+        row["content"] = json!("rintawa.extension@1");
+        row["subject"] = json!("developer.story");
+        row["worldExtensions"] = json!([]);
+        assert!(load(row).is_err());
+        let mut old = base;
+        old["history"] = json!([{"version":"0.1.0","file":file,
+            "worldExtensions":[]}]);
+        assert!(load(old).is_err());
     }
     #[test]
     fn history_is_bounded_and_requires_an_explicit_choice_in_the_latest_page() {

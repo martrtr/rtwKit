@@ -320,7 +320,8 @@ async function browseCached(){
     {...row('actor','windows-x86_64',{provides:['actor@1']}),history:[release(missingDigest)]},
     row('book','any',{requires:['actor@1']}),
     row('cast','any',{provides:['actor@1']}),row('director','any',{provides:['actor@2']}),
-    {...row('epic','any'),subject:null,content:'rintawa.world-template@1',history:[release(missingDigest),release(namedDigest)]},
+    {...row('epic','any'),subject:null,content:'rintawa.world-template@1',history:[release(missingDigest),release(namedDigest)],
+      worldExtensions:[{subject:'fixture.book',digest:row('book','any').file.digest},{subject:'fixture.cast',digest:missingDigest}]},
   ]};
   await cdp.evaluate(`(async()=>{${(Array.isArray(bundle)?bundle[0]:bundle).output[0].code}
     await CacheFixture.cached({worldId:null,instanceId:${JSON.stringify(manager)},componentId:'hub'},
@@ -400,6 +401,31 @@ async function browseCached(){
   await eventually(()=>check('!document.querySelector(".hub-release-check [role=alert]")'),
     'changing scope clears the previous dependency check');
   await cdp.click('Close dialog',pm);
+  await cdp.click('Search filters',pm);
+  await cdp.waitViewportDialog(pm,1360,860);
+  await cdp.click('Worlds by extension',pm);
+  await eventually(()=>check('document.activeElement.matches("input[type=search]")'),'extension input focus');
+  await cdp.setInput('.package-hub input[type=search]','cast',pm);
+  await expectRows('fixture/epic');
+  assert.equal(await check('!!document.querySelector(".hub-grid .hub-tags,.hub-grid .hub-avatar,.hub-grid .hub-stats")'),false);
+  await cdp.evaluate('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()',pm,true);
+  await cdp.waitViewportDialog(pm,1360,860);
+  await cdp.evaluate('document.querySelector(".hub-members summary").click()',pm,true);
+  assert.match(await check('document.querySelector(".hub-members .orbit-row").innerText'),/^cast\s+Different build/);
+  await cdp.evaluate('document.querySelector(".hub-members button:last-child").click()',pm,true);
+  await eventually(()=>check('!!document.querySelector(".hub-world-link")'),'template links to extension');
+  assert.equal(await check('document.querySelectorAll("dialog:modal").length'),1);
+  await cdp.evaluate('document.querySelector(".hub-world-link").click()',pm,true);
+  await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'World filter focus');
+  await expectRows('fixture/epic');
+  assert.equal(await check('document.querySelector(".package-hub input[type=search]").value'),'book');
+  await cdp.evaluate('document.querySelector(".hub-grid .hub-open").click()',pm,true);
+  await cdp.waitViewportDialog(pm,1360,860);
+  await cdp.evaluate('document.querySelector(".hub-members summary").click()',pm,true);
+  assert.match(await check('document.querySelector(".hub-members .orbit-row").innerText'),/^book\s+Current Hub build/);
+  await cdp.click('Close dialog',pm);
+  await cdp.click('Remove filter · Worlds by extension',pm);
+  await expectRows('fixture/actor','fixture/book','fixture/cast','fixture/director','fixture/epic');
   await check('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()');
   await cdp.waitViewportDialog(pm,1360,860);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-contracts")'),false);
