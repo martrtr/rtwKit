@@ -62,6 +62,9 @@ for a combination that covers their requirements and keeps contracts used by
 other enabled copies available. It tries providers from the library and Hub
 in order of available GitHub request counts. You can choose a different build.
 If the Hub is unavailable, a complete local set still works.
+New providers use the default slot. An installed named copy can coexist with a
+new default copy in a World. Packages preserves the named copy and leaves
+disabled slots disabled.
 
 Review the added builds and permissions before installing. A disabled copy
 stays disabled. When you enable, disable or remove an extension, Packages
@@ -203,6 +206,12 @@ release does not switch you back to another branch. Within one application
 channel only higher build numbers are offered. Switching channels can offer
 an older build for explicit confirmation. Back up your Worlds first.
 
+Automatic cleanup keeps application archives. To free space, select a specific
+application archive in **Packages** and choose **Remove from library**. This
+leaves the installed Core and launcher in place. Keeping an older archive
+does not enable an offline downgrade. The launcher can finish an interrupted
+replacement, but it does not restore an earlier version of your Worlds.
+
 ### Custom distribution
 
 To use a static HTTPS mirror, set `RTWKIT_UPDATE_FEED` when building Packages or
@@ -272,5 +281,10 @@ the user submits that chooser. Packages keeps its own isolated view and privileg
 Reference: https://prismlauncher.org/wiki/help-pages/loader-mods/
 
 In General Settings, Package Manager stores the automatic cleanup preference (enabled by default). The Host manager periodically removes older unreferenced extension builds using Core’s exact-digest deletion operation. It retains the newest local build and the newest verified build from each Hub item for that package, plus all builds still in use.
+
+**Manage → Storage** lists where each build is selected and which Worlds need
+it to start, including stopped Worlds. Cleanup excludes these builds even if
+you switched to another Host version. Core checks additional references such
+as templates and the default World recipe before removing each archive.
 
 The Host inventory marks packages that provide recovery-critical UI roles using the active role and the installed web bundle declarations. Native providers can advertise their offline advisory role with an optional root-level `recovery-roles.toml` containing a `roles` list. Supported native roles are `rintawa.packages` and `rintawa.runtime.web-bundle@2`.

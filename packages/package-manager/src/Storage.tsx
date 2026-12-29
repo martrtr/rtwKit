@@ -4,8 +4,8 @@ import {connectPanel,type Client} from '@rintawa/bridge';
 import {DomainClient,DomainError} from '@rintawa/domain';
 import {Button,Dialog,Notice,Status,Icon,NotificationProvider} from '@rintawa/ui';
 import {domainRead} from './read';
-import {olderBuilds,readInventory,type Artifact} from './inventory';
-import type {World,Selection} from './scope';
+import {olderBuilds,readInventory,readUsage,type Artifact} from './inventory';
+import type {World} from './scope';
 import {t,useLocale} from './i18n';
 import '@rintawa/ui/style.css';
 import './storage.css';
@@ -13,12 +13,7 @@ import './storage.css';
 async function scan(api:DomainClient,signal:AbortSignal){
   const items=await readInventory(after=>domainRead(api,'inventory',after?{after}:{},signal),signal);
   const {worlds}=await domainRead<{worlds:World[]}>(api,'describe',{},signal);
-  const used=new Map<string,string[]>();
-  for(const [scopeId,title] of [['host',t('General')],...worlds.map(w=>['world:'+w.worldId,w.title])]){
-    signal.throwIfAborted();
-    const selections=await domainRead<Selection[]>(api,'selections',{scopeId},signal);
-    for(const row of selections)used.set(row.digest,[...(used.get(row.digest)??[]),title]);
-  }
+  const used=await readUsage(worlds,t('General'),(method,args)=>domainRead(api,method,args,signal));
   const older=olderBuilds(items,new Set(used.keys()));
   return {items,used,older};
 }
@@ -104,11 +99,19 @@ function Storage(){
       <div className="stats">{[[data.items.length,t('Archives')],[data.items.filter(i=>data.used.has(i.digest)).length,t('In use')],[data.older.length,t('Older builds')]].map(([value,label])=><div key={label}><b>{value}</b>{label}</div>)}</div>
       <header><input type="search" className="rtw-input" placeholder={t('Find an archive')} aria-label={t('Find an archive')} value={query} onChange={e=>search(e.target.value)}/>
         <Button className="primary" disabled={working||!data.older.length} onClick={()=>show(data.older)}>{t('Review cleanup')}</Button></header>
-      {matches?.map(a=><details key={a.digest}><summary>{a.name} · {a.version} <small>{data.used.get(a.digest)?.join(', ')??(candidates.has(a.digest)?t('Older builds'):t('Stored'))}</small></summary>
+      {matches?.map(a=>{
+        const usage=data.used.get(a.digest);
+        return <details key={a.digest}><summary>{a.name} · {a.version}
+          {usage ? <>
+            {!!usage.selected.length&&<small>{usage.selected.join(', ')}</small>}
+            {!!usage.required.length&&<small>{t('Required to start {names}',{names:usage.required.join(', ')})}</small>}
+          </> : <small>{t(candidates.has(a.digest)?'Older builds':'Stored')}</small>}
+        </summary>
         <code>{a.digest}</code><p>{a.subject??a.content} {a.error}</p>
-        {candidates.has(a.digest)&&<Button onClick={()=>show([a])}>{t('Remove from library')}</Button>}</details>)}
+        {candidates.has(a.digest)&&<Button onClick={()=>show([a])}>{t('Remove from library')}</Button>}</details>;
+      })}
       <Dialog open={!!review.length} title={t('Review cleanup')} onClose={()=>{if(!working)show([])}}>
-        <p>{t('Only the listed builds will be removed. Protected builds will be skipped.')}</p>
+        <p>{t('Only the listed builds will be checked. Builds in use, including those needed by templates, will be kept.')}</p>
         {review.map(i=><p key={i.digest}>{i.name} · {i.version} <code title={i.digest}>{i.digest.slice(7,19)}</code></p>)}
         <footer><Button disabled={working} onClick={()=>show([])}>{t('Cancel')}</Button><Button disabled={working} className="danger" onClick={()=>void clean()}>{t('Remove from library')} · {review.length}</Button></footer>
       </Dialog>

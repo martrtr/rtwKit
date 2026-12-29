@@ -13,10 +13,27 @@ install('settings-ui',{settings:['background-task'],appearance:['background-task
 const offline=process.argv.includes('--offline');
 const group=['character','narrator','chat','scenes'];
 const subject=offline?'rintawa.rtwkit.narrator':'rintawa.rtwkit.memory';
+const worldArgs=[];
 if(offline){
   for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
   const translator=install('translator',{backend:['background-task'],settings:['background-task']});
   cli('world-default',translator);
+  // A named, disabled copy must survive installing a provider in the default slot.
+  const recipe=join(root,'named.rtw');
+  execFileSync('python3',['-c',`
+import hashlib,json,pathlib,sys,zipfile
+def digest(name):
+    return 'sha256:'+hashlib.sha256((pathlib.Path(sys.argv[1])/(name+'.rtw')).read_bytes()).hexdigest()
+components=[
+    dict(slot='translator',artifact=digest('translator'),enabled=True),
+    dict(slot='reserve',artifact=digest('character'),enabled=False,defaultSlot=False)]
+runtime=dict(artifact=digest('web-runtime'),componentId='runtime',target='rintawa.runtime.web-bundle@2')
+with zipfile.ZipFile(sys.argv[2],'w') as archive:
+    archive.writestr('rtw.toml','format = 1\\ncontent = "rintawa.world-template@1"\\nentry = "template.json"\\n')
+    archive.writestr('template.json',json.dumps(dict(format=1,name='Named copy',components=components,composition={},hostRequirements=[runtime])))
+`,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe]);
+  const digest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',recipe))[1];
+  worldArgs.push('--template',digest,'--approve-runtime-permissions');
   // Keep the version label identical. Only the archive digest changes.
   const repacked=join(root,'translator-copy.rtw');
   await copyFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,'translator.rtw'),repacked);
@@ -27,7 +44,7 @@ if(offline){
   cli('grant-runtime',manager,'backend','http-request');
 }
 const profile=join(home,'profiles/baseline.toml');
-const created=cli('world-create');
+const created=cli('world-create',...worldArgs);
 const world=/^world = (.+)$/m.exec(created)[1];
 const worldTitle=/^title = (.+)$/m.exec(created)[1].trim();
 for(const [instance,component,key,value] of [[runtime,'runtime','rintawa.web.port.v1','0']]){
@@ -84,11 +101,12 @@ try{
     await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'permission review',90000);
     assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent section").length'),dependencies+1);
   }
+  const original=await composition();
   await review();
   assert.ok((await cdp.body()).includes(world));
   assert.equal(await cdp.evaluate('document.querySelector(".update-consent + footer .primary").disabled'),true);
   await cdp.click('Cancel');
-  assert.ok(!(await composition()).includes(subject));
+  assert.equal(await composition(),original);
   await review();
   await cdp.evaluate('document.querySelector(".update-consent > label input").click()');
   await cdp.click('Install');
@@ -97,6 +115,15 @@ try{
   assert.ok(!(await readFile(profile,'utf8')).includes(subject));
   if(offline){
     const installed=await composition();
+    const characters=input=>JSON.parse(execFileSync('python3',['-c',`
+import json,sys,tomllib
+print(json.dumps([a for a in tomllib.load(sys.stdin.buffer)['activations'] if a['subject']=='rintawa.rtwkit.character']))
+`],{input,encoding:'utf8'}));
+    const [reserve]=characters(original),copies=characters(installed);
+    assert.equal(reserve.enabled,false);
+    assert.equal(copies.length,2);
+    assert.deepEqual(copies.find(a=>a.slot==='reserve'),reserve);
+    assert.ok(copies.some(a=>!a.slot && a.enabled && a['instance-id']!==reserve['instance-id']));
     const general=await readFile(profile,'utf8');
     assert.match(installed,/rintawa\.rtwkit\.translator/);
     for(const slug of group)assert.ok(installed.includes('rintawa.rtwkit.'+slug));
@@ -175,9 +202,10 @@ try{
       await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
       await cdp.evaluate('document.querySelector(".package-details .manage-switch:enabled:checked").click()',pm,true);
       const requirements=await eventually(()=>cdp.evaluate(
-        'document.querySelector("dialog:modal .execution-requirements")?.innerText',pm),
+        '[...document.querySelectorAll("dialog:modal .execution-requirements")].map(row=>row.innerText).join("\\n")',pm),
       'Host execution requirements warning');
       assert.ok(requirements.includes(requiredTitle),requirements);
+      assert.ok(requirements.includes(worldTitle),requirements);
       assert.match(requirements,/runtime/);
       assert.match(requirements,/rintawa\.runtime\.web-bundle@2/);
       await cdp.waitViewportDialog(pm,width,height);
@@ -192,6 +220,16 @@ try{
     await eventually(()=>cdp.evaluate('!document.querySelector("iframe:popover-open")'),'Packages returned to its slot');
     assert.deepEqual(await readFile(profile),beforeGeneral);
     assert.deepEqual(await readFile(requiredComposition),beforeWorld);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1360,height:860,deviceScaleFactor:1,mobile:false});
+    await cdp.manageSection('Storage');
+    const storage=await eventually(async()=>(await cdp.panelContexts('.storage'))[0],'Storage');
+    await cdp.waitText('Required to start',storage);
+    await cdp.setInput('.storage input[type=search]','Web Runtime',storage);
+    const runtimeRow=await cdp.evaluate(`[...document.querySelectorAll('details')].find(row=>
+      row.querySelector('summary').textContent.includes('rtwKit Web Runtime'))?.textContent`,storage);
+    assert.ok(runtimeRow?.includes(worldTitle)&&runtimeRow.includes(requiredTitle),runtimeRow);
+    assert.ok(!runtimeRow.includes('Remove from library'));
+    await capture('storage-usage');
   }
   console.log(offline?'Scoped installation, provider warnings, shared build recheck and Host prerequisite review OK':
     'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');

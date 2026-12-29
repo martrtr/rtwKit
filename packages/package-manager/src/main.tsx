@@ -347,14 +347,17 @@ function Packages({hubView}:{hubView:boolean}){
     if(replacing?.digest===artifact.digest){setNotice(t('This build is already installed.'));return;}
     choices=[{...choices[0],replacing}];
    }
-   choices=choices.map(choice=>{
+   choices=choices.map((choice,index)=>{
     if(choice.replacing){
      const replacing=currentSelection(choice.replacing,selected);
      if(!replacing)throw Error(t(stale));
      // Live roles can change without changing the selected build.
      return {...choice,replacing};
     }
-    if(selected.some(s=>s.subject===choice.artifact.subject&&(fromHub||s.slot===null)))throw Error(t(stale));
+    // Only the explicit Hub root can target an existing named copy. Added
+    // providers always need a free default slot, including after approval.
+    const hubRoot=fromHub && index===0;
+    if(selected.some(s=>s.subject===choice.artifact.subject&&(hubRoot||s.slot===null)))throw Error(t(stale));
     return choice;
    });
    // Shell accepts replacements only in a coordinated multi-scope update.
@@ -362,7 +365,6 @@ function Packages({hubView}:{hubView:boolean}){
    if(choices.length>64)throw Error(t('Too many extensions for one installation.'));
    if(approved){
     if(separate)throw Error(t(stale));
-    if(approved.some(p=>selected.some(s=>s.subject===p.artifact.subject)))throw Error(t(stale));
     const {missing}=await requirements(choices,selected,metadata);
     if(missing.size)throw Error(t('Missing contracts')+' · '+describeMissing(missing));
    }else if(!sync){

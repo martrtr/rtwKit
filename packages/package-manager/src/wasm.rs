@@ -495,6 +495,7 @@ impl State {
                 Call::Describe
                     | Call::Inventory { .. }
                     | Call::Selections { .. }
+                    | Call::ExecutionRequirements { .. }
                     | Call::DeleteArchive { .. }
                     | Call::Settings
                     | Call::SetAutoCleanup { .. }

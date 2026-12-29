@@ -110,7 +110,7 @@ test('rank exact providers by requests, permit override and close transitive cyc
   assert.deepEqual(selection([['actor@2','team/actor']]),['team.actor']);
 });
 test('keep active providers, never override disabled copies and block unsatisfied contracts',async()=>{
-  const installed={subject:'team.actor',digest:'selected',enabled:true,instanceId:'custom'};
+  const installed={subject:'team.actor',digest:'selected',enabled:true,instanceId:'custom',slot:null};
   const read=async id=>id==='selected'?contracts({provides:['actor@2']}):required();
   assert.equal(await prepare([choice],[installed],new Map(),read,async()=>assert.fail()),null);
   const plan=await prepare([choice],[{...installed,enabled:false}],new Map(),read,async()=>[provider('team/actor',10,['actor@2'])]);

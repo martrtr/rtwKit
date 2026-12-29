@@ -35,6 +35,30 @@ test('a named unchanged copy stays available in a batch, a disabled one cannot s
   assert.equal(resolve(await run(false),new Map())[0].selected,undefined);
 });
 
+test('named World copies leave the default slot available for an implicit provider',async()=>{
+  const named={...active('provider','cast'),scopeId:'world:one',digest:'old'};
+  const available=build('provider','new');
+  const readBuild=read({app:{requires:['actor@1']},old:{provides:['legacy@1']},new:{provides:['actor@1']}});
+  for(const enabled of [true,false]){
+    const plan=await prepare([root],[{...named,enabled}],library(available),readBuild,offline);
+    assert.deepEqual(resolve(plan,new Map()).map(s=>s.selected?.artifact.digest),['new']);
+  }
+  const defaultCopy={...named,slot:null,enabled:false};
+  const blocked=await prepare([root],[defaultCopy],library(available),readBuild,offline);
+  assert.equal(resolve(blocked,new Map())[0].problem,'missing');
+});
+
+test('a named replacement can use its subject in an empty default slot, while a default root reserves it',async()=>{
+  const named={...active('provider','cast'),scopeId:'world:one',digest:'old'};
+  const replacement=build('provider','upgraded'),fallback=build('provider','default');
+  const readBuild=read({upgraded:{requires:['actor@1']},default:{provides:['actor@1']}});
+  const choices=[{artifact:replacement,replacing:named}];
+  const plan=await prepare(choices,[named],library(fallback),readBuild,offline);
+  assert.deepEqual(resolve(plan,new Map()).map(s=>s.selected?.artifact.digest),['default']);
+  const defaultRoot=await prepare([{artifact:replacement}],[],library(fallback),readBuild,offline);
+  assert.equal(resolve(defaultRoot,new Map())[0].problem,'missing');
+});
+
 test('a shared upgrade checks each World against its own providers, including stopped Worlds',async()=>{
   const general=[active('provider'),active('other')];
   const inspect=async installed=>{

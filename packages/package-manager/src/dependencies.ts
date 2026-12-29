@@ -126,7 +126,8 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
   read:Read,catalog:()=>Promise<Listing[]|null>,separate=false):Promise<Plan|null>{
   const scope=await requirements(roots,installed,read,separate);
   if(!scope.missing.size)return null;
-  const reserved=new Set([...installed.map(s=>s.subject),...roots.map(c=>c.artifact.subject)]);
+  const reserved=new Set([...installed.filter(s=>s.slot===null).map(s=>s.subject),
+    ...roots.filter(c=>!c.replacing || c.replacing.slot===null).map(c=>c.artifact.subject)]);
   const providers=new Map<string,Provider>();
   for(const artifact of library.values()){
     if(artifact.content!=='rintawa.extension@1' || !artifact.subject || artifact.error || reserved.has(artifact.subject))continue;
