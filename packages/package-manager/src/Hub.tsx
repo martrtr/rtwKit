@@ -442,13 +442,13 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     if(!history.length)return null;
     return <details className="hub-release-history" key={row.id} ref={previousDetails}>
       <summary><Icon name="archive" size={19}/>{t('Previous releases')}<Icon name="chevron" size={18}/></summary>
-      <ul>{history.map(({version,file,cached})=>{
+      <ul>{history.map(({version,file,cached,contracts})=>{
         const progress=downloadProgress(row.id,file);
         const pending=busy&&historyRequest?.id===row.id&&historyRequest.digest===file.digest;
         const label=t(cached?'Open {version} in library':'Download {version} to library',{version});
         return <li key={file.digest}>
           <span><b>{version}</b><code title={file.digest}>{file.digest.slice(7,19)}</code>
-            {dependencyStatus(file.digest,!cached)}</span>
+            {dependencyStatus(file.digest,!cached && contracts===undefined)}</span>
           <Button aria-label={`${label} · ${file.digest.slice(7,19)}`} aria-disabled={(!cached&&busy)||undefined} onClick={()=>{
             if(cached){library(cached,check?.phase==='done'?check.scope:undefined);return;}
             if(busy)return;

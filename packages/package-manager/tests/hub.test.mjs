@@ -146,7 +146,8 @@ function compare(listing,{installed=[],artifacts=[],declarations=[],providers=[]
 }
 
 test('release comparison checks each exact archive even when every version label matches',async()=>{
-  const [known,undeclared,absent,wrongSubject,wrongVersion]=['a','b','c','d','e'].map(hex=>release(hex));
+  const [known,undeclared,absent]=['a','b','c'].map(hex=>release(hex));
+  const [wrongSubject,wrongVersion]=['d','e'].map(hex=>({...release(hex),contracts:emptyDeclaration}));
   const history=[known,undeclared,absent,wrongSubject,wrongVersion];
   const current={...comparisonRow,contracts:{...emptyDeclaration,requires:['actor@2']},history};
   const results=await compare(current,{
@@ -159,6 +160,31 @@ test('release comparison checks each exact archive even when every version label
     [[current,'missing'],[known,'ready'],...[undeclared,absent,wrongSubject,wrongVersion].map(build=>[build,'unknown'])]
       .map(([build,status])=>[build.file.digest,row.card.version,status]));
   assert.equal(results[0].contract,'actor@2');
+});
+
+test('signed history previews uncached rebuilds without advertising older providers',async()=>{
+  const [empty,needsActor,undeclared,invalid]=['a','b','c','d'].map(hex=>release(hex));
+  const listing={...comparisonRow,contracts:{requires:['actor@2']},history:[
+    {...empty,contracts:emptyDeclaration},{...needsActor,contracts:{requires:['actor@1']}},
+    undeclared,{...invalid,contracts:{requires:['actor@0']}},
+  ]};
+  const actor={...provider('team/actor',1,['actor@1']),file:release('e').file,
+    card:{...row.card,name:'Actor'},history:[{...release('f'),contracts:{provides:['actor@2']}}]};
+  const checks=await compare(listing,{providers:[actor]});
+  assert.deepEqual(checks.map(({status})=>status),['missing','ready','available','unknown','unknown']);
+  assert.equal(checks[0].contract,'actor@2');
+  assert.deepEqual(checks[2].providers,['Actor']);
+});
+
+test('signed previous declarations require matching metadata when the build is cached',async()=>{
+  const previous={...release('a'),contracts:emptyDeclaration};
+  const listing={...comparisonRow,history:[previous]};
+  const archive=cachedRelease(listing,previous);
+  for(const [raw,expected] of [[emptyDeclaration,'ready'],[{},'unknown'],
+    [{provides:['actor@1']},'unknown'],[{requires:['actor@0']},'unknown']]){
+    const [,check]=await compare(listing,{artifacts:[archive],declarations:[[archive.digest,raw]]});
+    assert.equal(check.status,expected);
+  }
 });
 
 test('a current release with missing or contradictory declaration evidence stays unknown',async()=>{
@@ -248,10 +274,14 @@ test('unknown replaced contracts and invalid retained consumers cannot confirm a
   const other={...old,digest:release('b').file.digest,subject:'other'};
   const malformed={provides:['actor@0']};
   const options={installed:[selection(old),selection(other)],artifacts:[old,other]};
+  const previous={...release('c'),contracts:emptyDeclaration};
+  const listing={...comparisonRow,history:[previous]};
   for(const declarations of [[],[[old.digest,malformed]],
     [[old.digest,{provides:['actor@1']}],[other.digest,malformed]]]){
-    const [result]=await compare(comparisonRow,{...options,declarations});
-    assert.equal(result.status,'unknown');
+    const results=await compare(listing,{...options,declarations});
+    for(const check of results){
+      assert.equal(check.status,'unknown');
+    }
   }
 });
 

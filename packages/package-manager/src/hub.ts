@@ -3,7 +3,7 @@ import type { Artifact } from './inventory';
 import type { Selection } from './scope';
 
 type Media = {digest:string;file:string;bytes:number};
-export type HubRelease = {version:string;file:Media};
+export type HubRelease = {version:string;file:Media;contracts?:Partial<Contracts>};
 export type Listing = {
   contracts?:Partial<Contracts>; downloads?:number|null;
   id:string; subject:string|null; platform:string; content:string;
@@ -116,15 +116,15 @@ export async function compareReleases(entry:Entry,installed:Selection[],library:
   }
   const checks:ReleaseCheck[]=[];
   // Publication order distinguishes rebuilds with identical versions.
-  const current={version:row.card.version,file:row.file,cached:entry.cached};
+  const current={version:row.card.version,file:row.file,cached:entry.cached,contracts:row.contracts};
   for(const release of [current,...entry.history]){
-    const {version,file:{digest},cached}=release;
+    const {version,file:{digest},cached,contracts:published}=release;
     const result:ReleaseCheck={digest,version,status:'unknown'};
     checks.push(result);
     if(target.ambiguous){result.status='ambiguous';continue;}
     if(library.has(digest)&&!cached)continue;
     try{
-      const signed=release===current && row.contracts?contracts(row.contracts):null;
+      const signed=published===undefined?null:contracts(published);
       const declared=cached?await metadata(digest):signed;
       if(!declared || (signed && JSON.stringify(declared)!==JSON.stringify(signed)))continue;
       const artifact={digest,version,subject:row.subject,name:row.card.name,content:row.content};

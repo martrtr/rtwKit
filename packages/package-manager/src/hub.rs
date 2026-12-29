@@ -122,13 +122,17 @@ pub struct Card {
     #[serde(default)]
     changes: Vec<String>,
 }
+// The declaration must be a JSON object. A derived struct also accepts
+// positional arrays, turning [] into an apparently empty declaration.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Contracts {
-    #[serde(default)]
-    provides: Vec<String>,
-    #[serde(default)]
-    requires: Vec<String>,
+#[serde(untagged, deny_unknown_fields)]
+pub enum Contracts {
+    Declaration {
+        #[serde(default)]
+        provides: Vec<String>,
+        #[serde(default)]
+        requires: Vec<String>,
+    },
 }
 #[derive(Deserialize, Serialize)]
 pub struct Avatar {
@@ -140,6 +144,8 @@ pub struct Avatar {
 pub struct Previous {
     pub version: String,
     pub file: Blob,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contracts: Option<Contracts>,
 }
 #[derive(Deserialize, Serialize)]
 pub struct Listing {
@@ -220,6 +226,7 @@ pub fn append(items: &mut Items, page: &Blob, bytes: &[u8]) -> Result<()> {
             old.file.check(&["rtw"], 256 * 1024 * 1024)?;
             if old.version.len() > 128
                 || semver::Version::parse(&old.version).is_err()
+                || (old.contracts.is_some() && row.subject.is_none())
                 || old.file.digest == row.file.digest
                 || row.history[..i]
                     .iter()
@@ -296,6 +303,7 @@ mod tests {
                 "id":"user/story", "subject":"user.story", "platform":"any",
                 "content":"rintawa.extension@1","previews":[], "file":file('a'),
                 "card":{"name":"Story","version":"1.0.0","license":"MIT","summary":""},
+                "contracts":{"requires":["story@2"]},
                 "history":history,
             }]);
             let bytes = serde_json::to_vec(&rows).unwrap();
@@ -309,7 +317,26 @@ mod tests {
             append(&mut items, &page, &bytes)?;
             Ok(items)
         };
-        let items = load(json!([previous('b'),{"version":"0.9.0","file":file('c')}])).unwrap();
+        let mut rebuild = previous('b');
+        rebuild["contracts"] = json!({"requires":["story@1"]});
+        let items = load(json!([rebuild,{"version":"0.9.0","file":file('c')},
+            {"version":"0.8.0","file":file('d'),"contracts":{}}]))
+        .unwrap();
+        let row = json!(items["user/story"]);
+        assert_eq!(row["contracts"]["requires"], json!(["story@2"]));
+        assert_eq!(
+            row["history"][0]["contracts"]["requires"],
+            json!(["story@1"])
+        );
+        assert!(row["history"][1].get("contracts").is_none());
+        assert_eq!(
+            row["history"][2]["contracts"],
+            json!({"provides":[],"requires":[]})
+        );
+        for invalid in [json!({"requires":"story@1"}), json!([]), json!([[], []])] {
+            rebuild["contracts"] = invalid;
+            assert!(load(json!([rebuild])).is_err());
+        }
         let choice = |c, historical| Selection {
             id: "user/story".into(),
             digest: file(c)["digest"].as_str().unwrap().into(),
