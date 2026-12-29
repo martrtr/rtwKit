@@ -344,6 +344,7 @@ async function browseCached(){
   assert.match(await check('document.querySelector(".hub-detail .hub-platform").innerText'),/Windows x64.*Linux x64/);
   assert.equal(await check('!!document.querySelector(".hub-detail .primary")'),false);
   assert.equal(await check('!!document.querySelector(".hub-release-history")'),false);
+  assert.equal(await check('!!document.querySelector(".hub-release-check")'),false);
   await capture('hub-provider-connections');
   await cdp.click('Compare providers for actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
@@ -363,10 +364,35 @@ async function browseCached(){
   await check('document.querySelector(\'[data-hub-id="fixture/director"] .hub-open\').click()');
   await cdp.waitText('actor@2',pm);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-compare-providers")'),false);
+  assert.equal(await check('!!document.querySelector(".hub-release-history")'),false);
+  const compositionPath=join(home,'worlds',world,'composition.toml');
+  const beforeComparison=await Promise.all([readFile(profile),readFile(compositionPath)]);
+  await check(`(() => {
+    const scope=document.querySelector(".hub-release-check select");
+    scope.value=${JSON.stringify('world:'+world)};
+    scope.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  assert.equal(await check('document.querySelector(".hub-release-check select").value'),'world:'+world);
+  await cdp.click('Check dependencies',pm);
+  await cdp.waitText('Could not verify release dependencies in the current Hub catalog.',pm);
+  assert.equal(await check('document.querySelectorAll(".hub-release-check [role=alert]").length'),1);
+  assert.equal(await check('!!document.querySelector(".hub-dependency-result")'),false);
+  assert.equal(await check('document.querySelectorAll("dialog:modal").length'),1);
+  assert.deepEqual(await Promise.all([readFile(profile),readFile(compositionPath)]),beforeComparison);
+  assert.deepEqual(await cdp.panelContexts('.update-consent'),[]);
+  await assert.rejects(readFile(join(home,'artifacts','sha256','d'.repeat(64)+'.rtw')),{code:'ENOENT'});
+  await check(`(() => {
+    const scope=document.querySelector(".hub-release-check select");
+    scope.value='host';
+    scope.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  await eventually(()=>check('!document.querySelector(".hub-release-check [role=alert]")'),
+    'changing scope clears the previous dependency check');
   await cdp.click('Close dialog',pm);
   await check('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()');
   await cdp.waitViewportDialog(pm,1360,860);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-contracts")'),false);
+  assert.equal(await check('!!document.querySelector(".hub-release-check")'),false);
   assert.equal(await check('document.querySelector(".hub-release-history")?.open'),false);
   await check('document.querySelector(".hub-release-history summary").click()');
   const worldsBefore=(await readdir(join(home,'worlds'))).sort();

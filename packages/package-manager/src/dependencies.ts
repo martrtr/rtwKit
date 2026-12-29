@@ -6,6 +6,7 @@ export type Contracts={provides:string[];requires:string[]};
 export type Choice={artifact:Artifact;replacing?:Selection;declared?:Partial<Contracts>};
 export type Provider={artifact:Artifact;contracts:Contracts;listing?:Listing;cached:boolean};
 type Read=(digest:string)=>Promise<Contracts>;
+type Mode='install'|'separate'|'preview';
 type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
 export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean};
 type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
@@ -101,23 +102,27 @@ export async function hasDeclaredProvider(installed:Selection[],read:Read,contra
 // Only compare enabled copies inside one scope. Protect satisfied requirements
 // of retained consumers without imposing repairs for unrelated existing gaps.
 export async function requirements(changes:(Choice|{replacing:Selection;artifact?:never})[],
-  installed:Selection[],read:Read,separate=false):Promise<Requirements>{
+  installed:Selection[],read:Read,mode:Mode='install'):Promise<Requirements>{
   const provided=new Set<string>(),added=new Set<string>(),removed=new Set<string>(),replaced=new Set<string>();
   const missing=new Map<string,Set<string>>();
+  const preview=mode==='preview';
+  const inspect=preview?read:(digest:string)=>candidate(read,digest);
   function require(id:string,name:string){
     const names=missing.get(id)??new Set<string>();
     names.add(name);
     missing.set(id,names);
   }
   for(const {artifact,replacing} of changes){
-    if(artifact && replacing?.digest===artifact.digest)continue;
-    if(replacing?.enabled===false){
+    // Preview asks whether the build could be enabled in this exact slot.
+    // Actual changes preserve the existing enabled state.
+    if(!preview && artifact && replacing?.digest===artifact.digest)continue;
+    if(!preview && replacing?.enabled===false){
       if(artifact)await read(artifact.digest);
       continue;
     }
-    if(replacing){
+    if(replacing?.enabled){
       replaced.add(replacing.instanceId);
-      (await candidate(read,replacing.digest))?.provides.forEach(id=>removed.add(id));
+      (await inspect(replacing.digest))?.provides.forEach(id=>removed.add(id));
     }
     if(artifact){
       const row=await read(artifact.digest);
@@ -128,7 +133,7 @@ export async function requirements(changes:(Choice|{replacing:Selection;artifact
   if([...removed,...missing.keys()].some(id=>!added.has(id))){
     for(const s of installed){
       if(!s.enabled||replaced.has(s.instanceId))continue;
-      const row=await candidate(read,s.digest);
+      const row=await inspect(s.digest);
       row?.provides.forEach(id=>provided.add(id));
       for(const id of row?.requires??[])if(removed.has(id))require(id,s.slot?s.name+' · '+s.slot:s.name);
     }
@@ -136,15 +141,15 @@ export async function requirements(changes:(Choice|{replacing:Selection;artifact
   for(const id of added){
     missing.delete(id);
     // Separately installed providers must work both before and after the update.
-    if(!separate||removed.has(id))provided.add(id);
+    if(mode!=='separate'||removed.has(id))provided.add(id);
   }
   for(const id of provided)missing.delete(id);
   return {provided,missing};
 }
 
 export async function prepare(roots:Choice[],installed:Selection[],library:Map<string,Artifact>,
-  read:Read,catalog:()=>Promise<Listing[]|null>,separate=false):Promise<Plan|null>{
-  const scope=await requirements(roots,installed,read,separate);
+  read:Read,catalog:()=>Promise<Listing[]|null>,mode:Mode='install'):Promise<Plan|null>{
+  const scope=await requirements(roots,installed,read,mode);
   if(!scope.missing.size)return null;
   const reserved=new Set([...installed.filter(s=>s.slot===null).map(s=>s.subject),
     ...roots.filter(c=>!c.replacing || c.replacing.slot===null).map(c=>c.artifact.subject)]);
@@ -186,5 +191,5 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
     const info=await read(item.digest).catch(()=>null);
     for(const id of info?.provides??[])if(unexplained.delete(id))occupied.set(id,item.subject!);
   }
-  return {...scope,roots,separate,offline:listings===null,providers:[...providers.values()],occupied};
+  return {...scope,roots,separate:mode==='separate',offline:listings===null,providers:[...providers.values()],occupied};
 }

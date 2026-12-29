@@ -1,6 +1,7 @@
 import {contracts,currentSelection,hasDeclaredProvider,prepare,requirements,type Choice,type Contracts,type Plan,type Provider} from './dependencies';
 import {ActivationWarning,DependencyReview,type Activation,type Warning} from './DependencyReview';
 import {Hub,CatalogSource} from './Hub';
+import {hubTarget} from './hub';
 import {useHub} from './useHub';
 import { useExtensionUpdates } from './ExtensionUpdates';
 import { affectedWorlds, hasInstallation, readsSharedSettings, sharedReplacements, type ExecutionRequirement, type WorldImpact } from './extension-updates';
@@ -334,9 +335,8 @@ function Packages({hubView}:{hubView:boolean}){
    const selected=await domainRead<Selection[]>(api,'selections',{scopeId:target});
    if(fromHub&&!approved){
     const artifact=choices[0].artifact;
-    const copies=selected.filter(item=>item.subject===artifact.subject);
-    const replacing=copies.find(item=>item.slot===null)??(copies.length===1?copies[0]:undefined);
-    if(copies.length>1&&!replacing)throw Error(t('Select the installed instance to switch its version.'));
+    const {installed:replacing,ambiguous}=hubTarget(artifact.subject,selected);
+    if(ambiguous)throw Error(t('Select the installed instance to switch its version.'));
     if(replacing?.digest===artifact.digest){setNotice(t('This build is already installed.'));return;}
     choices=[{...choices[0],replacing}];
    }
@@ -361,7 +361,7 @@ function Packages({hubView}:{hubView:boolean}){
     const {missing}=await requirements(choices,selected,metadata);
     if(missing.size)throw Error(t('Missing contracts')+' · '+describeMissing(missing));
    }else if(!sync){
-    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate);
+    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':'install');
     if(value){setPlan({scope:target,value,source});return;}
    }
    const infos=new Map<string,Info>();

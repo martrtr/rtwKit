@@ -4,7 +4,7 @@ import {observeResource,type DomainClient} from '@rintawa/domain';
 import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
 import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
-import {alternativeContracts,matches,type ContractDirection,type Entry,type Listing} from './hub';
+import {alternativeContracts,matches,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
 import {offerHubAccess} from './hub-access';
 import type {Artifact} from './inventory';
 import type {World} from './scope';
@@ -17,11 +17,37 @@ import './hub.css';
 type Connection={client:Client;api:DomainClient};
 type Props=Connection & {
   hub:ReturnType<typeof useHub>;scope:string;worlds:World[];disabled:boolean;
-  remove:(artifact:Artifact)=>void;install:(artifact:Artifact,target:string,listing:Listing)=>void;createWorld:(artifact:Artifact)=>void;library:(item:Artifact)=>void;
+  remove:(artifact:Artifact)=>void;install:(artifact:Artifact,target:string,listing:Listing)=>void;createWorld:(artifact:Artifact)=>void;library:(item:Artifact,target?:string)=>void;
 };
 type Metrics={enabled:boolean;rows:Record<string,{
   downloads:number|null;likes:number|null;liked:boolean;
 }>};
+type DependencyCheck={row:Listing;scope:string;controller:AbortController}&(
+  {phase:'checking'|'failed'}|{phase:'done';releases:ReleaseCheck[];time:Date}
+);
+function DependencyStatus({release,match,needsArchive}: {release:ReleaseCheck;match?:'ready'|'available';needsArchive:boolean}){
+  const {status,contract,providers}=release;
+  let label;
+  switch(status){
+    case 'ready':
+      label=t(match==='ready'?'Newest confirmed match':'Declared dependencies met');break;
+    case 'available':
+      label=providers?.length?t(match==='available'?'Newer build needs {names}':'Needs {names}',{names:providers.join(', ')})
+        :t('Additional providers needed');break;
+    case 'missing':
+      label=contract?t('Missing contract {contract}',{contract}):t('Missing contracts');break;
+    case 'conflict':
+      label=contract?t('Conflicting contract {contract}',{contract}):t('Conflicting dependencies');break;
+    case 'ambiguous':
+      label=t('Several installed instances match');break;
+    case 'unknown':
+      label=t(needsArchive?'Download to check dependencies':'Some dependencies could not be checked.');break;
+  }
+  return <span className="hub-dependency-result" data-digest={release.digest} data-status={status} data-match={match}>
+    {match==='ready'&&<Icon name="check" size={15}/>}
+    <span>{label}</span>
+  </span>;
+}
 function withReaction(score:Metrics['rows'][string],liked:boolean){
   const likes=Math.max(0,(score.likes??Number(score.liked))+Number(liked)-Number(score.liked));
   return {...score,liked,likes};
@@ -224,6 +250,10 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const [failure,setFailure]=useState('');
   const [historyRequest,setHistoryRequest]=useState<{id:string;digest:string}|null>(null);
   const historyNotice=useRef<HTMLParagraphElement>(null);
+  const previousDetails=useRef<HTMLDetailsElement>(null);
+  const [checkTarget,setCheckTarget]=useState<{id:string;scope:string}|null>(null);
+  const [dependencyCheck,setDependencyCheck]=useState<DependencyCheck|null>(null);
+  const comparison=useRef<AbortController|null>(null);
   const {state,count,error,run}=hub;
   const busy=disabled || hub.busy;
   const scroll=useRef<HTMLElement>(null);
@@ -303,6 +333,39 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
   }
   const selected=items.find(item=>item.row.id===detail);
+  const checkRow=selected?.compatible && selected.row.content==='rintawa.extension@1' && selected.row.subject && !destination
+    ? selected.row : null;
+  const requestedScope=checkTarget&&checkTarget.id===checkRow?.id?checkTarget.scope:scope;
+  const checkScope=worlds.some(world=>'world:'+world.worldId===requestedScope)?requestedScope:'host';
+  const check=dependencyCheck?.row===checkRow && dependencyCheck.scope===checkScope &&
+    !dependencyCheck.controller.signal.aborted ? dependencyCheck : null;
+  const releases=check?.phase==='done'?check.releases:null;
+  useLayoutEffect(()=>()=>comparison.current?.abort(),[checkRow,checkScope]);
+  useEffect(()=>{
+    if(releases && releases[0]?.status!=='ambiguous' && previousDetails.current)previousDetails.current.open=true;
+  },[releases]);
+  function checkDependencies(){
+    if(!checkRow||!selected||busy||check?.phase==='checking')return;
+    comparison.current?.abort();
+    const controller=new AbortController();
+    comparison.current=controller;
+    const request={controller,row:checkRow,scope:checkScope};
+    setDependencyCheck({...request,phase:'checking'});
+    void hub.compare(selected,checkScope,controller.signal).then(releases=>{
+      if(!controller.signal.aborted)setDependencyCheck({...request,phase:'done',releases,time:new Date()});
+    }).catch(()=>{
+      if(!controller.signal.aborted)setDependencyCheck({...request,phase:'failed'});
+    });
+  }
+  function dependencyStatus(digest:string,needsArchive=false){
+    if(!releases)return null;
+    const index=releases.findIndex(release=>release.digest===digest);
+    const release=releases[index];
+    if(!release || (index>0 && release.status==='ambiguous'))return null;
+    const ready=releases.findIndex(r=>r.status==='ready');
+    const match=index===ready&&releases.length>1?'ready':release.status==='available'&&index<ready?'available':undefined;
+    return <DependencyStatus release={release} match={match} needsArchive={needsArchive}/>;
+  }
   const localBuilds=selected?.compatible?selected.builds.filter(build=>
     build.digest!==selected.row.file.digest&&!selected.history.some(release=>release.file.digest===build.digest)):[];
   const historyError=selected&&historyRequest?.id===selected.row.id?error:'';
@@ -313,6 +376,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   function openListing(row:Listing,slide=0){
     setPosition(slide);
     setHistoryRequest(null);
+    setCheckTarget(null);
     setDetail(row.id);
   }
   function findContract(direction:ContractDirection,id:string){
@@ -360,13 +424,13 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </button>}
     </div>;
   }
-  async function download({row,compatible}:Entry){
+  async function download({row,compatible}:Entry,target:string){
     setHistoryRequest(null);
     if(compatible && await run(row)){
       const artifact={digest:row.file.digest,subject:row.subject,content:row.content,
         version:row.card.version,name:row.card.name,hubId:row.id};
       if(row.content==='rintawa.world-template@1'){setDetail(null);createWorld(artifact);}
-      else if(row.subject)setDestination({scope,artifact,listing:row});
+      else if(row.subject)setDestination({scope:target,artifact,listing:row});
     }
   }
   function downloadProgress(id:string,{digest,bytes}:Listing['file']){
@@ -376,16 +440,17 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   function releaseHistory({row,history}:Entry){
     if(!history.length)return null;
-    return <details className="hub-release-history" key={row.id}>
+    return <details className="hub-release-history" key={row.id} ref={previousDetails}>
       <summary><Icon name="archive" size={19}/>{t('Previous releases')}<Icon name="chevron" size={18}/></summary>
       <ul>{history.map(({version,file,cached})=>{
         const progress=downloadProgress(row.id,file);
         const pending=busy&&historyRequest?.id===row.id&&historyRequest.digest===file.digest;
         const label=t(cached?'Open {version} in library':'Download {version} to library',{version});
         return <li key={file.digest}>
-          <span><b>{version}</b><code title={file.digest}>{file.digest.slice(7,19)}</code></span>
+          <span><b>{version}</b><code title={file.digest}>{file.digest.slice(7,19)}</code>
+            {dependencyStatus(file.digest,!cached)}</span>
           <Button aria-label={`${label} · ${file.digest.slice(7,19)}`} aria-disabled={(!cached&&busy)||undefined} onClick={()=>{
-            if(cached){library(cached);return;}
+            if(cached){library(cached,check?.phase==='done'?check.scope:undefined);return;}
             if(busy)return;
             setHistoryRequest({id:row.id,digest:file.digest});
             void run({id:row.id,file},'history');
@@ -399,6 +464,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   function action(item:Entry,expanded=false){
     const {row,cached,active,update,platformMismatch}=item;
+    const target=expanded&&check?.phase==='done'&&check.row===row?check.scope:scope;
     if(platformMismatch){
       const required=platformMismatch.required;
       return <Button className="hub-platform-button" aria-haspopup="dialog"
@@ -413,7 +479,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     if(!cached){
       const progress=downloadProgress(row.id,row.file);
       return <Button className="primary" disabled={busy} aria-label={t('Download {name}',{name:row.card.name})}
-        onClick={()=>void download(item)}><Icon name="download" size={15}/>
+        onClick={()=>void download(item,target)}><Icon name="download" size={15}/>
         {progress!==null?progress+'%':t(update && row.subject?'Update Now':'Download')}</Button>;
     }
     const template=row.content==='rintawa.world-template@1';
@@ -421,11 +487,11 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       {(row.subject || template) && <Button className="primary" disabled={busy}
         onClick={()=>{
           if(template){setDetail(null);createWorld(cached);}
-          else setDestination({artifact:cached,scope,listing:row});
+          else setDestination({artifact:cached,scope:target,listing:row});
         }}>
         {t(template?'Create World…':'Install')}</Button>}
       {expanded ? <>
-        {!template && <Button onClick={()=>library(cached)}>{t('Local library')}</Button>}
+        {!template && <Button onClick={()=>library(cached,row.subject?target:undefined)}>{t('Local library')}</Button>}
         <Button className="danger" disabled={busy} onClick={()=>{setDetail(null);remove(cached);}}>
           <Icon name="trash" size={15}/>{t('Remove from library')}
         </Button>
@@ -569,7 +635,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         </button>)}
       </div>
     </Dialog>
-    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>{setDetail(null);setHistoryRequest(null);}}>
+    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>{setDetail(null);setHistoryRequest(null);setCheckTarget(null);}}>
       {selected && !destination && <div className="hub-detail">
         <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
           <small>{selected.row.id} · {selected.row.card.version} · {selected.row.card.license} · {selected.row.file.bytes.toLocaleString(locale)} B</small>
@@ -586,6 +652,35 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
         <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>
+        {checkRow&&<section className="hub-release-check">
+          <div className="hub-release-check-controls">
+            <label>{t('Check in')}<select className="rtw-input" value={checkScope}
+              onChange={event=>{
+                comparison.current?.abort();
+                setCheckTarget({id:checkRow.id,scope:event.target.value});
+              }}>
+              <option value="host">{t('General')}</option>
+              {worlds.map(world=><option key={world.worldId} value={'world:'+world.worldId}>
+                {world.title+(worlds.some(other=>other!==world&&other.title===world.title)?' · '+world.worldId.slice(-6):'')}
+              </option>)}
+            </select></label>
+            <Button disabled={busy||check?.phase==='checking'} onClick={checkDependencies}>
+              {t('Check dependencies')}
+            </Button>
+          </div>
+          <div role="status">
+            {check?.phase==='checking'&&<p>{t('Checking dependencies…')}</p>}
+            {check?.phase==='done'&&<div className="hub-current-dependencies">
+              <span>{t('Current release')} · <code title={checkRow.file.digest}>{checkRow.file.digest.slice(7,19)}</code></span>
+              {dependencyStatus(checkRow.file.digest)}
+              <time dateTime={check.time.toISOString()}>{t('Checked at {time}',{time:check.time.toLocaleTimeString(locale,{timeStyle:'short'})})}</time>
+            </div>}
+          </div>
+          {check?.phase==='failed'&&<p className="hub-history-error" role="alert">
+            <span className="hub-alert" aria-hidden="true">!</span>
+            {t('Could not verify release dependencies in the current Hub catalog.')}
+          </p>}
+        </section>}
         {releaseHistory(selected)}
         {historyError && <p className="hub-history-error" role="alert" tabIndex={-1} ref={historyNotice}>
           <span className="hub-alert" aria-hidden="true">!</span>
@@ -594,7 +689,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         {!!localBuilds.length && <div className="hub-local-builds">
           <strong>{t('Local library')} · {selected.row.subject??selected.row.id}</strong>
           {localBuilds.map(build=>
-            <Button key={build.digest} title={build.digest} onClick={()=>library(build)}>
+            <Button key={build.digest} title={build.digest} onClick={()=>library(build,check?.phase==='done'?check.scope:undefined)}>
               {selected.row.subject?build.hubId??'RTW':build.name} · {build.version&&build.version+' · '}{build.digest.slice(7,19)}
             </Button>)}
         </div>}

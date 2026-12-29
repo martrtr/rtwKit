@@ -1,4 +1,4 @@
-import {parseContracts,type Contracts} from './dependencies.ts';
+import {contracts,parseContracts,prepare,resolve,type Contracts} from './dependencies.ts';
 import type { Artifact } from './inventory';
 import type { Selection } from './scope';
 
@@ -45,6 +45,12 @@ function previousReleases(row:Listing):HubRelease[] {
   return row.history;
 }
 
+export function hubTarget(subject:string|null,selections:Selection[]) {
+  const copies=subject ? selections.filter(s=>s.subject===subject) : [];
+  const installed=copies.find(s=>s.slot===null) ?? (copies.length===1?copies[0]:undefined);
+  return {installed,ambiguous:copies.length>1 && !installed};
+}
+
 export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selections:Selection[]) {
   const byListing=new Map<string,Artifact[]>();
   const bySubject=new Map<string,Artifact[]>();
@@ -69,9 +75,7 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
     };
     const cached=cachedBuild(file.digest,row.card.version);
     const history=compatible?previousReleases(row).map(release=>({...release,cached:cachedBuild(release.file.digest,release.version)})):[];
-    const copies=subject ? selections.filter(s=>s.subject===subject) : [];
-    const installed=copies.find(s=>s.slot===null) ?? (copies.length===1?copies[0]:undefined);
-    const ambiguous=copies.length>1 && !installed;
+    const {installed,ambiguous}=hubTarget(subject,selections);
     const active=!!installed && installed.digest===file.digest;
     // Templates and other data have no extension ID. Only link local files
     // from the same listing and content type, never by title or version.
@@ -86,6 +90,64 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
   });
 }
 export type Entry=ReturnType<typeof entries>[number];
+
+export type ReleaseCheck={
+  digest:string;version:string;
+  status:'ready'|'available'|'missing'|'conflict'|'unknown'|'ambiguous';
+  contract?:string;providers?:string[];
+};
+
+// Preview the enabled dependency graph only. Activation, execution targets and
+// permission review still require the selected archive and the ordinary installer.
+export async function compareReleases(entry:Entry,installed:Selection[],library:Map<string,Artifact>,
+  read:(digest:string)=>Promise<Partial<Contracts>>,providers:Listing[]):Promise<ReleaseCheck[]>{
+  const {row}=entry;
+  if(!entry.compatible || !row.subject || row.content!=='rintawa.extension@1')return [];
+  const target=hubTarget(row.subject,installed);
+  const local=new Map<string,Contracts|null>();
+  async function metadata(digest:string){
+    if(!local.has(digest)){
+      const raw=await read(digest);
+      // An explicit empty declaration has both arrays. An absent archive
+      // or member returns {}, which proves nothing about the build.
+      local.set(digest,'provides' in raw || 'requires' in raw?contracts(raw):null);
+    }
+    return local.get(digest)??null;
+  }
+  const checks:ReleaseCheck[]=[];
+  // Publication order distinguishes rebuilds with identical versions.
+  const current={version:row.card.version,file:row.file,cached:entry.cached};
+  for(const release of [current,...entry.history]){
+    const {version,file:{digest},cached}=release;
+    const result:ReleaseCheck={digest,version,status:'unknown'};
+    checks.push(result);
+    if(target.ambiguous){result.status='ambiguous';continue;}
+    if(library.has(digest)&&!cached)continue;
+    try{
+      const signed=release===current && row.contracts?contracts(row.contracts):null;
+      const declared=cached?await metadata(digest):signed;
+      if(!declared || (signed && JSON.stringify(declared)!==JSON.stringify(signed)))continue;
+      const artifact={digest,version,subject:row.subject,name:row.card.name,content:row.content};
+      const replacing=target.installed;
+      if(replacing?.enabled && replacing.digest!==digest && !await metadata(replacing.digest))continue;
+      const plan=await prepare([{artifact,replacing}],installed,library,
+        async id=>id===digest?declared:(await metadata(id)??contracts({})),async()=>providers,'preview');
+      if(!plan){result.status='ready';continue;}
+      const steps=resolve(plan,new Map());
+      const last=steps.at(-1);
+      if(last?.problem){
+        result.contract=last.contract;
+        if(last.problem==='missing'||last.problem==='conflict')result.status=last.problem;
+      }else{
+        result.status='available';
+        result.providers=steps.map(step=>step.selected!.artifact.name);
+      }
+    }catch(error){
+      if(!(error instanceof Error && error.message==='invalid-contracts'))throw error;
+    }
+  }
+  return checks;
+}
 
 export function alternativeContracts(entry:Entry,items:Entry[]) {
   const remaining=new Set(entry.declared?.provides);

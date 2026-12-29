@@ -124,7 +124,7 @@ test('separately reviewed providers must work before and after a coordinated Gen
   });
   const combined=await prepare([upgrade],[old],local,readBuild,offline);
   assert.equal(resolve(combined,new Map())[0].selected.artifact.subject,'a');
-  const separate=await prepare([upgrade],[old],local,readBuild,offline,true);
+  const separate=await prepare([upgrade],[old],local,readBuild,offline,'separate');
   const steps=resolve({...separate,roots:Array(64).fill(upgrade)},new Map());
   assert.deepEqual(steps.map(s=>s.selected?.artifact.subject),['c']);
   const additions=steps.map(s=>({artifact:s.selected.artifact}));

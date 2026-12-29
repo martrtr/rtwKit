@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {alternativeContracts,entries,readCatalog,matches} from '../src/hub.ts';
+import {alternativeContracts,compareReleases,entries,readCatalog,matches} from '../src/hub.ts';
 
 import {contracts,prepare,resolve} from '../src/dependencies.ts';
 
@@ -128,6 +128,131 @@ test('a World update preserves the unique named copy and never guesses among mul
 
 const provider=(id,downloads,provides,requires=[])=>({
   ...row,id,subject:id.replace('/','.'),file:{...row.file,digest:id},downloads,contracts:{provides,requires},
+});
+
+const emptyDeclaration={provides:[],requires:[]};
+const comparisonRow={...row,file:release('0').file,contracts:emptyDeclaration};
+const cachedRelease=(listing,build={file:listing.file,version:listing.card.version})=>({
+  digest:build.file.digest,version:build.version,subject:listing.subject,content:listing.content,name:listing.card.name,
+});
+const selection=(artifact,fields={})=>({
+  ...artifact,enabled:true,slot:null,instanceId:artifact.subject,scopeId:'world:story',...fields,
+});
+function compare(listing,{installed=[],artifacts=[],declarations=[],providers=[]}={}){
+  const library=new Map(artifacts.map(item=>[item.digest,item]));
+  const [entry]=entries({...snapshot,rows:[listing]},library,installed);
+  const metadata=new Map(declarations);
+  return compareReleases(entry,installed,library,async digest=>metadata.get(digest)??{},providers);
+}
+
+test('release comparison checks each exact archive even when every version label matches',async()=>{
+  const [known,undeclared,absent,wrongSubject,wrongVersion]=['a','b','c','d','e'].map(hex=>release(hex));
+  const history=[known,undeclared,absent,wrongSubject,wrongVersion];
+  const current={...comparisonRow,contracts:{...emptyDeclaration,requires:['actor@2']},history};
+  const results=await compare(current,{
+    artifacts:[cachedRelease(current,known),cachedRelease(current,undeclared),
+      {...cachedRelease(current,wrongSubject),subject:'other.extension'},
+      {...cachedRelease(current,wrongVersion),version:'2.0.0'}],
+    declarations:[known,absent,wrongSubject,wrongVersion].map(build=>[build.file.digest,emptyDeclaration]),
+  });
+  assert.deepEqual(results.map(({digest,version,status})=>[digest,version,status]),
+    [[current,'missing'],[known,'ready'],...[undeclared,absent,wrongSubject,wrongVersion].map(build=>[build,'unknown'])]
+      .map(([build,status])=>[build.file.digest,row.card.version,status]));
+  assert.equal(results[0].contract,'actor@2');
+});
+
+test('a current release with missing or contradictory declaration evidence stays unknown',async()=>{
+  const current=comparisonRow;
+  const [undeclared]=await compare({...current,contracts:undefined});
+  assert.equal(undeclared.status,'unknown');
+  const [contradictory]=await compare(current,{
+    artifacts:[cachedRelease(current)],
+    declarations:[[current.file.digest,{...emptyDeclaration,requires:['actor@2']}]],
+  });
+  assert.equal(contradictory.status,'unknown');
+});
+
+test('release comparison finds transitive alternatives and reports the extra providers',async()=>{
+  const current={...comparisonRow,contracts:{...emptyDeclaration,requires:['actor@2']}};
+  const actor={...provider('team/actor',1,['actor@2'],['scene@1']),file:release('a').file,
+    card:{...row.card,name:'Actor'}};
+  const scenes={...provider('team/scenes',5,['scene@1']),file:release('b').file,
+    card:{...row.card,name:'Scenes'}};
+  const deadEnd={...provider('team/dead-end',100,['actor@2'],['missing@1']),file:release('c').file};
+  const artifacts=[cachedRelease(actor)];
+  const declarations=[[actor.file.digest,actor.contracts]];
+  const [available]=await compare(current,{artifacts,declarations,providers:[deadEnd,scenes]});
+  assert.equal(available.status,'available');
+  assert.deepEqual(new Set(available.providers),new Set(['Actor','Scenes']));
+  const [conflict]=await compare(current,{artifacts,declarations,providers:[scenes],
+    installed:[selection(artifacts[0],{enabled:false})]});
+  assert.equal(conflict.status,'conflict');
+  assert.equal(conflict.contract,'actor@2');
+});
+
+test('the enabled composition is checked for disabled replacements and the already selected digest',async()=>{
+  const current={...comparisonRow,contracts:{...emptyDeclaration,requires:['actor@2']}};
+  const archive=cachedRelease(current);
+  const previous=cachedRelease(current,release('a'));
+  const actor=cachedRelease({...provider('team/actor',0,['actor@2']),file:release('b').file});
+  const disabled=selection(previous,{enabled:false});
+  const options={artifacts:[archive,previous,actor],declarations:[
+    [archive.digest,current.contracts],[previous.digest,emptyDeclaration],
+    [actor.digest,{...emptyDeclaration,provides:['actor@2']}],
+  ]};
+  for(const installed of [disabled,selection(archive)]){
+    const [result]=await compare(current,{...options,artifacts:[archive,previous],installed:[installed]});
+    assert.equal(result.status,'missing');
+    assert.equal(result.contract,'actor@2');
+  }
+  const [available]=await compare(current,{...options,installed:[disabled]});
+  assert.equal(available.status,'available');
+  const [ready]=await compare(current,{...options,installed:[disabled,selection(actor,{slot:'cast'})]});
+  assert.equal(ready.status,'ready');
+});
+
+test('release comparison protects retained consumers and does not guess among named copies',async()=>{
+  const previous=cachedRelease(comparisonRow,release('a'));
+  const consumer=cachedRelease({...provider('team/consumer',0,[]),file:release('b').file});
+  const options={artifacts:[previous,consumer],declarations:[
+    [previous.digest,{...emptyDeclaration,provides:['actor@2']}],
+    [consumer.digest,{...emptyDeclaration,requires:['actor@2']}],
+  ]};
+  const [available]=await compare(comparisonRow,{...options,installed:[selection(previous,{slot:'cast'}),selection(consumer)]});
+  assert.equal(available.status,'available');
+  assert.deepEqual(available.providers,[previous.name]);
+  const [blocked]=await compare(comparisonRow,{...options,installed:[selection(previous),selection(consumer)]});
+  assert.equal(blocked.status,'conflict');
+  assert.equal(blocked.contract,'actor@2');
+  const [ambiguous]=await compare(comparisonRow,{...options,installed:[
+    selection(previous,{slot:'cast',instanceId:'cast'}),selection(previous,{slot:'guest',instanceId:'guest'}),selection(consumer),
+  ]});
+  assert.equal(ambiguous.status,'ambiguous');
+});
+
+test('checking a named copy keeps the default slot free even if the copy is disabled or unchanged',async()=>{
+  const listing={...comparisonRow,contracts:{requires:['actor@1']}};
+  const active=cachedRelease(listing),fallback=cachedRelease(listing,release('a'));
+  const options={artifacts:[active,fallback],declarations:[
+    [active.digest,listing.contracts],[fallback.digest,{provides:['actor@1']}],
+  ]};
+  for(const copy of [selection(active,{slot:'cast'}),selection(fallback,{slot:'cast',enabled:false})]){
+    const [result]=await compare(listing,{...options,installed:[copy]});
+    assert.equal(result.status,'available');
+    assert.deepEqual(result.providers,[fallback.name]);
+  }
+});
+
+test('unknown replaced contracts and invalid retained consumers cannot confirm a match',async()=>{
+  const old=cachedRelease(comparisonRow,release('a'));
+  const other={...old,digest:release('b').file.digest,subject:'other'};
+  const malformed={provides:['actor@0']};
+  const options={installed:[selection(old),selection(other)],artifacts:[old,other]};
+  for(const declarations of [[],[[old.digest,malformed]],
+    [[old.digest,{provides:['actor@1']}],[other.digest,malformed]]]){
+    const [result]=await compare(comparisonRow,{...options,declarations});
+    assert.equal(result.status,'unknown');
+  }
 });
 
 test('contract search matches exact declarations in the selected direction',()=>{

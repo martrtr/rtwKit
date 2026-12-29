@@ -31,6 +31,18 @@ permissions, switch versions or create a World. Packages checks the latest
 signed index before downloading. If the publisher or Hub withdraws a build,
 existing local copies and Worlds stay in place.
 
+In an extension card, choose **General** or a World and select **Check
+dependencies**. Hub highlights the newest checked build whose declared
+dependencies are already met there. It also shows which builds need
+additional providers or would leave a contract missing or in conflict.
+The check uses the current signed listing and exact builds in your library.
+For an earlier build with no local copy, download it to the library and
+check again. Builds without a dependency declaration remain unconfirmed.
+
+The check previews enabling the build, including a disabled copy. It
+doesn't download anything or change the selected versions. Installation
+still checks the archive, permissions and execution requirements.
+
 For a build marked **Unavailable**, hover over the button or focus it to
 see the required platform. Select it to see why the build cannot be installed
 on your system.

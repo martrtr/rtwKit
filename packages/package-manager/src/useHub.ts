@@ -1,7 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {Client} from '@rintawa/bridge';
 import type {DomainClient} from '@rintawa/domain';
-import {entries,matchesPlatform,readCatalog,type Listing,type Page,type Snapshot} from './hub';
+import {compareReleases,entries,matchesPlatform,readCatalog,type Entry,type Listing,type Page,type Snapshot} from './hub';
+import {currentSelection,type Contracts} from './dependencies';
 import type {Artifact} from './inventory';
 import type {Selection} from './scope';
 import {cacheRead,cacheWrite} from '@rintawa/ui/cache';
@@ -38,7 +39,7 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
   },[client,browse]);
   const running=useRef(false);
   const checked=useRef(false);
-  const loadedSequence=useRef('0');
+  const verified=useRef<{sequence:string;snapshot:Snapshot}|null>(null);
   const stop=useRef<AbortController|null>(null);
   const items=useMemo(()=>entries(snapshot,library,selections),[snapshot,library,selections]);
   const count=items.filter(item=>item.update).length;
@@ -60,10 +61,10 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
     setBusy(true);setError('');
     const poll=()=>domainRead<State>(api,'hub-status',{},signal);
     async function syncCatalog(current:State,force=false){
-      if(current.sequence==='0'||(!force&&current.sequence===loadedSequence.current))return;
+      if(current.sequence==='0'||(!force&&current.sequence===verified.current?.sequence))return;
       const next=await readCatalog(after=>domainRead<Page>(api!,'hub-page',{sequence:current.sequence,after},signal));
       if(!signal.aborted){
-        loadedSequence.current=current.sequence;
+        verified.current={sequence:current.sequence,snapshot:next};
         setSnapshot(next);
         void cacheWrite(client!,catalogKey,new Blob([JSON.stringify(next)],{type:'application/json'}));
       }
@@ -132,5 +133,21 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
     const next=await readCatalog(after=>domainRead<Page>(api,'hub-page',{sequence:current.sequence,after}));
     return next.rows.filter(row=>matchesPlatform(row,next.platform));
   }
-  return {detail,setDetail,items,count,error,busy,state,run,providers};
+  async function compare(entry:Entry,scopeId:string,signal:AbortSignal){
+    // Use only the displayed, authenticated backend page. The shell cache
+    // cannot supply declarations, even if an id or a version happens to match.
+    const source=verified.current;
+    if(!api || source?.snapshot!==snapshot || !snapshot.rows.includes(entry.row))throw Error('stale-release');
+    const selections=()=>domainRead<Selection[]>(api,'selections',{scopeId},signal);
+    const selected=await selections();
+    const results=await compareReleases(entry,selected,library,
+      digest=>domainRead<Partial<Contracts>>(api,'contracts',{digest},signal),
+      snapshot.rows.filter(row=>matchesPlatform(row,snapshot.platform)));
+    const latest=await selections();
+    const status=await domainRead<State>(api,'hub-status',{},signal);
+    if(status.checking || status.error || status.sequence!==source.sequence || source!==verified.current ||
+      selected.length!==latest.length || selected.some(item=>!currentSelection(item,latest)))throw Error('stale-release');
+    return results;
+  }
+  return {detail,setDetail,items,count,error,busy,state,run,providers,compare};
 }
