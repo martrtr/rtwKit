@@ -277,15 +277,6 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
     return ()=>{if(dialogRef.current?.target.kind==='view')setViewDialog(null);present(view,request.state)};
   }),[bridge,setViewDialog]);
   useEffect(() => {
-    if (!createOpen || creationUnconfirmed || uploadBusy || templates.length) return;
-    const controller = new AbortController();
-    templateMetadata<Template[]>(bridge.client, 'catalog', controller.signal).then(catalog => {
-      if (controller.signal.aborted) return;
-      setTemplates(catalog);
-    }).catch(error => { if (!controller.signal.aborted) setError(errorText(error)); });
-    return () => controller.abort();
-  }, [bridge, createOpen, creationUnconfirmed, uploadBusy, templates.length]);
-  useEffect(() => {
     setTemplateInfo(null); setApproved(false); setCreationPermissions([]);profileOptions([]);setAccessReady(false);
     if (!createOpen || creationUnconfirmed || uploadBusy || !template || template==='blank' || !templates.length) return;
     const controller = new AbortController();
@@ -777,7 +768,7 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       <h3>{tr('From a template')}</h3>
       <div className="orbit-group">
       <TemplatePicker bridge={bridge} sources={primary.filter(item=>item.worldSource)} templates={templates} disabled={uploadBusy}
-        choose={chooseTemplate}/>
+        update={setTemplates} choose={chooseTemplate}/>
       <button className="orbit-row" onClick={()=>fileInput.current?.click()} disabled={uploadBusy}>
         <span className="orbit-tile"><Icon name="upload"/></span><span><b>{tr('Open an RTW file')}</b><small>.rtw</small></span><Icon name="chevronRight" size={18}/>
       </button>

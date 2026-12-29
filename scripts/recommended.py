@@ -148,9 +148,11 @@ def validate(core, artifacts, packages, *, desktop_platform=None):
                 stream.write(f'\n[[preferences]]\nscope-id="host"\ninstance-id="{runtime}"\n'
                              f'component-id="runtime"\nkey="{key}"\nvalue="{value}"\n')
         subprocess.run([core, "--home", home, "run", "--once"], check=True, timeout=90)
-        templates = subprocess.check_output([core, "--home", home, "template-list"], text=True)
-        if next(row["digest"] for row in packages if row["file"] == "TextRoleplay.rtw") not in templates:
-            raise ValueError("Text Roleplay missing from library")
+        # The catalog also lists unusable templates. Try the exact candidate
+        # in this disposable Home before signing the kit.
+        template = next(row["digest"] for row in packages if row["file"] == "TextRoleplay.rtw")
+        subprocess.run([core, "--home", home, "world-create", "--template", template,
+                        "--approve-runtime-permissions"], check=True, timeout=90)
 
 
 def assemble(core, artifacts, output, core_commit, platforms, channel, *, desktop_platform=None):
