@@ -143,6 +143,26 @@ test('invalid optional candidates cannot veto local installation, invalid roots 
   await assert.rejects(prepare([{artifact:build('bad')}],[],local,broken,offline),/invalid-contracts/);
 });
 
+test('invalid Hub declarations cannot veto valid providers or explain occupied slots',async()=>{
+  const listing=(subject,digest,provides)=>({id:'team/'+subject,subject,content:root.artifact.content,
+    card:{name:subject,version:'1'},file:{digest},contracts:{provides}});
+  const invalid=listing('broken','bad',['actor@1','invalid']);
+  const remote=listing('remote','remote',['actor@1']);
+  const local=build('local');
+  const readBuild=read({app:{requires:['actor@1']},local:{provides:['actor@1']}});
+  const plan=await prepare([root],[],library(local),readBuild,async()=>[invalid,remote]);
+  assert.deepEqual(plan.providers.map(p=>p.artifact.digest),['local','remote']);
+  assert.deepEqual(resolve(plan,new Map()).flatMap(step=>step.options.map(p=>p.artifact.digest)),['local','remote']);
+  const sameDigest=await prepare([root],[],library(local),readBuild,
+    async()=>[listing('local','local',['actor@1','invalid'])]);
+  assert.equal(resolve(sameDigest,new Map())[0].selected.artifact.digest,'local');
+  assert.equal(sameDigest.providers[0].listing,undefined);
+  const occupied=await prepare([root],[{...active('broken'),enabled:false}],new Map(),readBuild,
+    async()=>[invalid]);
+  assert.equal(occupied.occupied.size,0);
+  assert.equal(resolve(occupied,new Map())[0].problem,'missing');
+});
+
 test('removal reports only affected active readers and cannot reuse a stale selection',async()=>{
   const copy=active('reader','two'),disabled={...active('reader','off'),enabled:false};
   const installed=[old,consumer,copy,disabled];

@@ -10,14 +10,20 @@ type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
 export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean};
 type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
 
-export function contracts(input:Partial<Contracts>):Contracts {
+function parseContracts(input:Partial<Contracts>):Contracts|null {
   const {provides=[],requires=[]}=input;
-  if(!Array.isArray(provides)||!Array.isArray(requires))throw Error('invalid-contracts');
+  if(!Array.isArray(provides)||!Array.isArray(requires))return null;
   const all=[...provides,...requires];
   if(all.length>64||new Set(all).size!==all.length||
     all.some(id=>typeof id!=='string'||!/^[A-Za-z0-9._-]{1,128}@[1-9][0-9]{0,9}$/.test(id)||Number(id.split('@')[1])>4294967295))
-    throw Error('invalid-contracts');
+    return null;
   return {provides,requires};
+}
+
+export function contracts(input:Partial<Contracts>):Contracts {
+  const parsed=parseContracts(input);
+  if(!parsed)throw Error('invalid-contracts');
+  return parsed;
 }
 
 export function currentSelection(previous:Selection,installed:Selection[]){
@@ -142,17 +148,17 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
   const listings=await catalog().catch(()=>null);
   for(const listing of listings??[]){
     const {file:{digest},card:{name,version},content,subject}=listing;
-    if(content!=='rintawa.extension@1' || !subject || !listing.contracts?.provides?.length)continue;
+    if(content!=='rintawa.extension@1' || !subject || !listing.contracts)continue;
+    const info=parseContracts(listing.contracts);
+    if(!info?.provides.length)continue;
     if(reserved.has(subject)){
-      try{
-        for(const id of contracts(listing.contracts).provides)occupied.set(id,subject);
-      }catch{/* An invalid declaration cannot explain a conflict. */}
+      for(const id of info.provides)occupied.set(id,subject);
       continue;
     }
     const local=providers.get(digest);
     if(local){local.listing=listing;continue;}
     if(library.has(digest))continue;
-    providers.set(digest,{artifact:{digest,content,subject,name,version},contracts:contracts(listing.contracts),listing,cached:false});
+    providers.set(digest,{artifact:{digest,content,subject,name,version},contracts:info,listing,cached:false});
   }
   // Read at most one inventory page of excluded builds for diagnostics, and
   // only while some direct or transitive need has no offer or explanation.
