@@ -126,6 +126,8 @@ export const messages = catalogFromRows([
   ["Requires", "Требуют", "Benötigen", "Nécessitent", "Requieren", "Precisam", "需要", "必要"],
   ["Find consumers", "Найти потребителей", "Nutzer suchen", "Rechercher les consommateurs", "Buscar consumidores", "Buscar consumidores", "查找使用方", "利用側を探す"],
   ["Find providers", "Найти провайдеров", "Anbieter suchen", "Rechercher les fournisseurs", "Buscar proveedores", "Buscar provedores", "查找提供方", "提供側を探す"],
+  ["Compare providers", "Сравнить провайдеров", "Anbieter vergleichen", "Comparer les fournisseurs", "Comparar proveedores", "Comparar provedores", "比较提供方", "提供側を比較"],
+  ["Compare providers for {contract}", "Сравнить провайдеров {contract}", "Anbieter für {contract} vergleichen", "Comparer les fournisseurs de {contract}", "Comparar proveedores de {contract}", "Comparar provedores de {contract}", "比较 {contract} 的提供方", "{contract} の提供側を比較"],
   ["This build for {required} can’t be installed on {current}.", "Сборку для {required} нельзя установить на {current}.", "Dieser Build für {required} lässt sich nicht auf {current} installieren.", "Cette version pour {required} ne peut pas être installée sur {current}.", "No se puede instalar esta versión para {required} en {current}.", "Esta versão para {required} não pode ser instalada em {current}.", "此版本适用于 {required}，无法安装在 {current} 上。", "{required} 用のこのビルドは {current} にはインストールできません。"],
   ["Declared contracts", "Заявленные контракты", "Deklarierte Verträge", "Contrats déclarés", "Contratos declarados", "Contratos declarados", "已声明的契约", "宣言された契約"],
   ["Provided contracts", "Предоставляемые контракты", "Bereitgestellte Verträge", "Contrats fournis", "Contratos proporcionados", "Contratos fornecidos", "提供的契约", "提供する契約"],

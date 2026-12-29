@@ -1,9 +1,10 @@
+import {parseContracts,type Contracts} from './dependencies.ts';
 import type { Artifact } from './inventory';
 import type { Selection } from './scope';
 
 type Media = {digest:string;file:string;bytes:number};
 export type Listing = {
-  contracts?:Partial<import('./dependencies').Contracts>; downloads?:number|null;
+  contracts?:Partial<Contracts>; downloads?:number|null;
   id:string; subject:string|null; platform:string; content:string;
   file:{digest:string;bytes:number}; avatar?:{image:Media;pixelated:boolean}; previews:Media[];
   card:{ name:string; version:string; summary:string; license:string; tags:string[]; changes:string[] };
@@ -55,16 +56,28 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
       : origins.has(row.id) && !cached);
     // Identity groups builds for browsing only. It never grants a receipt.
     const builds=subject && content==='rintawa.extension@1' ? versions.get(subject)??[] : [];
-    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds};
+    const declared=subject && content==='rintawa.extension@1' ? parseContracts(row.contracts) : null;
+    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds,declared};
   });
 }
 export type Entry=ReturnType<typeof entries>[number];
 
-export function matches({row}:Entry,search:string,direction:ContractDirection|''='') {
+export function alternativeContracts(entry:Entry,items:Entry[]) {
+  const remaining=new Set(entry.declared?.provides);
+  const alternatives=new Set<string>();
+  for(const item of items){
+    if(!remaining.size)break;
+    if(item.row.subject===entry.row.subject)continue;
+    for(const id of item.declared?.provides??[])if(remaining.delete(id))alternatives.add(id);
+  }
+  return alternatives;
+}
+
+export function matches({row,declared}:Entry,search:string,direction:ContractDirection|''='') {
   const query=search.trim();
   if(direction){
-    const declared=row.contracts?.[direction];
-    return query?declared?.includes(query)===true:!!declared?.length;
+    const ids=declared?.[direction];
+    return query?ids?.includes(query)===true:!!ids?.length;
   }
   const haystack=[row.id,row.subject??'',row.card.name,row.card.summary,row.card.version,row.content,...row.card.tags]
     .join(' ').toLowerCase();

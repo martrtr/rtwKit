@@ -10,7 +10,8 @@ type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
 export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean};
 type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
 
-function parseContracts(input:Partial<Contracts>):Contracts|null {
+export function parseContracts(input?:Partial<Contracts>):Contracts|null {
+  if(!input||typeof input!=='object'||Array.isArray(input))return null;
   const {provides=[],requires=[]}=input;
   if(!Array.isArray(provides)||!Array.isArray(requires))return null;
   const all=[...provides,...requires];

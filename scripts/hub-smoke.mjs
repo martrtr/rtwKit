@@ -314,6 +314,7 @@ async function browseCached(){
     card:{name:id,version:'1',license:'MIT',summary:'',tags:[],changes:[]}});
   const snapshot={platform:'linux-x86_64',rows:[
     row('actor','windows-x86_64',{provides:['actor@1']}),row('book','any',{requires:['actor@1']}),
+    row('cast','any',{provides:['actor@1']}),row('director','any',{provides:['actor@2']}),
   ]};
   await cdp.evaluate(`(async()=>{${(Array.isArray(bundle)?bundle[0]:bundle).output[0].code}
     await CacheFixture.cached({worldId:null,instanceId:${JSON.stringify(manager)},componentId:'hub'},
@@ -323,6 +324,8 @@ async function browseCached(){
   await cdp.waitText('Connect to WebSocket servers');
   await cdp.click('Cancel');
   const check=expr=>cdp.evaluate(expr,pm);
+  const expectRows=(...ids)=>eventually(()=>check(`[...document.querySelectorAll('[data-hub-id]')]
+    .map(card=>card.dataset.hubId).sort().join(',')===${JSON.stringify(ids.sort().join(','))}`),'Hub rows '+ids.join(', '));
   await cdp.waitText('Unavailable',pm);
   assert.equal(await check('!!document.querySelector(".hub-search-modes").getClientRects().length'),false);
   await cdp.click('Search filters',pm);
@@ -334,10 +337,26 @@ async function browseCached(){
   await cdp.waitViewportDialog(pm,1360,860);
   assert.match(await check('document.querySelector(".hub-detail .hub-platform").innerText'),/Windows x64.*Linux x64/);
   assert.equal(await check('!!document.querySelector(".hub-detail .primary")'),false);
+  await capture('hub-provider-connections');
+  await cdp.click('Compare providers for actor@1',pm);
+  await expectRows('fixture/actor','fixture/cast');
+  assert.deepEqual(await check('[...document.querySelectorAll(".hub-types button span")].map(s=>s.textContent)'),['2','2']);
+  await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'comparison focus');
+  assert.equal(await check('!!document.querySelector(\'[data-hub-id="fixture/cast"] .hub-platform-button\')'),false);
+  await capture('hub-provider-alternatives');
+  await cdp.click('Unavailable · actor',pm);
   await cdp.click('Find consumers of actor@1',pm);
-  await eventually(()=>check('document.activeElement.matches(".hub-active-filter") && document.querySelector("[data-hub-id]")?.dataset.hubId==="fixture/book"'),'matching consumer');
-  await cdp.click('Remove filter · Required contracts',pm);
-  await eventually(()=>check('!document.querySelector(".hub-active-filter") && document.querySelectorAll("[data-hub-id]").length===2'),'package search restored');
+  await expectRows('fixture/book');
+  await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'consumer search focus');
+  await check('document.querySelector(\'[data-hub-id="fixture/book"] .hub-open\').click()');
+  await cdp.click('Find providers of actor@1',pm);
+  await expectRows('fixture/actor','fixture/cast');
+  await cdp.click('Remove filter · Provided contracts',pm);
+  await expectRows('fixture/actor','fixture/book','fixture/cast','fixture/director');
+  await check('document.querySelector(\'[data-hub-id="fixture/director"] .hub-open\').click()');
+  await cdp.waitText('actor@2',pm);
+  assert.equal(await check('!!document.querySelector(".hub-detail .hub-compare-providers")'),false);
+  await cdp.click('Close dialog',pm);
 }
 
 async function browse(){

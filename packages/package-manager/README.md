@@ -31,7 +31,9 @@ on your system.
 Open **Search filters** in the search bar, choose **Provided contracts**
 or **Required contracts** and enter an exact
 identifier such as `rintawa.character@2`. Select a contract on a card to find
-its consumers or providers. These links reflect declarations in the catalog.
+its consumers or providers. When another extension declares the same contract
+and major version, **Compare providers** shows the matching listings and their
+platform availability. These links reflect declarations in the catalog.
 An extension without published metadata may still implement a contract.
 
 Local edits and Hub releases with the same extension manifest ID share a

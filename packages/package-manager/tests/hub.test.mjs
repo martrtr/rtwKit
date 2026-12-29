@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {entries,readCatalog,matches} from '../src/hub.ts';
+import {alternativeContracts,entries,readCatalog,matches} from '../src/hub.ts';
 
 import {contracts,prepare,resolve} from '../src/dependencies.ts';
 
@@ -92,6 +92,27 @@ test('contract search matches exact declarations in the selected direction',()=>
   assert.deepEqual(find('actor','provides'),[]);
   assert.deepEqual(find('','provides'),['team/actor','team/fork','team/next']);
   assert.deepEqual(find('','requires'),['team/consumer']);
+});
+
+test('comparison requires another extension with a valid exact declaration',()=>{
+  const current=provider('team/actor',0,['actor@2','scene@1','weather@1']);
+  const rows=[current,
+    {...provider('team/actor-windows',0,['scene@1']),subject:current.subject,platform:'windows-x86_64'},
+    provider('team/fork',0,['actor@2']),
+    {...provider('team/foreign',0,['weather@1']),platform:'windows-x86_64'},
+    provider('team/next',0,['actor@20']),
+    provider('team/broken',0,['scene@1','unversioned']),
+    provider('team/consumer',0,[],['scene@1']),
+    {...provider('team/template',0,['scene@1']),content:'rintawa.world-template@1',subject:null},
+  ];
+  const items=entries({...snapshot,rows},new Map(),[]);
+  assert.deepEqual([...alternativeContracts(items[0],items)],['actor@2','weather@1']);
+  assert.equal(alternativeContracts(items[4],items).size,0);
+  assert.deepEqual(items.filter(item=>matches(item,'scene@1','provides')).map(item=>item.row.id),
+    ['team/actor','team/actor-windows']);
+  const foreign=items.find(item=>item.row.id==='team/foreign');
+  assert.equal(matches(foreign,'weather@1','provides'),true);
+  assert.equal(foreign.platformMismatch.required,'windows-x86_64');
 });
 
 const choice={artifact:{...local,digest:'root'}};

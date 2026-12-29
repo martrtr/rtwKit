@@ -4,7 +4,7 @@ import {observeResource,type DomainClient} from '@rintawa/domain';
 import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
 import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
-import {matches,type ContractDirection,type Entry,type Listing} from './hub';
+import {alternativeContracts,matches,type ContractDirection,type Entry,type Listing} from './hub';
 import {offerHubAccess} from './hub-access';
 import type {Artifact} from './inventory';
 import type {World} from './scope';
@@ -112,8 +112,9 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
     :<Icon name={row.subject?'grid':'diamond'} size={34}/>}</div>;
 }
 
-function DeclaredContracts({row,find}: {row:Listing;find:(direction:ContractDirection,id:string)=>void}){
-  const declaration=row.contracts;
+function DeclaredContracts({entry,items,find}: {entry:Entry;items:Entry[];find:(direction:ContractDirection,id:string)=>void}){
+  const declaration=entry.declared;
+  const alternatives=alternativeContracts(entry,items);
   return <section className="hub-contracts">
     <h3>{t('Declared contracts')}</h3>
     {!declaration?<p className="muted">{t('Contract metadata unavailable')}</p>:([
@@ -122,10 +123,15 @@ function DeclaredContracts({row,find}: {row:Listing;find:(direction:ContractDire
     ] as const).map(([direction,lookup,action,label])=><div key={direction}>
       <strong>{t(contractLabels[direction])}</strong>
       <div className="hub-contract-links">
-        {declaration[direction]?.length?declaration[direction].map(id=>
-          <Button key={id} title={t(label,{contract:id})} aria-label={t(label,{contract:id})} onClick={()=>find(lookup,id)}>
+        {declaration[direction].length?declaration[direction].map(id=><div className="hub-contract-link" key={id}>
+          <Button title={t(label,{contract:id})} aria-label={t(label,{contract:id})} onClick={()=>find(lookup,id)}>
             <span><code>{id}</code><small>{t(action)}</small></span><Icon name="arrowUpRight" size={17}/>
-          </Button>):<small>{t('None declared')}</small>}
+          </Button>
+          {direction==='provides'&&alternatives.has(id)&&<Button className="hub-compare-providers"
+            aria-label={t('Compare providers for {contract}',{contract:id})} onClick={()=>find('provides',id)}>
+            {t('Compare providers')}
+          </Button>}
+        </div>):<small>{t('None declared')}</small>}
       </div>
     </div>)}
   </section>;
@@ -275,7 +281,8 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   },[canPull]);
   const items=[...hub.items].sort((a,b)=>Number(b.update)-Number(a.update)||a.row.card.name.localeCompare(b.row.card.name,locale));
   const types=Array.from(new Set(items.map(item=>item.row.content))).sort();
-  const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query,searchDirection));
+  const results=items.filter(item=>matches(item,query,searchDirection));
+  const filtered=filter?results.filter(item=>filter==='updates'?item.update:item.row.content===filter):results;
   const offset=Math.min(page,Math.max(0,Math.ceil(filtered.length/pageSize)-1))*pageSize;
   const visible=filtered.slice(offset,offset+pageSize);
   const rail=useRef<HTMLDivElement>(null);
@@ -433,7 +440,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         {['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
           <button key={type} aria-pressed={type===filter} onClick={()=>{setPage(0);setFilter(type);}}>
             {type==='updates'?t('Update available'):type?kind(type):t('All types')}
-            <span>{type==='updates'?count:type?items.filter(i=>i.row.content===type).length:items.length}</span>
+            <span>{type?results.filter(i=>type==='updates'?i.update:i.row.content===type).length:results.length}</span>
           </button>)}
       </nav>
       {problem}
@@ -537,7 +544,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
           </Button>)}</div>}
         <p>{selected.row.card.summary}</p>
-        <DeclaredContracts row={selected.row} find={findContract}/>
+        <DeclaredContracts entry={selected} items={items} find={findContract}/>
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
         <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>

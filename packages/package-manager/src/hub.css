@@ -20,6 +20,7 @@
 .hub-search-modes button[aria-pressed=true]{background:var(--rtw-selected);color:var(--rtw-selected-text)}
 .hub-contracts{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-block:18px}
 .hub-contract-links{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;margin-top:5px}
+.hub-contract-link{display:flex;align-items:center;flex-wrap:wrap;gap:2px;min-width:0;max-width:100%}
 .hub-contract-links .rtw-button{
   min-height:48px;max-width:100%;justify-content:space-between;text-align:start;line-height:1.35;
   padding:8px 13px;border-radius:var(--rtw-radius-input)
@@ -28,6 +29,8 @@
 .hub-contract-links .rtw-button code{font-family:var(--rtw-font-mono);overflow-wrap:anywhere;word-break:normal}
 .hub-contract-links .rtw-button small{font-size:13px}
 .hub-contract-links .rtw-button svg{flex:none;color:var(--rtw-accent)}
+.hub-contract-links .hub-compare-providers{color:var(--rtw-accent);font-size:13px}
+.hub-contract-links .hub-compare-providers:not(:hover,:focus-visible){background:transparent}
 .hub-alert{
   display:grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;
   color:var(--rtw-selected);background:var(--rtw-selected-text);font-size:16px;line-height:1;font-weight:820
