@@ -8,7 +8,7 @@ export type Provider={artifact:Artifact;contracts:Contracts;listing?:Listing;cac
 type Read=(digest:string)=>Promise<Contracts>;
 type Mode='install'|'separate'|'preview';
 type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
-export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean};
+export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean;automatic?:Provider[]};
 type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
 
 export function parseContracts(input?:Partial<Contracts>):Contracts|null {
@@ -148,8 +148,8 @@ export async function requirements(changes:(Choice|{replacing:Selection;artifact
 }
 
 export async function prepare(roots:Choice[],installed:Selection[],library:Map<string,Artifact>,
-  read:Read,catalog:()=>Promise<Listing[]|null>,mode:Mode='install'):Promise<Plan|null>{
-  const scope=await requirements(roots,installed,read,mode);
+  read:Read,catalog:()=>Promise<Listing[]|null>,mode:Mode|'local'='install'):Promise<Plan|null>{
+  const scope=await requirements(roots,installed,read,mode==='local'?'install':mode);
   if(!scope.missing.size)return null;
   const reserved=new Set([...installed.filter(s=>s.slot===null).map(s=>s.subject),
     ...roots.filter(c=>!c.replacing || c.replacing.slot===null).map(c=>c.artifact.subject)]);
@@ -162,6 +162,15 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
     if(reserved.has(artifact.subject)){skipped.push(artifact);continue;}
     const info=await candidate(read,artifact.digest);
     if(info?.provides.length)providers.set(artifact.digest,{artifact,contracts:info,cached:true});
+  }
+  // A library install only needs the Hub if the local dependency chain is incomplete.
+  const plan:Plan={...scope,roots,separate:mode==='separate',offline:false,providers:[...providers.values()],occupied};
+  if(mode==='local'){
+    const steps=resolve(plan,new Map());
+    if(steps.every(step=>step.selected)){
+      if(steps.every(step=>step.options.length===1))plan.automatic=steps.map(step=>step.selected!);
+      return plan;
+    }
   }
   // A failed or superseded catalog read cannot invalidate a complete local plan.
   const listings=await catalog().catch(()=>null);
@@ -191,5 +200,5 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
     const info=await read(item.digest).catch(()=>null);
     for(const id of info?.provides??[])if(unexplained.delete(id))occupied.set(id,item.subject!);
   }
-  return {...scope,roots,separate:mode==='separate',offline:listings===null,providers:[...providers.values()],occupied};
+  return {...plan,offline:listings===null,providers:[...providers.values()]};
 }

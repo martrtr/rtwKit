@@ -2,6 +2,8 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Allow network access to find missing extensions in the Hub.", "Разрешите доступ к сети, чтобы найти недостающие расширения в Хабе.", "Erlaube den Netzwerkzugriff, um fehlende Erweiterungen im Hub zu finden.", "Autorisez l’accès au réseau pour trouver les extensions manquantes dans le Hub.", "Permite el acceso a la red para buscar las extensiones que faltan en el Hub.", "Permita o acesso à rede para buscar as extensões que faltam no Hub.", "允许访问网络，以在中心查找缺少的扩展。", "不足している拡張機能をハブで探すには、ネットワークへのアクセスを許可してください。"],
+  ["Download and review", "Скачать и проверить", "Herunterladen und prüfen", "Télécharger et vérifier", "Descargar y revisar", "Baixar e revisar", "下载并检查", "ダウンロードして確認"],
   ["This build is no longer in the local library.", "Этой сборки больше нет в локальной библиотеке.", "Dieser Build ist nicht mehr in der lokalen Bibliothek.", "Cette version ne figure plus dans la bibliothèque locale.", "Esta compilación ya no está en la biblioteca local.", "Esta compilação não está mais na biblioteca local.", "本地库中已没有此构建。", "このビルドはローカルライブラリにありません。"],
   ["Sync shared extensions","Синхронизировать общие расширения","Gemeinsame Erweiterungen abgleichen","Synchroniser les extensions partagées","Sincronizar extensiones compartidas","Sincronizar extensões partilhadas","同步共享扩展","共有拡張機能を同期"],
   ["Review World builds against General","Сравнить сборки миров с общими настройками","Welt-Builds mit Allgemein vergleichen","Comparer les mondes à Général","Comparar mundos con General","Comparar mundos com Geral","对比世界和常规版本","ワールドと全般のビルドを比較"],

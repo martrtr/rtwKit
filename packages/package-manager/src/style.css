@@ -62,6 +62,8 @@
 .dependency-choice select {position:absolute;inset:0;height:100%;opacity:0;cursor:pointer}
 .dependency-choice:has(select:focus-visible) {outline:3px solid var(--rtw-accent);outline-offset:1px}
 .dependency-choice:has(select:hover) {background:var(--orbit-soft)}
+.dependency-details summary {padding:14px 4px;cursor:pointer;color:var(--orbit-secondary)}
+.dependency-details p {margin:4px 0 12px}
 .dependency-review .dependency-issue {background:var(--rtw-error-surface);align-items:flex-start}
 .dependency-issue>svg,.dependency-issue code {color:var(--rtw-error);margin:2px 0 4px;flex:none}
 .dependency-issue p {font-size:15px}

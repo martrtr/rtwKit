@@ -13,10 +13,13 @@ const errors={
   limit:'Search limit reached. Choose a provider to narrow the search.',
 };
 
-export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:string;accept:(providers:Provider[])=>void;close:()=>void}){
+export function DependencyReview({plan,title,accept,close,retry,allow}:{
+  plan:Plan;title:string;accept:(providers:Provider[])=>void;close:()=>void;retry:()=>void;allow?:()=>void;
+}){
   const locale=useLocale();
   const [picks,setPicks]=useState(new Map<string,string>());
   const steps=useMemo(()=>resolve(plan,picks),[plan,picks]);
+  const offline=steps.at(-1)?.problem==='offline';
   const roots=new Set(plan.roots.map(c=>c.artifact.name));
   function choose(index:number,digest:string){
     const prefix=new Map(steps.slice(0,index).map(s=>[s.contract,s.selected!.artifact.digest]));
@@ -35,7 +38,7 @@ export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:stri
             return <div key={contract} className="orbit-row dependency-issue" role="alert">
               <Icon name="info"/><div><code>{contract}</code>{requiredBy}
                 {subject&&<p>{t('The default slot for {subject} is taken. Check the selected version and whether it is enabled.',{subject})}</p>}
-                {(!subject||problem!=='conflict')&&<p>{t(errors[problem!])}</p>}
+                {(!subject||problem!=='conflict')&&<p>{t(offline&&allow?'Allow network access to find missing extensions in the Hub.':errors[problem!])}</p>}
               </div>
             </div>;
           }
@@ -46,13 +49,11 @@ export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:stri
             <span className="orbit-tile"><Icon name={cached?'archive':'download'}/></span>
             <div>
               <strong>{artifact.name}</strong> <small>{artifact.version}</small>
-              <small>{cached?t('Local library'):listing?.id} · {artifact.digest.slice(7,15)}
-                {listing?.downloads!=null?' · ↓ '+listing.downloads.toLocaleString(locale):''}</small>
-              <code>{contract}</code>{requiredBy}
+              <small>{cached?t('Local library'):listing?.id}</small>{requiredBy}
             </div>
             {available.length>1&&<>
               <Icon name="chevron"/>
-              <select aria-label={contract} value={artifact.digest} onChange={e=>choose(index,e.target.value)}>
+              <select aria-label={artifact.name+' · '+contract} value={artifact.digest} onChange={e=>choose(index,e.target.value)}>
                 {available.map(({artifact,listing,cached})=><option key={artifact.digest} value={artifact.digest}>
                   {artifact.name} · {artifact.version} · {listing?.id??artifact.subject} · {artifact.digest.slice(7,15)}
                   {listing?.downloads!=null?' · ↓ '+listing.downloads.toLocaleString(locale):''}
@@ -63,9 +64,17 @@ export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:stri
           </div>;
         })}
       </div>
+      {steps.some(step=>step.selected)&&<details className="dependency-details">
+        <summary>{t('Contracts and metadata')}</summary>
+        {steps.map(({contract,selected})=>selected&&<p key={contract}>{selected.artifact.name}
+          <code>{contract} · {selected.artifact.digest.slice(7,19)}</code></p>)}
+      </details>}
     </section>
     <footer><Button onClick={close}>{t('Cancel')}</Button>
-      <Button className="primary" disabled={steps.some(s=>!s.selected)} onClick={()=>accept(steps.map(s=>s.selected!))}>{t('Review installation')}</Button>
+      {offline?<Button className="primary" onClick={allow??retry}>{t(allow?'Allow access':'Retry')}</Button>:
+        <Button className="primary" disabled={steps.some(s=>!s.selected)} onClick={()=>accept(steps.map(s=>s.selected!))}>
+          {t(steps.some(s=>s.selected&&!s.selected.cached)?'Download and review':'Review installation')}
+        </Button>}
     </footer>
   </Dialog>;
 }

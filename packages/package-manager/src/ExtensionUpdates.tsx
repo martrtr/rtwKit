@@ -8,6 +8,7 @@ import type { Selection } from './scope';
 import type { Artifact } from './inventory';
 import { t, useLocale } from './i18n';
 import { updateError } from './update-error';
+import { requestHubAccess } from './hub-access';
 import { PackageIcon } from '@rintawa/ui/package-icon';
 
 type State = { channel:string; kit:Kit|null; checking:boolean; downloading:string|null; received:number; error?:string };
@@ -36,6 +37,9 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
       void run();
     }
   },[api,disabled,busy,channel,checked]);
+  useEffect(()=>{
+    if (state?.error==='permission') return client?.onPermissionsChanged(()=>setChecked(null));
+  },[client,state?.error]);
   const kit = state?.channel === channel ? state.kit : null;
   const all = extensionChanges(kit,installed,library);
   const {rows,digests,bytes} = only ? extensionChanges(kit,installed.filter(a=>a.instanceId===only),library) : all;
@@ -54,9 +58,10 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
     setBusy(true);
     setError('');
     try {
-      if (allow) await client.request('ui.request-permissions',{
-        componentId:'backend',reuseAcrossScopes:false,runtime:['http-request'],httpOrigins:[],secretRead:[],
-      });
+      if (allow) {
+        await requestHubAccess(client,['http-request']);
+        return;
+      }
       // Rejoin an admitted transfer after reopening Packages. Never replay a mutation.
       const poll = () => domainRead<State>(api,'extension-updates');
       let result = await poll();
@@ -106,7 +111,7 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
     {badge()}
     {!busy && !kit && state?.error==='permission' &&
       <Button disabled={disabled} onClick={()=>void run(undefined,true)}><Icon name="unlock"/>{t('Allow access')}</Button>}
-    <Dialog open={open} title={button} onClose={()=>setOpen(false)}>
+    {open && <Dialog open title={button} onClose={()=>setOpen(false)}>
       <div className="kit-updates">
         <div className="kit-source"><strong>{title}</strong><span>rtwKit · {channel} {kit && <code title={kit.commit}>{kit.commit.slice(0,8)}</code>}</span></div>
         {locked && <Status>{t('Stop this World before changing its extensions.')}</Status>}
@@ -115,7 +120,7 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
           : busy && !kit && <Status>{t('Checking for updates…')}</Status>}
         {error || state?.error ? <Status error>{error || updateError(state?.error)}</Status> :
           !busy && kit && !rows.length && <Status>{t('No changes for installed rtwKit extensions.')}</Status>}
-        {open && rows.length>0 && <ul>{rows.map(({selection,build,cached},index) =>
+        {rows.length>0 && <ul>{rows.map(({selection,build,cached},index) =>
           <li key={selection.instanceId}>
             <PackageIcon digest={selection.digest} size={26} client={client} domain={api}/>
             <div><strong>{selection.name}</strong>
@@ -136,7 +141,7 @@ export function useExtensionUpdates({client,api,channel,scope,title,installed,li
           onClick={()=>void (digests.length?run(digests,false,rows):confirm(rows))}>
           {t('Review all updates')}{bytes>0 && ' · '+size(bytes)}</Button>}
       </footer>}
-    </Dialog>
+    </Dialog>}
   </>;
   return {toolbar,badge,invalidate:()=>setChecked(null)};
 }

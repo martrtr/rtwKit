@@ -155,7 +155,7 @@ try {
   }
   for (let i = 0; i <= worlds.length; i++) {
     await click('Apply build');
-    await cdp.waitText('Allow all additional permissions');
+    await cdp.waitText('Allow requested access');
     await cdp.evaluate('document.querySelector(".update-consent input").click()');
     await cdp.click('Install');
     await eventually(
@@ -378,7 +378,14 @@ try {
   await checkWorlds(second);
   await waitSelected();
   assert.equal((await rejection()).alerts, 0);
-  await cdp.evaluate('document.querySelector(\'[data-destination="host"] .apply\').click()', panel, true);
+  // A selected build can still have a pending status update. Click once the
+  // current frame offers Apply for the exact build selected above.
+  await eventually(() => cdp.evaluate(`(() => {
+    const apply = document.querySelector('[data-destination="host"] .apply:enabled');
+    if (!apply || !document.querySelector('.studio main code[title="${second}"]')) return false;
+    apply.click();
+    return true;
+  })()`, panel, true), 'General can follow the rebuilt package');
   await eventually(
     () => cdp.evaluate('!!document.querySelector(\'[data-destination="host"] small\')', panel),
     'General link restored for manual override check',

@@ -45,7 +45,14 @@ components=[
     dict(slot='reserve',artifact=digest('character'),enabled=False,defaultSlot=False)]
 write_template(recipe,name,components)
 write_template(archive_recipe,archive_name,[dict(slot='reserve',artifact=archived_digest,enabled=False,defaultSlot=False)])
+with zipfile.ZipFile(pathlib.Path(kit)/'ai-provider.rtw') as source, zipfile.ZipFile(pathlib.Path(recipe).with_name('missing.rtw'),'w') as dest:
+    for item in source.infolist():
+        data=source.read(item)
+        if item.filename=='manifest.toml': data=data.replace(b'rintawa.rtwkit.ai-provider',b'fixture.missing')
+        if item.filename=='contracts.json': data=json.dumps(dict(requires=['missing@1']))
+        dest.writestr(item,data)
 `,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe,namedTemplate,archiveRecipe,archiveTemplate,archivedTranslator]);
+  cli('package-install',join(root,'missing.rtw'));
   namedDigest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',recipe))[1];
   worldArgs.push('--template',namedDigest,'--title','Named-slot smoke World','--approve-runtime-permissions');
 }else {
@@ -91,6 +98,18 @@ try{
     await cdp.evaluate(`document.querySelector('.scope-panel [data-scope^="world:"]').click()`,pm);
     await eventually(()=>cdp.evaluate('document.querySelector(".packages>.manage-scope").dataset.local==="true"',pm),'World selected');
     await cdp.waitText('Narrator',pm);
+    // An incomplete local set offers one scoped network request. Declining it
+    // must leave the plan open, without selecting or downloading anything.
+    await cdp.evaluate('document.querySelector(\'.library-rows [data-package-key="package:fixture.missing"]\').click()',pm,true);
+    await cdp.click('Install',pm);
+    await cdp.waitText('Allow network access to find missing extensions in the Hub.',pm);
+    await cdp.click('Allow access',pm);
+    await cdp.waitText('Connect to servers');
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".permission-summary li").length'),1);
+    await cdp.click('Cancel');
+    await cdp.waitText('missing@1',pm);
+    await cdp.click('Cancel',pm);
+    await cdp.click('Close dialog',pm);
     await cdp.setInput('.library-actions input','Narrator',pm);
     await cdp.evaluate('document.querySelector(".library-rows [data-package-key]").click()',pm);
   }else await browse();
@@ -106,22 +125,33 @@ try{
       await cdp.evaluate('!!document.querySelector(".update-consent")'),'dependency or access review',30000);
     const dependencies=await cdp.evaluate('document.querySelectorAll(".dependency-choice").length',pm);
     if(offline){
-      assert.equal(dependencies,group.length-1);
-      await cdp.waitViewportDialog(pm,1360,860);
+      assert.equal(dependencies,0,'one complete local set goes directly to the shell');
+      assert.equal(await cdp.evaluate('document.querySelectorAll(".update-target li").length'),group.length);
+      assert.equal((await cdp.body()).includes('Network permission required'),false);
+      assert.equal(await cdp.evaluate('document.querySelector(".update-details").open'),false);
+      await pause(250);
       await capture('required-extensions');
     }
-    if(dependencies)await cdp.click('Review installation',pm);
+    if(dependencies)await cdp.evaluate('document.querySelector(".dependency-review + footer .primary").click()',pm,true);
     await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'permission review',90000);
-    assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent section").length'),dependencies+1);
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent section").length'),offline?group.length:dependencies+1);
   }
   const original=await composition();
   await review();
-  assert.ok((await cdp.body()).includes(world));
+  assert.ok((await cdp.body()).includes(worldTitle));
+  assert.equal(await cdp.evaluate('document.querySelector(".update-target strong").title'),'world:'+world);
   assert.equal(await cdp.evaluate('document.querySelector(".update-consent + footer .primary").disabled'),true);
   await cdp.click('Cancel');
   assert.equal(await composition(),original);
   await review();
+  if(offline){
+    await cdp.evaluate('document.querySelector(".update-details").open=true');
+    await cdp.evaluate('document.querySelector(".selection-group input").click()',undefined,true);
+    assert.equal(await cdp.evaluate('document.querySelector(".update-allow-all input").indeterminate'),true);
+    await cdp.evaluate('document.querySelector(".update-details").open=false');
+  }
   await cdp.evaluate('document.querySelector(".update-consent > label input").click()');
+  assert.equal(await cdp.evaluate('document.querySelector(".update-allow-all input").indeterminate'),false);
   await cdp.click('Install');
   await eventually(async()=>(await composition()).includes(subject),'World selection',30000);
   assert.match(await composition(),/background-task/);
@@ -407,7 +437,9 @@ async function browseCached(){
   await eventually(()=>check('document.activeElement.matches("input[type=search]")'),'extension input focus');
   await cdp.setInput('.package-hub input[type=search]','cast',pm);
   await expectRows('fixture/epic');
-  assert.equal(await check('!!document.querySelector(".hub-grid .hub-tags,.hub-grid .hub-avatar,.hub-grid .hub-stats")'),false);
+  assert.equal(await check('!!document.querySelector(".hub-grid .hub-tags + footer .hub-stats")'),true);
+  assert.equal(await check('document.querySelectorAll(".hub-grid .hub-avatar").length'),1);
+  assert.equal(await check('!!document.querySelector(".package-search > .hub-query + .hub-filter-toggle")'),true);
   await cdp.evaluate('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()',pm,true);
   await cdp.waitViewportDialog(pm,1360,860);
   await cdp.evaluate('document.querySelector(".hub-members summary").click()',pm,true);

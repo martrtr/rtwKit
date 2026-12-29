@@ -16,6 +16,25 @@ const metadata=read({
   reader:{requires:['actor@1','preexisting@1']},other:{provides:['actor@1']},
 });
 
+test('a library install sends one complete local chain directly to review, keeping alternatives editable',async()=>{
+  const inspect=read({app:{requires:['actor@1']},actor:{provides:['actor@1'],requires:['scene@2']},
+    scene:{provides:['scene@2']},alternate:{provides:['scene@2']}});
+  let reads=0;
+  const catalog=async()=>{reads++;return [{id:'hub/scene',subject:'remote',content:root.artifact.content,
+    file:{digest:'remote'},card:{name:'Remote scene',version:'1'},downloads:100,contracts:{provides:['scene@2']}}];};
+  const plan=(...names)=>prepare([root],[],library(...names.map(name=>build(name))),inspect,catalog,'local');
+  const local=await plan('actor','scene');
+  assert.deepEqual(local.automatic.map(p=>p.artifact.digest),['actor','scene']);
+  const alternatives=await plan('actor','scene','alternate');
+  assert.equal(alternatives.automatic,undefined);
+  assert.equal(resolve(alternatives,new Map()).at(-1).options.length,2);
+  assert.equal(reads,0);
+  const mixed=await plan('actor');
+  assert.equal(reads,1);
+  assert.equal(mixed.automatic,undefined);
+  assert.deepEqual(resolve(mixed,new Map()).map(step=>step.selected.cached),[true,false]);
+});
+
 test('an upgrade protects retained consumers without repairing unrelated gaps or changing other scopes',async()=>{
   const local=library(build('other'));
   const plan=await prepare([upgrade],[old,consumer],local,metadata,offline);

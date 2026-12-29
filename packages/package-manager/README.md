@@ -100,9 +100,12 @@ Extensions may declare exact versioned contracts in `contracts.json` at the
 archive root. For example, `{"provides":["example.story@1"],"requires":["rintawa.character@2"]}`.
 Packages checks the selected scope and proposed builds together. It looks
 for a combination that covers their requirements and keeps contracts used by
-other enabled copies available. It tries providers from the library and Hub
-in order of available GitHub request counts. You can choose a different build.
-If the Hub is unavailable, a complete local set still works.
+other enabled copies available. When installing from the local library, Packages
+first looks for a complete set there. If each requirement has one match, all
+the builds appear together in the final confirmation. If anything is missing,
+Packages also searches the Hub. You can allow network access from the same
+dialog. When there are alternatives, you can change the suggested builds
+before downloading or installing them.
 New providers use the default slot. An installed named copy can coexist with a
 new default copy in a World. Packages preserves the named copy and leaves
 disabled slots disabled.
@@ -190,18 +193,21 @@ For a Hub template linked to the signed kit, the Hub and World picker offer the
 channel build when its required General extensions match. Otherwise the original
 Hub listing remains available. Installation still requires explicit selection.
 
-Select extra runtime permissions individually or choose **Allow all additional
-permissions**. They start unchecked. Allow background work for components
+**Allow requested access** approves the listed requests together, including
+keeping approved local actions. A dash means some are selected.
+Open **Review access details** to choose individually and check the exact
+builds. New runtime permissions start unchecked. Allow background work for components
 that request it before starting them. To grant missing access for an installed
 build, select **Permissions** in its details. The review requires matching
 versions of Core, Web Runtime and Web UI.
 
-**Keep permissions** is checked by default when a component has approved
-native actions, including the Packages action for updating Rintawa. It rebinds
+**Keep approved local actions** is checked by default for a version switch.
+For a batch that requires a restart, select it explicitly or use the main
+checkbox. It rebinds
 the listed actions to the exact new build of that component after activation.
 The confirmation waits for the transfer. If the result is uncertain, check the
 active build and its permissions before trying again.
-Uncheck it to leave them bound to the previous build. Existing runtime grants
+Leaving it unchecked keeps them bound to the previous build. Existing runtime grants
 still requested by the component are retained independently. New native actions
 and native launcher components require separate approval.
 

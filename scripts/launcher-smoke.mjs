@@ -184,16 +184,19 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2],'w',zipfil
   await openArchive(cdp,panel,digest);
   await cdp.evaluate(`(()=>{const picker=document.querySelector('.version-picker select');picker.value='${digest}';picker.dispatchEvent(new Event('change',{bubbles:true}));})()`,panel,true);
   await cdp.click('Switch version',panel);
-  await cdp.waitText('Keep permissions');
+  await cdp.waitText('Keep approved local actions');
   await cdp.waitText('test.echo');
-  assert(await cdp.evaluate('document.querySelector(".update-consent + footer input").checked'));
-  assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent input:checked").length'),0);
+  assert.equal(await cdp.evaluate('document.querySelector(".update-consent > label input").checked'),false);
+  assert.equal(await cdp.evaluate('document.querySelector(".update-allow-all input").indeterminate'),true);
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent input:checked").length'),1);
+  assert.equal(await cdp.evaluate('document.querySelector(".update-keep input").checked'),true);
   await cdp.click('Cancel');
   assert.deepEqual(binding(),before);
   await cdp.click('Switch version',panel);
-  await cdp.waitText('Allow all additional permissions');
+  await cdp.waitText('Allow requested access');
   await cdp.evaluate('document.querySelector(".update-consent input").click()',undefined,true);
   assert(await cdp.evaluate('Array.from(document.querySelectorAll(".update-consent input")).every(input=>input.checked)'));
+  await cdp.evaluate('document.querySelector(".update-details").open=true');
   await cdp.waitText('user-resource-read');
   await cdp.click('Switch version');
   await eventually(async()=>{

@@ -319,7 +319,6 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     window.addEventListener('rtw-back',clear);
     return ()=>window.removeEventListener('rtw-back',clear);
   },[query,searchDirection,detail,destination]);
-  const [touchInput,setTouchInput]=useState(()=>navigator.maxTouchPoints>0);
   const [pull,pulled]=useState(0);
   const [refreshing,refresh]=useState(false);
   const reload=useRef(()=>run());
@@ -333,7 +332,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     let start:Touch|undefined,amount=0;
     const reset=()=>{start=undefined;amount=0;pulled(0)};
     el.addEventListener('touchstart',e=>{
-      setTouchInput(true);reset();
+      reset();
       if(el.scrollTop<=0&&e.touches.length===1&&!(e.target as Element).closest('input,select,video,dialog'))start=e.touches[0];
     },{signal,passive:true});
     el.addEventListener('touchmove',e=>{
@@ -540,12 +539,12 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         <Button className="danger" disabled={busy} onClick={()=>{setDetail(null);remove(cached);}}>
           <Icon name="trash" size={15}/>{t('Remove from library')}
         </Button>
-      </> : !(byWorld&&template)&&<Button onClick={()=>openListing(row)}>
+      </> : <Button onClick={()=>openListing(row)}>
         {active && <Icon name="check" size={15}/>}{t('Manage')}
       </Button>}
     </div>;
   }
-  const problem=(failure || (error && !historyError)) && <Status error>{failure?t(failure):updateError(error)}</Status>;
+  const problem=(failure || (error && error!=='permission' && !historyError)) && <Status error>{failure?t(failure):updateError(error)}</Status>;
   const ready=!!state&&state.sequence!=='0';
   return <LiveCatalog.Provider value={ready}><section className="package-hub" ref={scroll} aria-label="RTW Hub">
     {(pull>0||refreshing)&&<div className="hub-pull" role="status" aria-label={t('Checking for updates…')}>
@@ -554,29 +553,31 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     <div className="hub-body">
       <div className="hub-filters"><h1>{t('Hub')}</h1>
         <div className="package-search" role="search" data-active={!!searchDirection}>
-          <Icon name="search" size={18}/>
-          <input ref={searchInput} type="search" placeholder={byWorld?t('Extension name or ID'):searchDirection?'contract@major':t('Search packages…')}
-            onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setSearchDirection('');setPage(0)}}}
-            aria-label={t(byWorld?'Extension name or ID':searchDirection?'Contract ID and major version':'Search packages')} value={query} title={query||undefined}
-            spellCheck={!searchDirection} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
-          {query&&<button type="button" className="icon-button hub-search-clear" aria-label={t('Clear search')} onClick={()=>{
-            setQuery('');setPage(0);searchInput.current?.focus();
-          }}><Icon name="close" size={18}/></button>}
-          <button className="icon-button hub-filter-toggle" type="button" aria-haspopup="dialog"
+          <div className="hub-query">
+            <Icon name="search" size={18}/>
+            <input ref={searchInput} type="search" placeholder={byWorld?t('Extension name or ID'):searchDirection?'contract@major':t('Search packages…')}
+              onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setSearchDirection('');setPage(0)}}}
+              aria-label={t(byWorld?'Extension name or ID':searchDirection?'Contract ID and major version':'Search packages')} value={query} title={query||undefined}
+              spellCheck={!searchDirection} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
+            {query&&<button type="button" className="icon-button hub-search-clear" aria-label={t('Clear search')} onClick={()=>{
+              setQuery('');setPage(0);searchInput.current?.focus();
+            }}><Icon name="close" size={18}/></button>}
+          </div>
+          <Button className="hub-filter-toggle" aria-haspopup="dialog" aria-expanded={filtersOpen} data-active={!!searchDirection}
             title={t('Search filters')} aria-label={t('Search filters')} onClick={()=>setFiltersOpen(true)}>
             <Icon name="slidersHorizontal" size={20}/>
-          </button>
+          </Button>
         </div>
-        <div className="hub-controls">
+        <div className="hub-controls" role="group" aria-label={t('Hub')}>
           <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
             <Icon name={compact?'grid':'list'} size={20}/>
           </Button>
-          {error!=='permission'&&<Button className="hub-refresh" data-touch={touchInput} disabled={busy} title={t('Check for updates')}
+          {error!=='permission'&&<Button className="hub-refresh" disabled={busy} title={t('Check for updates')}
             aria-label={t('Check for updates')} onClick={()=>void run()}>
             <Icon name="refresh" size={20}/>
           </Button>}
         </div>
-        {error==='permission'&&<Button disabled={busy} onClick={()=>void run(undefined,'allow')}>
+        {error==='permission'&&<Button disabled={busy} title={t('Network permission required')} onClick={()=>void run(undefined,'allow')}>
           <Icon name="unlock"/>{t('Allow access')}
         </Button>}
       </div>
@@ -594,7 +595,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           </button>)}
       </nav>
       {problem}
-      {busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
+      {hub.busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
       {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3>
         <p>{t(byWorld?'Only templates with known extensions appear here.':searchDirection?'Use the exact contract ID and major version.':'Try a different name, version or type.')}</p></div>}
       {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
@@ -641,21 +642,21 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           <Button className="reel-next" aria-label={t('Next')} onClick={()=>switchFeature(1)}><Icon name="arrow"/></Button>
         </div>}
       </section>}
-      <div className={compact?"hub-grid hub-list":"hub-grid"} data-worlds={byWorld||undefined}>
+      <div className={compact?"hub-grid hub-list":"hub-grid"}>
         {visible.map(item=>{
           const {row}=item;
           return <article key={row.id} data-hub-id={row.id}>
             {!compact&&row.previews.length>0&&<Preview client={client} api={api} row={row} position={Math.max(0,row.previews.findIndex(p=>!/[.](mp4|webm)$/.test(p.file)))} key={row.previews[0].digest}/>}
             <button className="hub-open" onClick={()=>openListing(row)}>
-              {!byWorld&&<Avatar item={item} client={client} api={api}/>}
+              <Avatar item={item} client={client} api={api}/>
               <div className="hub-description">
-                <h2>{row.card.name}{!byWorld&&<small>{row.card.version}</small>}</h2>
-                <small>{row.id.split('/')[0]} · {byWorld?row.card.version:kind(row.content)}</small>
-                {!byWorld&&<p>{row.card.summary}</p>}
+                <h2>{row.card.name}<small>{row.card.version}</small></h2>
+                <small>{row.id.split('/')[0]} · {kind(row.content)}</small>
+                <p>{row.card.summary}</p>
               </div>
             </button>
-            {!byWorld&&<div className="hub-tags">{row.card.tags.map(tag=><button key={tag} onClick={()=>{setPage(0);setSearchDirection('');setQuery(tag);}}>{tag}</button>)}</div>}
-            <footer>{!byWorld&&stats(item)}{action(item)}</footer>
+            <div className="hub-tags">{row.card.tags.map(tag=><button key={tag} onClick={()=>{setPage(0);setSearchDirection('');setQuery(tag);}}>{tag}</button>)}</div>
+            <footer>{stats(item)}{action(item)}</footer>
           </article>;
         })}
       </div>

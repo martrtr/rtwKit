@@ -97,7 +97,8 @@ async function inspectGroup(bridge:RootBridge, {scopeId,items}:{scopeId:string;i
   if(scopeId!=='host'){
     const world=worlds.find(w=>'world:'+w.worldId===scopeId);
     if(!world || (!restart && (world.active || world.pendingActive!=null)))throw new BridgeError('rejected','not-started');
-    title=world.title+' · '+(restart?world.worldId.slice(-6):world.worldId);
+    title=world.title+(worlds.some(other=>other.worldId!==world.worldId && other.title===world.title)
+      ?' · '+world.worldId.slice(-6):'');
   }
   const reviewed:ReviewItem[]=[];
   for(const item of items as Item[]){
@@ -172,6 +173,9 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
       item.choices.filter(c=>c.local).map(c=>({componentId:c.componentId,enabled:selected.has(c.id)})));
   };
   const hasActions=items.some(i=>i.transfers.length);
+  const nativeActions=[...new Set(items.flatMap(i=>i.transfers.flatMap(t=>Object.keys(t.actions))))];
+  const accessKinds=[...new Set(extras.map(c=>t(permissionLabels[c.permission]??c.permission)))];
+  const allowAll=extras.every(c=>selected.has(c.id)) && (!hasActions || keep);
   const install=items.some(item=>!item.previous);
   const repair=items.length>0 && items.every(i=>i.previous?.artifact===i.artifact);
   const missingTask=items.some(i=>i.previous?.enabled!==false && i.choices.some(c=>c.permission==='background-task' && !selected.has(c.id)));
@@ -278,35 +282,50 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
       {skipped.length>0 && <p>{t('Skipped')} · {skipped.join(', ')}</p>}
       {!items.length && <p>{t('Installed versions are already current.')}</p>}
       {items.some(i=>i.important) && <Status>{t('This can immediately interrupt Rintawa or make its browser interface unavailable. Recovery may require the CLI.')}</Status>}
-      {extras.length>0 && <label className="permission-choice orbit-row"><input className="manage-switch" type="checkbox" disabled={saving} checked={selected.size===extras.length}
-        onChange={e=>setSelected(new Set(e.target.checked?extras.map(c=>c.id):[]))}/>{t('Allow all additional permissions')}</label>}
+      {groups.map(group=><div className="update-target" key={group.scopeId}>
+        <strong title={group.scopeId}>{group.title}</strong>
+        <ul>{group.items.map((item,index)=><li key={index}>{item.subject}{item.slot && ' · '+item.slot}<span>{item.version}</span></li>)}</ul>
+      </div>)}
+      {accessKinds.length>0 && <p className="update-access-summary">{accessKinds.join(' · ')}</p>}
+      {nativeActions.length>0 && <div className="update-native-summary">
+        <Icon name="shieldCheck" size={20}/><div><strong>{t('Keep approved local actions')}</strong>
+          <p>{nativeActions.map(name=>t(name==='rintawa.application.replace'?'Update Core and the launcher':name)).join(' · ')}</p>
+        </div>
+      </div>}
+      {(extras.length>0 || hasActions) && <label className="permission-choice orbit-row update-allow-all">
+        <input type="checkbox" disabled={saving} checked={allowAll}
+          ref={input=>{if(input)input.indeterminate=!allowAll && (selected.size>0 || (hasActions && keep));}}
+          onChange={e=>{setSelected(new Set(e.target.checked?extras.map(c=>c.id):[]));setKeep(e.target.checked);}}/>{t('Allow requested access')}</label>}
+      {hasActions && !keep && <div className="update-native-warning" role="alert">
+        <Icon name="info" size={20}/>{t('Previously approved local actions will stop working if you continue without keeping them.')}
+      </div>}
       {missingTask && <Status>{t('Allow background work to start these components.')}</Status>}
-      {missingNative && <Status>{t('Select native-action to keep approved actions.')}</Status>}
+      {missingNative && <Status>{t('Allow native access to keep approved actions.')}</Status>}
       {restart && groups.some(g=>g.scopeId==='host') &&
         <p>{t('World dependencies on replaced General builds will also be updated.')}</p>}
-      {groups.map(({scopeId,title,items})=><div className="selection-group" key={scopeId}>
-        <strong title={scopeId}>{title} · {items.length}</strong>
-        {items.map(({subject,slot,version,previous,artifact,components,choices,transfers},index)=><section key={index}>
-        <h3>{subject}{slot && ' · '+slot} · {version}</h3>
-        <div className="permission-artifact">{previous && previous.artifact!==artifact && <><code title={previous.artifact}>{previous.artifact.slice(7,19)}</code> → </>}<code title={artifact}>{artifact.slice(7,19)}</code></div>
-        <details><summary>{t('Requested runtime access')}</summary>
-          {components.map(c=><p key={c.componentId}>{c.componentId} · {c.requested.join(', ')}</p>)}
-        </details>
-        <div className="orbit-group">{choices.map(({permission,componentId,id})=><label key={id} className="permission-choice orbit-row">
-          <input className="manage-switch" type="checkbox" disabled={saving} checked={selected.has(id)} onChange={e=>{
-            const next=new Set(selected);
-            if(e.target.checked)next.add(id);else next.delete(id);
-            setSelected(next);
-          }}/><span>{t(permissionLabels[permission]??permission)}<code>{componentId}/{permission}</code></span></label>)}</div>
-        {transfers.flatMap(({componentId,actions})=>Object.keys(actions).map(name=><div key={componentId+'/'+name}>
-          {name==='rintawa.application.replace' && <strong>{t('Update Core and the launcher')}</strong>}
-          <code>{componentId} · {name}</code>
-        </div>))}
-      </section>)}
-      </div>)}
+      {items.length>0 && <details className="update-details"><summary>{t('Review access details')}</summary>
+        {hasActions && <label className="permission-choice orbit-row update-keep"><input className="manage-switch" type="checkbox" disabled={saving} checked={keep} onChange={e=>setKeep(e.target.checked)}/>{t('Keep approved local actions')}</label>}
+        {groups.map(({scopeId,title,items})=><div className="selection-group" key={scopeId}>
+          <strong title={scopeId}>{title} · {items.length}</strong>
+          {items.map(({subject,slot,version,previous,artifact,components,choices,transfers},index)=><section key={index}>
+          <h3>{subject}{slot && ' · '+slot} · {version}</h3>
+          <div className="permission-artifact">{previous && previous.artifact!==artifact && <><code title={previous.artifact}>{previous.artifact.slice(7,19)}</code> → </>}<code title={artifact}>{artifact.slice(7,19)}</code></div>
+          <details><summary>{t('Requested runtime access')}</summary>
+            {components.map(c=><p key={c.componentId}>{c.componentId} · {c.requested.join(', ')}</p>)}
+          </details>
+          <div className="orbit-group">{choices.map(({permission,componentId,id})=><label key={id} className="permission-choice orbit-row">
+            <input className="manage-switch" type="checkbox" disabled={saving} checked={selected.has(id)} onChange={e=>{
+              const next=new Set(selected);
+              if(e.target.checked)next.add(id);else next.delete(id);
+              setSelected(next);
+            }}/><span>{t(permissionLabels[permission]??permission)}<code>{componentId}/{permission}</code></span></label>)}</div>
+          {transfers.flatMap(({componentId,actions})=>Object.keys(actions).map(name=>
+            <code key={componentId+'/'+name}>{subject} / {componentId} · {name}</code>))}
+        </section>)}
+        </div>)}
+      </details>}
     </div>
     <footer>
-      {hasActions && <label className="permission-choice orbit-row"><input className="manage-switch" type="checkbox" disabled={saving} checked={keep} onChange={e=>setKeep(e.target.checked)}/>{t(restart?'Transfer native permissions':'Keep permissions')}</label>}
       <Button disabled={saving} onClick={cancel}>{t('Cancel')}</Button>
       <Button className="primary" disabled={saving || missingTask || missingNative || (repair && !selected.size && !extras.some(c=>c.checked))} onClick={()=>void confirm()}>{t(action)}</Button>
     </footer>

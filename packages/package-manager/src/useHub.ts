@@ -7,6 +7,7 @@ import type {Artifact} from './inventory';
 import type {Selection} from './scope';
 import {cacheRead,cacheWrite} from '@rintawa/ui/cache';
 import {domainRead} from './read';
+import {requestHubAccess} from './hub-access';
 
 type State={
   sequence:string;checking:boolean;counting:boolean;error:string|null;
@@ -51,6 +52,9 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
       void run();
     }
   },[api,browse,known]);
+  useEffect(()=>{
+    if(browse&&error==='permission')return client?.onPermissionsChanged(()=>void run());
+  },[browse,client,error,api]);
 
   async function run(row?:Pick<Listing,'id'|'file'>,mode?:'allow'|'history'){
     if(!api || !client || running.current)return;
@@ -58,7 +62,8 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
     const controller=new AbortController();
     const signal=controller.signal;
     stop.current=controller;
-    setBusy(true);setError('');
+    setBusy(true);
+    if(mode!=='allow')setError('');
     const poll=()=>domainRead<State>(api,'hub-status',{},signal);
     async function syncCatalog(current:State,force=false){
       if(current.sequence==='0'||(!force&&current.sequence===verified.current?.sequence))return;
@@ -71,9 +76,10 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
     }
     let outcomeError='';
     try{
-      if(mode==='allow')await client.request('ui.request-permissions',{
-        componentId:'backend',runtime:['http-request'],reuseAcrossScopes:false,httpOrigins:[],secretRead:[],
-      });
+      if(mode==='allow'){
+        await requestHubAccess(client,['http-request']);
+        return;
+      }
       let current=await poll();
       const transferring=!!current.transfer || !!row;
       const started=!current.checking && !current.transfer;

@@ -3,6 +3,7 @@ import {ActivationWarning,DependencyReview,type Activation,type Warning} from '.
 import {Hub,CatalogSource} from './Hub';
 import {hubTarget} from './hub';
 import {useHub} from './useHub';
+import {requestHubAccess} from './hub-access';
 import { useExtensionUpdates } from './ExtensionUpdates';
 import { affectedWorlds, hasInstallation, readsSharedSettings, sharedReplacements, type ExecutionRequirement, type WorldImpact } from './extension-updates';
 import { ApplicationUpdate } from './ApplicationUpdate';
@@ -356,13 +357,19 @@ function Packages({hubView}:{hubView:boolean}){
    // Shell accepts replacements only in a coordinated multi-scope update.
    const separate=source==='kit' && target==='host' && worlds.length>0;
    if(choices.length>64)throw Error(t('Too many extensions for one installation.'));
+   if(!approved&&!sync){
+    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':source?'install':'local');
+    if(value){
+     if(!value.automatic){setPlan({scope:target,value,source});return;}
+     // The library has exactly one complete set. Review it with the root in the shell.
+     approved=value.automatic;
+     choices=[...choices,...approved.map(({artifact})=>({artifact}))];
+    }
+   }
    if(approved){
     if(separate)throw Error(t(stale));
     const {missing}=await requirements(choices,selected,metadata);
     if(missing.size)throw Error(t('Missing contracts')+' · '+describeMissing(missing));
-   }else if(!sync){
-    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':'install');
-    if(value){setPlan({scope:target,value,source});return;}
    }
    const infos=new Map<string,Info>();
    const inspectBuild=async(digest:string)=>{
@@ -514,6 +521,15 @@ function Packages({hubView}:{hubView:boolean}){
  };
  const hub=useHub({client:bridge.current,api:worldCopy===false?domain.current:null,library:catalog.byDigest,selections,
   refresh:async()=>inventoryWatch.current?.refresh(),browse:hubView});
+ const retryPlan=()=>{
+  if(!plan||!ready||operation.current)return;
+  setPlan(null);
+  void review(plan.value.roots,plan.scope,undefined,plan.source);
+ };
+ // The request opens the shell dialog. Only a permission change indicates a grant.
+ useEffect(()=>{
+  if(plan?.value.offline&&hub.error==='permission')return bridge.current?.onPermissionsChanged(retryPlan);
+ },[plan,hub.error,retryPlan]);
  const updates=useExtensionUpdates({
   client:bridge.current, api:!hubView&&worldCopy===false?domain.current:null, channel,
   scope, title:scopeTitle, installed:selections, library:catalog.byDigest, locked,
@@ -636,6 +652,8 @@ function Packages({hubView}:{hubView:boolean}){
   <footer className="packages-status" role="status"><span className={busy||scopePending?'working':''}/><p title={status}>{status}</p>{!ready&&!scopePending&&!busy&&readError===accessRequired&&<Button disabled={busy} onClick={()=>void allow()}>{t('Allow access')}</Button>}</footer>
   {dragging&&<div className="package-drop-hint"><Icon name="plus" size={36}/><h2>{t('Drop RTW packages to import')}</h2></div>}
   {plan && <DependencyReview title={plan.scope==='host'?t('General'):worlds.find(world=>'world:'+world.worldId===plan.scope)?.title??t('World')} plan={plan.value} close={()=>setPlan(null)}
+    retry={retryPlan} allow={hub.error==='permission'?()=>void requestHubAccess(bridge.current!,['http-request'])
+     .catch(failure=>{if(mounted.current)setError(message(failure));}):undefined}
     accept={providers=>{
      setPlan(null);
      if(plan.value.separate)void review([],plan.scope,providers);

@@ -166,7 +166,10 @@ rintawa native grant rintawa.rtwkit.studio backend rtw.project --program /absolu
 
 This gives that exact Studio build the ability to run local build commands and
 use your GitHub CLI. Only connect repositories whose code and contributors you
-trust. A new Studio build needs approval for the binding again. To revoke it,
+trust. When updating Studio, keep the listed `rtw.project` action during review.
+If **Rebuild** is disabled, run `rintawa native list`. If the binding is missing
+or marked `"current":false`, verify the installed Studio build and repeat the
+grant command only if you trust it. To revoke it,
 run `rintawa native revoke rintawa.rtwkit.studio backend rtw.project`.
 
 1. In **Studio → Add project**, enter a full folder path, find the package,
@@ -191,9 +194,10 @@ run `rintawa native revoke rintawa.rtwkit.studio backend rtw.project`.
 4. **Rebuild all and restart** builds the connected projects once. Review
    the changed instances in General and each World together. Uninstalled
    packages stay in the library, disabled instances stay disabled, and no
-   Follow links are created. Failed builds are listed as skipped. Allow
-   native permission transfers to keep existing bindings such as Studio’s
-   build command. Save open work before confirming. The shell stops Worlds,
+   Follow links are created. Failed builds are listed as skipped. Select
+   **Allow requested access** to approve all listed requests, including
+   keeping Studio’s build command, or use **Review access details** to
+   choose individually. Save open work before confirming. The shell stops Worlds,
    updates each World before General and requests a launcher restart. If
    started without a launcher, restart manually. The Host must support
    `updateRequirements` on reviewed General selections. Existing Worlds
