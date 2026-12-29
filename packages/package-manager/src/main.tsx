@@ -16,7 +16,7 @@ import { Markdown, type Components } from '@rintawa/ui/markdown';
 import { PackageIcon } from '@rintawa/ui/package-icon';
 import { readInventory, type Artifact } from './inventory';
 import { readScope, type Selection, type World, type BaselineStatus } from './scope';
-import { domainRead } from './read';
+import { domainRead, packageClient } from './read';
 import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
 import '@rintawa/ui/style.css';
 import './style.css';
@@ -96,16 +96,6 @@ function PackageDetails({domain,client,artifact}:{domain:DomainClient|null;clien
   <details className="package-technical"><summary>{t('Metadata')}</summary>{fields.map(([label,value])=>typeof value==='string'&&value?<div key={label}><h3>{t(label)}</h3><p>{value}</p></div>:null)}<h3>{t('Type')}</h3><p>{t(kind(artifact))}</p><h3>{t('Artifact digest')}</h3><code>{artifact.digest}</code></details>
   {data?.readme&&<details className="package-technical" open><summary>{t('README')}</summary><Markdown className="package-readme" text={data.readme} client={client} components={components}/></details>}
  </>;
-}
-function packageClient(api: DomainClient) {
-  return { request: async (method: string, args: Record<string, unknown> = {}) => {
-    if (!method.startsWith('packages.')) throw Error('Invalid transfer request');
-    try { return await api.request(method.slice(9), args); }
-    catch (failure) {
-      if (failure instanceof DomainError) throw new BridgeError(failure.code, failure.outcome === 'not-started' ? 'not-started' : 'unknown');
-      throw failure;
-    }
-  }};
 }
 function Packages({hubView}:{hubView:boolean}){
   useLocale();

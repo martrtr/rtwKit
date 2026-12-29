@@ -66,9 +66,14 @@ async function* packageChunks(client: Pick<Client, 'request'>, id: string, size:
 
 export async function templateMetadata<T>(client: Pick<Client, 'request'>, source: 'catalog' | { digest: string }, signal?: AbortSignal): Promise<T> {
   checkCancelled(signal);
-  const id = handle(await (source === 'catalog'
+  const transfer = await (source === 'catalog'
     ? client.request('packages.begin-template-catalog', {})
-    : client.request('packages.begin-template-review', source)));
+    : client.request('packages.begin-template-review', source));
+  return readTemplateMetadata(client, transfer, signal);
+}
+
+export async function readTemplateMetadata<T>(client: Pick<Client, 'request'>, transfer: unknown, signal?: AbortSignal): Promise<T> {
+  const id = handle(transfer);
   try {
     const result = await waitPackage(client, id, signal);
     if (result.status !== 'download') throw new Error('Unexpected template transfer status');

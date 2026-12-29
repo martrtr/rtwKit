@@ -152,6 +152,9 @@ enum Call {
     BeginTemplateReview {
         digest: String,
     },
+    BeginTemplateDescriptor {
+        digest: String,
+    },
     Read {
         handle: String,
         offset: String,
@@ -490,12 +493,16 @@ impl State {
                     && runtime_context::selected_providers("rintawa.host.shell", 1)
                         .is_ok_and(|v| v.len() == 1 && same(&v[0], owner))
             }
+            Call::BeginTemplateDescriptor { .. } => sibling && owner.component_id == "storage",
             _ if sibling && owner.component_id == "storage" => matches!(
                 call,
                 Call::Describe
                     | Call::Inventory { .. }
                     | Call::Selections { .. }
                     | Call::ExecutionRequirements { .. }
+                    | Call::Read { .. }
+                    | Call::Status { .. }
+                    | Call::Close { .. }
                     | Call::DeleteArchive { .. }
                     | Call::Settings
                     | Call::SetAutoCleanup { .. }
@@ -934,6 +941,12 @@ impl State {
                 world_sessions::begin_template_metadata(&world_sessions::TemplateMetadata::Review(
                     digest,
                 ))
+                .map_err(error)
+            }),
+            Call::BeginTemplateDescriptor { digest } => self.begin_transfer(owner, || {
+                world_sessions::begin_template_metadata(
+                    &world_sessions::TemplateMetadata::Descriptor(digest),
+                )
                 .map_err(error)
             }),
             Call::Read {

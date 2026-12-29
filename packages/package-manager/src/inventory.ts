@@ -48,6 +48,40 @@ export async function readUsage(worlds:World[], general:string,
   return used;
 }
 
+type TemplateDescriptor={
+  name:string;
+  components:{artifact:string}[];
+  hostRequirements:{artifact:string}[];
+  artifacts:{digest:string}[];
+};
+
+// Match HostHome::delete_artifact, including disabled slots and embedded builds.
+export async function readTemplateUsage(items:Artifact[],read:(digest:string)=>Promise<TemplateDescriptor>,signal?:AbortSignal){
+  const templates=[];
+  const counts=new Map<string,number>();
+  for(const item of items){
+    signal?.throwIfAborted();
+    if(!item.content && item.error)throw Error(item.error);
+    if(item.content!=='rintawa.world-template@1')continue;
+    const {name,components,hostRequirements,artifacts}=await read(item.digest);
+    signal?.throwIfAborted();
+    const builds=new Set([...components,...hostRequirements].map(c=>c.artifact));
+    for(const {digest} of artifacts)builds.add(digest);
+    templates.push({name,builds,digest:item.digest});
+    counts.set(name,(counts.get(name)??0)+1);
+  }
+  const used=new Map<string,string[]>();
+  for(const {name,builds,digest} of templates){
+    const title=counts.get(name)===1 ? name : name+' · '+digest.slice(7,15);
+    for(const build of builds){
+      const names=used.get(build)??[];
+      names.push(title);
+      used.set(build,names);
+    }
+  }
+  return used;
+}
+
 // Same retention groups as cleanup_step. A template or an invalid row is never a candidate.
 export function olderBuilds(items: Artifact[], used: Set<string>) {
   const newest = new Set<string>();

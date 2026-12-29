@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readInventory, readUsage, olderBuilds } from '../src/inventory.ts';
+import { readInventory, readTemplateUsage, readUsage, olderBuilds } from '../src/inventory.ts';
 const build = n => ({digest: 'sha256:'+String(n).padStart(64,'0'), name: 'Package', content:'rintawa.extension@1', subject:'example.package', version:'1.0.0'});
 test('all exact builds are loaded newest-first, including same-version and boundary duplicates', async () => {
   const calls = [];
@@ -60,4 +60,44 @@ test('same-titled Worlds are distinct and named copies count once per World',asy
   const titles=['Story · 123456','Story · 654321'];
   assert.deepEqual(used.get(build(1).digest).selected,titles);
   assert.deepEqual(used.get(build(2).digest).required,titles);
+});
+
+const template=id=>({...build(1),digest:'sha256:'+id.repeat(64),content:'rintawa.world-template@1'});
+const descriptor={
+  name:'Story',
+  components:[{artifact:build(4).digest,enabled:false,slot:'other'}],
+  hostRequirements:[{artifact:build(3).digest}],
+  artifacts:[{digest:build(4).digest},{digest:build(2).digest}],
+};
+test('templates retain exact component, Host and embedded builds once per template',async()=>{
+  const items=[...[5,4,3,2,1].map(build),template('a'),{...template('b'),error:'metadata exceeds inventory limit'}];
+  const calls=[];
+  const used=await readTemplateUsage(items,async digest=>{
+    calls.push(digest);
+    return digest===template('a').digest?descriptor:{...descriptor,components:[],artifacts:[]};
+  });
+  assert.deepEqual(calls,[template('a').digest,template('b').digest]);
+  assert.deepEqual(used.get(build(4).digest),['Story · aaaaaaaa']);
+  assert.deepEqual(used.get(build(3).digest),['Story · aaaaaaaa','Story · bbbbbbbb']);
+  assert.deepEqual(used.get(build(2).digest),['Story · aaaaaaaa']);
+  assert.deepEqual(olderBuilds(items,new Set(used.keys())),[build(1)]);
+  const refreshed=await readTemplateUsage([template('a')],async()=>descriptor);
+  assert.deepEqual(refreshed.get(build(3).digest),['Story']);
+});
+
+test('incomplete template scans never report a partial set of references',async()=>{
+  const items=[template('a'),template('b')];
+  await assert.rejects(readTemplateUsage(items,async digest=>{
+    if(digest===items[1].digest)throw Error('unavailable');
+    return descriptor;
+  }),/unavailable/);
+  await assert.rejects(readTemplateUsage([{...items[0],content:null,error:'unreadable'}],assert.fail),/unreadable/);
+  const controller=new AbortController();
+  let calls=0;
+  await assert.rejects(readTemplateUsage(items,async()=>{
+    calls++;
+    controller.abort();
+    return descriptor;
+  },controller.signal),{name:'AbortError'});
+  assert.equal(calls,1);
 });

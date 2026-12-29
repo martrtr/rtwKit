@@ -1,7 +1,8 @@
 // Live catalog check in an isolated Home. No relay access, identity or real installation.
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
-import {appendFile,copyFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {appendFile,copyFile,mkdtemp,readFile,unlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {installDesktop,openBrowser} from './launcher-fixture.mjs';
@@ -14,36 +15,46 @@ const offline=process.argv.includes('--offline');
 const group=['character','narrator','chat','scenes'];
 const subject=offline?'rintawa.rtwkit.narrator':'rintawa.rtwkit.memory';
 const worldArgs=[];
+const namedTemplate='Named copy',archiveTemplate='Archived Translator';
+const archiveRecipe=join(root,'archived-translator.rtw');
+const fixtureDigest=async name=>'sha256:'+createHash('sha256').update(await readFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'))).digest('hex');
+let archivedTranslator;
 if(offline){
   for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
+  // Import the equal-version copy first so it is older without ever being selected.
+  const repacked=join(root,'translator-copy.rtw');
+  await copyFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,'translator.rtw'),repacked);
+  execFileSync('python3',['-c','import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1],"a") as z: z.writestr("local-note.txt","other build")',repacked]);
+  archivedTranslator=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',repacked))[1];
   const translator=install('translator',{backend:['background-task'],settings:['background-task']});
   cli('world-default',translator);
   // A named, disabled copy must survive installing a provider in the default slot.
   const recipe=join(root,'named.rtw');
   execFileSync('python3',['-c',`
 import hashlib,json,pathlib,sys,zipfile
+kit,recipe,name,archive_recipe,archive_name,archived_digest=sys.argv[1:]
 def digest(name):
-    return 'sha256:'+hashlib.sha256((pathlib.Path(sys.argv[1])/(name+'.rtw')).read_bytes()).hexdigest()
+    return 'sha256:'+hashlib.sha256((pathlib.Path(kit)/(name+'.rtw')).read_bytes()).hexdigest()
+def write_template(path,name,components):
+    runtime=dict(artifact=digest('web-runtime'),componentId='runtime',target='rintawa.runtime.web-bundle@2')
+    with zipfile.ZipFile(path,'w') as archive:
+        archive.writestr('rtw.toml','format = 1\\ncontent = "rintawa.world-template@1"\\nentry = "template.json"\\n')
+        archive.writestr('template.json',json.dumps(dict(format=1,name=name,components=components,composition={},hostRequirements=[runtime])))
 components=[
     dict(slot='translator',artifact=digest('translator'),enabled=True),
     dict(slot='reserve',artifact=digest('character'),enabled=False,defaultSlot=False)]
-runtime=dict(artifact=digest('web-runtime'),componentId='runtime',target='rintawa.runtime.web-bundle@2')
-with zipfile.ZipFile(sys.argv[2],'w') as archive:
-    archive.writestr('rtw.toml','format = 1\\ncontent = "rintawa.world-template@1"\\nentry = "template.json"\\n')
-    archive.writestr('template.json',json.dumps(dict(format=1,name='Named copy',components=components,composition={},hostRequirements=[runtime])))
-`,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe]);
+write_template(recipe,name,components)
+write_template(archive_recipe,archive_name,[dict(slot='reserve',artifact=archived_digest,enabled=False,defaultSlot=False)])
+`,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe,namedTemplate,archiveRecipe,archiveTemplate,archivedTranslator]);
   const digest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',recipe))[1];
-  worldArgs.push('--template',digest,'--approve-runtime-permissions');
-  // Keep the version label identical. Only the archive digest changes.
-  const repacked=join(root,'translator-copy.rtw');
-  await copyFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,'translator.rtw'),repacked);
-  execFileSync('python3',['-c','import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1],"a") as z: z.writestr("local-note.txt","other build")',repacked]);
-  cli('package-install',repacked);
+  worldArgs.push('--template',digest,'--title','Named-slot smoke World','--approve-runtime-permissions');
 }else {
   cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,'chat.rtw'));
   cli('grant-runtime',manager,'backend','http-request');
 }
 const profile=join(home,'profiles/baseline.toml');
+// Hold the unselected copy for the manual cleanup race below.
+if(offline)await appendFile(profile,`\n[[preferences]]\nscope-id = "host"\ninstance-id = "${manager}"\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n`);
 const created=cli('world-create',...worldArgs);
 const world=/^world = (.+)$/m.exec(created)[1];
 const worldTitle=/^title = (.+)$/m.exec(created)[1].trim();
@@ -224,15 +235,54 @@ print(json.dumps([a for a in tomllib.load(sys.stdin.buffer)['activations'] if a[
     await cdp.manageSection('Storage');
     const storage=await eventually(async()=>(await cdp.panelContexts('.storage'))[0],'Storage');
     await cdp.waitText('Required to start',storage);
-    await cdp.setInput('.storage input[type=search]','Web Runtime',storage);
-    const runtimeRow=await cdp.evaluate(`[...document.querySelectorAll('details')].find(row=>
-      row.querySelector('summary').textContent.includes('rtwKit Web Runtime'))?.textContent`,storage);
-    assert.ok(runtimeRow?.includes(worldTitle)&&runtimeRow.includes(requiredTitle),runtimeRow);
+    const archiveRow=digest=>eventually(()=>cdp.evaluate(`[...document.querySelectorAll('details')].find(row=>
+      [...row.querySelectorAll('code')].some(code=>code.textContent===${JSON.stringify(digest)}))?.textContent`,storage),
+      'Storage archive '+digest);
+    const preview=async()=>{
+      await cdp.click('Review cleanup',storage);
+      await cdp.waitViewportDialog(storage,1360,860);
+      assert.ok(await cdp.evaluate(`!!document.querySelector('dialog:modal code[title="${archivedTranslator}"]')`,storage));
+    };
+    await preview();
+    // An unreadable archive in the disposable inventory must stop confirmation.
+    const broken=join(home,'artifacts','sha256',createHash('sha256').update('broken').digest('hex')+'.rtw');
+    await writeFile(broken,'broken',{flag:'wx'});
+    try{
+      await cdp.click('Remove from library · 1',storage);
+      await cdp.waitText('Could not check all World templates',storage);
+      assert.ok(await cdp.evaluate('!!document.querySelector(".storage [role=alert]") && !!document.querySelector(".storage header button.primary:disabled")',storage));
+      await capture('storage-incomplete');
+    }finally{await unlink(broken);}
+    await cdp.click('Refresh',storage);
+    await preview();
+    // A newly installed template retains the old copy, even in a disabled slot.
+    cli('package-install',archiveRecipe);
+    await cdp.click('Remove from library · 1',storage);
+    await cdp.waitText('Skipped: 1',storage);
+    await cdp.waitText('Required to start',storage);
+    await cdp.setInput('input[type=search]','Web Runtime',storage);
+    const runtimeRow=await archiveRow(await fixtureDigest('web-runtime'));
+    for(const name of [worldTitle,requiredTitle,namedTemplate,archiveTemplate,'Text Roleplay'])assert.ok(runtimeRow.includes(name),runtimeRow);
     assert.ok(!runtimeRow.includes('Remove from library'));
     await capture('storage-usage');
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:360,height:680,deviceScaleFactor:1,mobile:false});
+    await eventually(()=>cdp.evaluate(`(()=>{
+      const row=document.querySelector('.storage details');
+      if(!row || innerWidth>360 || row.scrollWidth>row.clientWidth)return false;
+      row.scrollIntoView({block:'center',behavior:'instant'});
+      return true;
+    })()`,storage),'Storage usage fits a narrow screen');
+    await capture('storage-mobile');
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1360,height:860,deviceScaleFactor:1,mobile:false});
+    await cdp.setInput('input[type=search]','Translator',storage);
+    const archivedRow=await archiveRow(archivedTranslator);
+    assert.ok(archivedRow.includes(archiveTemplate),archivedRow);
+    assert.ok(!archivedRow.includes('Remove from library'),archivedRow);
+    const selectedRow=await archiveRow(await fixtureDigest('translator'));
+    assert.ok(selectedRow.includes(namedTemplate)&&!selectedRow.includes(archiveTemplate),selectedRow);
     await browseCached();
   }
-  console.log(offline?'Scoped installation, provider warnings, shared build recheck and Host prerequisite review OK':
+  console.log(offline?'Scoped installation, provider warnings, Host prerequisites, template usage and cleanup recheck OK':
     'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');
 }catch(error){
   if(cdp){

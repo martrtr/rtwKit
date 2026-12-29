@@ -3,8 +3,9 @@ import {createRoot} from 'react-dom/client';
 import {connectPanel,type Client} from '@rintawa/bridge';
 import {DomainClient,DomainError} from '@rintawa/domain';
 import {Button,Dialog,Notice,Status,Icon,NotificationProvider} from '@rintawa/ui';
-import {domainRead} from './read';
-import {olderBuilds,readInventory,readUsage,type Artifact} from './inventory';
+import {readTemplateMetadata} from '@rintawa/ui/packages';
+import {domainRead,packageClient} from './read';
+import {olderBuilds,readInventory,readTemplateUsage,readUsage,type Artifact} from './inventory';
 import type {World} from './scope';
 import {t,useLocale} from './i18n';
 import '@rintawa/ui/style.css';
@@ -14,8 +15,21 @@ async function scan(api:DomainClient,signal:AbortSignal){
   const items=await readInventory(after=>domainRead(api,'inventory',after?{after}:{},signal),signal);
   const {worlds}=await domainRead<{worlds:World[]}>(api,'describe',{},signal);
   const used=await readUsage(worlds,t('General'),(method,args)=>domainRead(api,method,args,signal));
-  const older=olderBuilds(items,new Set(used.keys()));
-  return {items,used,older};
+  const client=packageClient(api);
+  let templates;
+  try{
+    templates=await readTemplateUsage(items,async digest=>{
+      const transfer=await client.request('packages.begin-template-descriptor',{digest});
+      return readTemplateMetadata(client,transfer,signal);
+    },signal);
+  }catch{
+    signal.throwIfAborted();
+    // Keep the library readable, but never offer cleanup based on a partial scan.
+    templates=null;
+  }
+  const retained=new Set([...used.keys(),...(templates?.keys()??[])]);
+  const older=templates?olderBuilds(items,retained):[];
+  return {items,used,templates,older,inUse:items.filter(a=>retained.has(a.digest)).length};
 }
 function Budget({client}:{client:Client}){
   type Stats={used:number;limit:string;quota?:number};
@@ -73,9 +87,15 @@ function Storage(){
   async function clean(){
     if(working||!review.length||!api||!lifetime.current)return;
     const signal=lifetime.current,domain=api;
-    busy(true);fail('');let removed=0;
+    busy(true);fail('');setMessage('');let removed=0;
+    let rescan=true;
     try{
       const current=await scan(domain,signal);
+      if(!current.templates){
+        rescan=false;
+        setData(current);
+        return;
+      }
       const candidates=new Set(current.older.map(i=>i.digest));
       for(const {digest} of review){
         signal.throwIfAborted();
@@ -85,7 +105,7 @@ function Storage(){
       }
       setMessage(t('Removed: {count}',{count:removed})+' · '+t('Skipped: {count}',{count:review.length-removed}));
     }catch(e){if(!signal.aborted)fail(t('Check the library before retrying.')+' '+String(e));}
-    finally{if(!signal.aborted){show([]);refresh(v=>v+1)}}
+    finally{if(!signal.aborted){show([]);if(rescan)refresh(v=>v+1);else busy(false)}}
   }
   const candidates=new Set(data?.older.map(i=>i.digest));
   const matches=data?.items.filter(a=>[a.name,a.version,a.subject,a.digest].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
@@ -96,16 +116,20 @@ function Storage(){
     {error&&<Notice level="error" message={error}/>}{message&&<Status>{message}</Status>}
     {!data&&working&&<Status>{t('Working…')}</Status>}
     {data&&<>
-      <div className="stats">{[[data.items.length,t('Archives')],[data.items.filter(i=>data.used.has(i.digest)).length,t('In use')],[data.older.length,t('Older builds')]].map(([value,label])=><div key={label}><b>{value}</b>{label}</div>)}</div>
+      {!data.templates&&<div className="orbit-row scan-error" role="alert">
+        <Icon name="info"/><span>{t('Could not check all World templates. Refresh to retry cleanup.')}</span>
+      </div>}
+      <div className="stats">{[[data.items.length,t('Archives')],[data.templates?data.inUse:'—',t('In use')],[data.templates?data.older.length:'—',t('Older builds')]].map(([value,label])=><div key={label}><b>{value}</b>{label}</div>)}</div>
       <header><input type="search" className="rtw-input" placeholder={t('Find an archive')} aria-label={t('Find an archive')} value={query} onChange={e=>search(e.target.value)}/>
         <Button className="primary" disabled={working||!data.older.length} onClick={()=>show(data.older)}>{t('Review cleanup')}</Button></header>
       {matches?.map(a=>{
         const usage=data.used.get(a.digest);
-        return <details key={a.digest}><summary>{a.name} · {a.version}
-          {usage ? <>
-            {!!usage.selected.length&&<small>{usage.selected.join(', ')}</small>}
-            {!!usage.required.length&&<small>{t('Required to start {names}',{names:usage.required.join(', ')})}</small>}
-          </> : <small>{t(candidates.has(a.digest)?'Older builds':'Stored')}</small>}
+        const templates=data.templates?.get(a.digest);
+        return <details key={a.digest}><summary>{a.name}{a.version&&' · '+a.version}
+          {!!usage?.selected.length&&<small>{usage.selected.join(', ')}</small>}
+          {!!usage?.required.length&&<small>{t('Required to start {names}',{names:usage.required.join(', ')})}</small>}
+          {templates&&<small>{t('World templates')} · {templates.join(', ')}</small>}
+          {!usage&&!templates&&data.templates&&<small>{t(candidates.has(a.digest)?'Older builds':'Stored')}</small>}
         </summary>
         <code>{a.digest}</code><p>{a.subject??a.content} {a.error}</p>
         {candidates.has(a.digest)&&<Button onClick={()=>show([a])}>{t('Remove from library')}</Button>}</details>;

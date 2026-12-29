@@ -1,5 +1,6 @@
 .storage{overflow-wrap:anywhere}
 .storage.manage-page{gap:12px}
+.storage .scan-error{background:var(--rtw-error-surface);color:var(--rtw-error);border-radius:20px}
 .storage header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:16px}
 .storage .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:24px 0}
 .storage .stats div,.storage details{padding:clamp(12px,2vw,24px);border-radius:var(--rtw-radius-card);background:var(--rtw-surface);margin-bottom:6px}

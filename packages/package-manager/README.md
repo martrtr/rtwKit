@@ -46,11 +46,11 @@ and hashes with Packages and keeps project paths private.
 Cards show the listing avatar or a local package icon. Open a card for screenshots
 and choose **Load video** to fetch a clip. Playback uses the browser's native controls.
 
-**Download** stores a verified RTW locally. World templates appear below the
-Worlds in the installation target picker at the top of Packages. Select a template to create a new World. **Manage** opens the
-target picker, version controls and **Remove from library**. The Host refuses
+**Download** stores a verified RTW locally. Select a template in Packages to
+create a new World. **Manage** opens the package details, including version
+controls and **Remove from library**. The Host refuses
 to delete builds still referenced by a World, template or profile. **Install** opens the destination picker. Choose **General** or a saved World before reviewing permissions. Stop a running World before installing there.
-If several named copies exist, select the exact copy in **Installed** and
+If several named copies exist, select the exact copy in **Packages** and
 choose the downloaded version there. **Create World** checks the template's
 exact Host requirements. If a required build is inactive, use **Show in library**
 to enable it or switch to it in General before creating the World.
@@ -185,8 +185,9 @@ rintawa grant-runtime INSTANCE backend native-action
 rintawa native grant INSTANCE backend rintawa.application.replace --digest sha256:HEX
 ```
 
-For offline updates, import a signed `rintawa.application@1` archive
-and select it in **General → Local library**. Check the declared build, platform and digest before
+For offline updates, choose **General** in **Manage → Packages** and import
+a signed `rintawa.application@1` archive. Find it by name or digest and
+check the declared build, platform and digest before
 confirming **Update Rintawa**. Verification happens before shutdown. A
 successful update stops all running Worlds and restarts the application.
 Closing the panel after confirmation does not cancel the update. Verification
@@ -231,14 +232,16 @@ that history, the indicator shows only the arrow.
 
 ## Managing extensions
 
-Choose a target in the left sidebar: General (Host) or a saved World. New World composition comes from the chosen template, not this manager.
-Installed shows a compact enabled/disabled list. Local library groups cached builds
-by package; the newest locally stored build supplies the name, icon and default
-details independently of installed selection. All inventory pages are read automatically in a separate visibility-aware observation, preserving newest-first order. Scope selection reads do not wait for catalog pages. Previously read scope rows may be shown immediately while actions stay blocked until the selected scope is revalidated. Search and the version picker preserve every exact digest, including
-same-version alternatives. Installed rows still identify the exact activation. The details panel provides Install/Switch version,
-Enable/Disable and Delete (remove from the selected scope). Metadata and a Markdown README are read from the exact archive presentation descriptor when present. Images packaged in the same archive are viewable in the shared image viewer. The two desktop separators resize neighboring panes; the center and details are equally sized initially. Install opens a review of exact bytes and permissions. Selection preserves the existing
-instance on a version switch. Disable/enable/remove change saved configuration;
-World code changes on its next start. The running Host applies General changes
+Use the target picker to choose **General** (Host) or a saved World. Installed
+copies appear first, each with its selected build and enabled state. Other
+extensions show the newest build in the library. Search by name, version or
+digest. Open a row to compare builds, including those with the same version.
+**Package details** shows metadata and a README when the archive includes them.
+
+**Install** and **Switch version** open a review of the exact build and its
+permissions. Switching versions preserves the instance. **Remove from scope**
+leaves the archive in the library. Changes to a saved World take effect
+on its next start. The running Host applies General changes
 and shows any pending confirmation or failure. When a provider upgrade requires
 other Host extensions to restart, General lists them and asks for confirmation.
 Choosing another build invalidates that confirmation. Stop dependent Worlds
@@ -285,9 +288,11 @@ Reference: https://prismlauncher.org/wiki/help-pages/loader-mods/
 
 In General Settings, Package Manager stores the automatic cleanup preference (enabled by default). The Host manager periodically removes older unreferenced extension builds using Core’s exact-digest deletion operation. It retains the newest local build and the newest verified build from each Hub item for that package, plus all builds still in use.
 
-**Manage → Storage** lists where each build is selected and which Worlds need
-it to start, including stopped Worlds. Cleanup excludes these builds even if
-you switched to another Host version. Core checks additional references such
-as templates and the default World recipe before removing each archive.
+**Manage → Storage** lists where each build is selected, which Worlds need it
+to start (including stopped Worlds), and which installed templates use it.
+Cleanup excludes those exact builds, including disabled copies and packages
+embedded in templates. If a template cannot be checked, refresh the list before
+cleanup. Core also checks the default World recipe and active uses before
+removing each archive.
 
 The Host inventory marks packages that provide recovery-critical UI roles using the active role and the installed web bundle declarations. Native providers can advertise their offline advisory role with an optional root-level `recovery-roles.toml` containing a `roles` list. Supported native roles are `rintawa.packages` and `rintawa.runtime.web-bundle@2`.
