@@ -143,6 +143,9 @@ enum Call {
     Selections {
         scope_id: String,
     },
+    ExecutionRequirements {
+        scope_id: String,
+    },
     Inspect {
         digest: String,
     },
@@ -501,6 +504,7 @@ impl State {
                 Call::Describe
                     | Call::Inventory { .. }
                     | Call::Selections { .. }
+                    | Call::ExecutionRequirements { .. }
                     | Call::Presentation { .. }
                     | Call::CheckHub
                     | Call::HubStatus
@@ -809,6 +813,21 @@ impl State {
                 let receipts = hub::receipts()?;
                 let items=rows.into_iter().map(|row| json!({"hubId":row.digest.as_ref().and_then(|d|receipts.get(d)),"digest":row.digest.unwrap_or(row.key),"content":row.content,"name":row.name.or_else(||row.content.clone()).unwrap_or_else(||"Invalid archive".into()),"version":row.version,"subject":row.subject,"error":row.error})).collect::<Vec<_>>();
                 Ok(json!({"items":items,"next":next}))
+            }
+            Call::ExecutionRequirements { scope_id } => {
+                check_scope(&scope_id, false)?;
+                let requirements =
+                    scoped_composition::list_execution_requirements(&scope_id).map_err(error)?;
+                Ok(Value::Array(
+                    requirements
+                        .into_iter()
+                        .map(|r| {
+                            json!({
+                                "artifact":r.artifact,"componentId":r.component_id,"target":r.target
+                            })
+                        })
+                        .collect(),
+                ))
             }
             Call::Selections { scope_id } => {
                 check_scope(&scope_id, false)?;

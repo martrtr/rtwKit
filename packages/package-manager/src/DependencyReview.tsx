@@ -72,18 +72,25 @@ export type Warning={selection:Selection;impact:[string,string[]][];worlds:World
 export function ActivationWarning({warning,blocked,accept,close}:{warning:Warning;blocked:boolean;accept:()=>void;close:()=>void}){
   const {selection,action,impact,worlds}=warning;
   const title=worlds.length?'Affected Worlds':impact.length?'Missing contracts':action==='delete'?'Delete important extension':'Disable important extension';
+  const pinned=worlds.some(w=>w.requirements?.length);
   return <Dialog open title={t(title)} onClose={close}>
     <section className="dependency-review activation-warning">
-      <h3>{selection.name}{selection.slot?' · '+selection.slot:''}</h3>
+      <h3>{selection.name}{selection.slot?' · '+selection.slot:''}
+        {pinned&&<small title={selection.digest}>{selection.version} · {selection.digest.slice(7,19)}</small>}
+      </h3>
       {!!worlds.length&&<>
-        <p>{t('These Worlds may lose access to shared settings or credentials.')}</p>
+        {pinned&&<p>{t('Worlds that require this build cannot start without it. You can restore it in General.')}</p>}
         <ul className="orbit-group world-impact">
-          {worlds.map(({worldId,title,active,pendingActive,copies})=><li className="orbit-row" key={worldId}>
+          {worlds.map(({worldId,title,active,pendingActive,copies,requirements})=>
+          <li className={'orbit-row'+(requirements?.length?' execution-requirements':'')} key={worldId}>
             <span className="orbit-tile"><Icon name="world"/></span>
             <div><b>{title}</b>
               {worlds.some(w=>w.worldId!==worldId&&w.title===title)&&<small>{worldId}</small>}
               <small>{t(pendingActive!==null?(pendingActive?'Starting…':'Stopping…'):active?'Running':'Stopped')}</small>
-              {copies.map(({instanceId,slot})=>(slot||copies.length>1)&&<small key={instanceId}>{slot?t('Slot {slot}',{slot}):t('Default slot')}</small>)}
+              {(!requirements||!copies)&&<p>{t('Some dependencies could not be checked.')}</p>}
+              {requirements?.map(r=><code key={r.target}>{r.componentId} · {r.target}</code>)}
+              {!!copies?.length&&<p>{t('This World may lose access to shared settings or credentials.')}</p>}
+              {copies?.map(({instanceId,slot})=>(slot||copies.length>1)&&<small key={instanceId}>{slot?t('Slot {slot}',{slot}):t('Default slot')}</small>)}
             </div>
           </li>)}
         </ul>

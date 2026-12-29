@@ -29,25 +29,33 @@ export function readsSharedSettings(info:Permissions) {
   return info.components.some(c=>c.requested.includes('published-preference-read') || c.requested.includes('shared-credential-read'));
 }
 
+export type ExecutionRequirement = {artifact:string;target:string;componentId:string};
 export type WorldImpact = Pick<World,'worldId'|'title'|'active'|'pendingActive'> & {
-  copies:Pick<Selection,'instanceId'|'slot'>[];
+  copies:Pick<Selection,'instanceId'|'slot'>[] | null;
+  requirements:ExecutionRequirement[] | null;
 };
 
-// The active publisher must be unique for this exact build. Declarations
-// tell us which Worlds could use it, not which calls they have actually made.
+// A saved execution target pins its Host build independently of any local
+// copies. Shared settings depend on a matching World copy.
 export async function affectedWorlds(owner:Selection, general:Selection[], worlds:World[],
-  inspect:(digest:string)=>Promise<Permissions>, read:(scopeId:string)=>Promise<Selection[]>):Promise<WorldImpact[]> {
+  inspect:(digest:string)=>Promise<Permissions>, read:(scopeId:string)=>Promise<Selection[]>,
+  readRequirements:(scopeId:string)=>Promise<ExecutionRequirement[]>):Promise<WorldImpact[]> {
   if(owner.scopeId!=='host' || !owner.enabled || !worlds.length ||
     general.some(s=>s.enabled && s.digest===owner.digest && s.instanceId!==owner.instanceId))return [];
-  const info=await inspect(owner.digest);
-  if(!readsSharedSettings(info) && !info.components.some(c=>c.requested.includes('published-preference-write')))return [];
+  // If manifest inspection fails, conservatively check for matching copies.
+  const info=await inspect(owner.digest).catch(()=>null);
+  const shared=!info || readsSharedSettings(info) || info.components.some(c=>c.requested.includes('published-preference-write'));
   const affected:WorldImpact[]=[];
   for(const {worldId,title,active,pendingActive} of worlds){
     const scopeId='world:'+worldId;
-    const copies=(await read(scopeId))
-      .filter(s=>s.scopeId===scopeId && s.enabled && s.subject===owner.subject && s.digest===owner.digest)
-      .map(({instanceId,slot})=>({instanceId,slot}));
-    if(copies.length)affected.push({worldId,title,active,pendingActive,copies});
+    // Report an incomplete check without making manual recovery unavailable.
+    const saved=await readRequirements(scopeId).catch(()=>null);
+    const requirements=saved?.filter(r=>r.artifact===owner.digest)??null;
+    const installed=shared?await read(scopeId).catch(()=>null):[];
+    const copies=installed?.filter(s=>s.scopeId===scopeId && s.enabled && s.subject===owner.subject && s.digest===owner.digest)
+      .map(({instanceId,slot})=>({instanceId,slot}))??null;
+    if(!copies || copies.length || !requirements || requirements.length)
+      affected.push({worldId,title,active,pendingActive,copies,requirements});
   }
   return affected;
 }

@@ -1,8 +1,11 @@
 # Packages
 
-Optional Host-scoped local package manager, opened from **Manage → Packages** or in the World workspace controls menu. The latter opens the same Host tool, preselecting that World. New stock Worlds do not embed a separate manager. An explicitly installed World copy shows only that World’s installed extensions. Select a row or press Enter to review versions, permissions and actions. While the World runs its composition is read-only; the Host owns archive browsing and imports. Core must support `artifact-store.list-rtw`; build Core and
-this package from the current sources. You can import local RTWs or fetch
-updates for installed rtwKit extensions.
+Optional Host-scoped local package manager, opened from **Manage → Packages** or in the World workspace controls menu. The latter opens the same Host tool, preselecting that World. New stock Worlds do not embed a separate manager. An explicitly installed World copy shows only that World’s installed extensions. Select a row or press Enter to review versions, permissions and actions. While the World runs its composition is read-only; the Host owns archive browsing and imports. You can import local RTWs or fetch updates for installed rtwKit extensions.
+
+Update Core before installing this version of Packages. The backend uses
+`artifact-store.list-rtw` to list archives and
+`scoped-composition.list-execution-requirements` to read the Host builds
+required by each saved World.
 
 ## RTW Hub
 
@@ -65,11 +68,16 @@ stays disabled. When you enable, disable or remove an extension, Packages
 warns about missing contracts and names the affected extensions. Cancelling
 keeps the composition unchanged.
 
-Before you disable, remove or switch a build in **General**, Packages lists
-running and stopped Worlds that may lose access to shared settings or
-credentials. It matches enabled copies of the exact build, including named
-slots, and checks the declared permissions. Packages checks again when you
-continue. A manual switch leaves World copies on their current builds.
+Before you disable, remove or switch a build in **General**, Packages checks
+running and stopped Worlds. If a World needs that exact build to start, the
+warning shows its Host component and execution target. You can still continue.
+To restore access, select the original build in **General** and enable it.
+The version label alone can refer to different builds.
+
+Packages also warns about possible loss of shared settings or credentials
+based on the declared permissions and enabled copies, including named slots.
+It flags incomplete checks and checks again when you continue. A manual
+switch leaves World copies and their saved Host requirements unchanged.
 
 GitHub reports download requests for the current file. Range requests can
 count more than once. A dash means no verified count is available.

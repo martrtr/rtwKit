@@ -148,8 +148,40 @@ try{
     await cdp.click('Cancel');
     assert.equal(await readFile(profile,'utf8'),general);
     assert.equal(await composition(),installed);
+
+    const template=/^digest = (sha256:[a-f0-9]{64})$/m.exec(
+      cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,'TextRoleplay.rtw')))?.[1];
+    assert.ok(template,'installed World template digest');
+    const createdFromTemplate=cli('world-create','--template',template,'--title','Host prerequisite check','--approve-runtime-permissions');
+    const requiredWorld=/^world = (.+)$/m.exec(createdFromTemplate)?.[1];
+    const requiredTitle=/^title = (.+)$/m.exec(createdFromTemplate)?.[1];
+    assert.ok(requiredWorld&&requiredTitle,'created World with an exact Host prerequisite');
+    const requiredComposition=join(home,'worlds',requiredWorld,'composition.toml');
+    const beforeGeneral=await readFile(profile);
+    const beforeWorld=await readFile(requiredComposition);
+    assert.match(beforeWorld.toString(),/rintawa\.runtime\.web-bundle@2/);
+    await cdp.evaluate('document.querySelector("dialog:modal:has(.package-details) header button").click()',pm,true);
+    await cdp.setInput('.library-actions input','Web Runtime',pm);
+    await eventually(()=>cdp.evaluate(`(()=>{
+      const row=document.querySelector('.library-rows [data-package-key="package:rintawa.rtwkit.web-runtime"]');
+      if(!row?.textContent.includes('Enabled')||document.querySelector('dialog:modal,.packages-status .working'))return false;
+      row.click();return true;
+    })()`,pm,true),'enabled Web Runtime in General');
+    await cdp.evaluate('document.querySelector(".package-details .manage-switch:enabled:checked").click()',pm,true);
+    const requirements=await eventually(()=>cdp.evaluate(
+      'document.querySelector("dialog:modal .execution-requirements")?.innerText',pm),
+    'Host execution requirements warning');
+    assert.ok(requirements.includes(requiredTitle),requirements);
+    assert.match(requirements,/runtime/);
+    assert.match(requirements,/rintawa\.runtime\.web-bundle@2/);
+    await capture('execution-requirements');
+    await cdp.evaluate('document.querySelector("dialog:modal:has(.execution-requirements) header button").click()',pm,true);
+    await eventually(()=>cdp.evaluate('!document.querySelector("dialog:modal .execution-requirements")',pm),
+      'Host execution requirements warning closed');
+    assert.deepEqual(await readFile(profile),beforeGeneral);
+    assert.deepEqual(await readFile(requiredComposition),beforeWorld);
   }
-  console.log(offline?'Scoped installation, provider warnings, shared build recheck and cancellation OK':
+  console.log(offline?'Scoped installation, provider warnings, shared build recheck and Host prerequisite review OK':
     'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');
 }catch(error){
   if(cdp){

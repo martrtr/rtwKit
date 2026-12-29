@@ -3,7 +3,7 @@ import {ActivationWarning,DependencyReview,type Activation,type Warning} from '.
 import {Hub,CatalogSource} from './Hub';
 import {useHub} from './useHub';
 import { useExtensionUpdates } from './ExtensionUpdates';
-import { affectedWorlds, hasInstallation, readsSharedSettings, sharedReplacements, type WorldImpact } from './extension-updates';
+import { affectedWorlds, hasInstallation, readsSharedSettings, sharedReplacements, type ExecutionRequirement, type WorldImpact } from './extension-updates';
 import { ApplicationUpdate } from './ApplicationUpdate';
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -38,7 +38,12 @@ function readContracts(api:DomainClient){
 }
 type Grant = {instanceId:string;componentId:string;granted:string[]};
 type Info = {subject:string;version:string;components:{componentId:string;requested:string[]}[]};
-type Requirement = {artifact:string;target:string;componentId:string};
+function reviewWorlds(api:DomainClient,owner:Selection,general:Selection[],worlds:World[],
+ inspect=(digest:string)=>domainRead<Info>(api,'inspect',{digest})){
+ return affectedWorlds(owner,general,worlds,inspect,
+  scopeId=>domainRead<Selection[]>(api,'selections',{scopeId}),
+  scopeId=>domainRead<ExecutionRequirement[]>(api,'execution-requirements',{scopeId}));
+}
 const permissions=['background-task','composition-read','composition-write','runtime-policy-read','world-session-read','world-session-write','asset-import'];
 const isApplication=(item:Artifact)=>item.content==='rintawa.application@1';
 const isExtension=(item:Artifact)=>item.content==='rintawa.extension@1';
@@ -109,7 +114,7 @@ function Packages({hubView}:{hubView:boolean}){
  const rowElements=useRef(new Map<string,HTMLButtonElement>());
  const [picker,setPicker]=useState(false),[detail,setDetail]=useState(false);
  const [worlds,setWorlds]=useState<World[]>([]),[scope,setScope]=useState('host'),[artifacts,setArtifacts]=useState<Artifact[]>([]),[selections,setSelections]=useState<Selection[]>([]);
- const [worldCopy,setWorldCopy]=useState<boolean|null>(null),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(''),[readError,setReadError]=useState(''),[notice,setNotice]=useState(''),[unknown,setUnknown]=useState(false),[missing,setMissing]=useState<Requirement[]>([]);
+ const [worldCopy,setWorldCopy]=useState<boolean|null>(null),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(''),[readError,setReadError]=useState(''),[notice,setNotice]=useState(''),[unknown,setUnknown]=useState(false),[missing,setMissing]=useState<ExecutionRequirement[]>([]);
  const [scopePending,setScopePending]=useState(true),[libraryReady,setLibraryReady]=useState(false),[libraryError,setLibraryError]=useState(''),[warning,setWarning]=useState<Warning|null>(null);
  const [channel,setChannel]=useState('dev');
  const [applicationUpdate,setApplicationUpdate]=useState(false);
@@ -294,8 +299,7 @@ function Packages({hubView}:{hubView:boolean}){
    const impact:[string,string[]][]=[...missing].map(([id,names])=>[id,[...names]]);
    const important=scope==='host' && action!=='enable' && current.important?.length;
    const worlds=scope==='host' && action!=='enable' && current.enabled
-    ?await affectedWorlds(current,installed,(await domainRead<{worlds:World[]}>(api,'describe')).worlds,
-      digest=>domainRead<Info>(api,'inspect',{digest}),scopeId=>domainRead<Selection[]>(api,'selections',{scopeId}))
+    ?await reviewWorlds(api,current,installed,(await domainRead<{worlds:World[]}>(api,'describe')).worlds)
     :[];
    if((impact.length||important||worlds.length) && (!confirmed||JSON.stringify(confirmed.impact)!==JSON.stringify(impact)||
      JSON.stringify(confirmed.worlds)!==JSON.stringify(worlds)||
@@ -375,8 +379,7 @@ function Packages({hubView}:{hubView:boolean}){
    // confirmation, then recheck the General selection and affected copies.
    const choice=choices[0];
    if(target==='host' && !align && choice?.replacing && choice.replacing.digest!==choice.artifact.digest){
-    const affected=await affectedWorlds(choice.replacing,selected,worlds,inspectBuild,
-      scopeId=>domainRead<Selection[]>(api,'selections',{scopeId}));
+    const affected=await reviewWorlds(api,choice.replacing,selected,worlds,inspectBuild);
     if(affected.length && JSON.stringify(affected)!==JSON.stringify(confirmed)){
      setWarning({selection:choice.replacing,action:'switch',choice,fromHub,impact:[],worlds:affected,
       providers:(approved??[]).map(provider=>({...provider,cached:true}))});
@@ -485,7 +488,7 @@ function Packages({hubView}:{hubView:boolean}){
  const createWorld=(artifact:Artifact)=>read(async()=>{
   setPicker(false);setDetail(false);
   const api=domain.current!;
-  const {hostRequirements}=await templateMetadata<{hostRequirements:Requirement[]}>(packageClient(api),{digest:artifact.digest});
+  const {hostRequirements}=await templateMetadata<{hostRequirements:ExecutionRequirement[]}>(packageClient(api),{digest:artifact.digest});
   const host=await domainRead<Selection[]>(api,'selections',{scopeId:'host'});
   const required=hostRequirements.filter(r=>!host.some(a=>a.enabled && a.digest===r.artifact));
   if(required.length){setMissing(required);return;}
