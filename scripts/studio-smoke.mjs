@@ -305,29 +305,16 @@ try {
   })()`, pm), 'package details open');
   await cdp.waitText('Local build', pm);
   // Dialogs inside a nested Manage slot use the application viewport.
-  const checkDialog = async (context, width, height) => {
-    await eventually(() => cdp.evaluate(`(() => {
-      const frame = document.querySelector('iframe:popover-open');
-      return frame && frame.clientWidth === ${width} && frame.clientHeight === ${height} &&
-        getComputedStyle(frame, '::backdrop').backdropFilter !== 'none';
-    })()`), 'shell backdrop covers the window');
-    await eventually(() => cdp.evaluate(`(() => {
-      const dialog = document.querySelector('dialog:modal');
-      if (!dialog || getComputedStyle(dialog, '::backdrop').backdropFilter === 'none') return false;
-      const r = dialog.getBoundingClientRect();
-      return Math.abs(r.left + r.right - ${width}) < 2 && Math.abs(r.top + r.bottom - ${height}) < 2;
-    })()`, context), 'centered panel dialog');
-  };
-  await checkDialog(pm, 1360, 860);
+  await cdp.waitViewportDialog(pm, 1360, 860);
   await cdp.click('Close dialog', pm);
   await cdp.manageSection('Storage');
   const storage = await eventually(async () => (await cdp.panelContexts('.storage'))[0], 'Storage');
   await cdp.click('Review cleanup', storage);
-  await checkDialog(storage, 1360, 860);
+  await cdp.waitViewportDialog(storage, 1360, 860);
   await cdp.call('Emulation.setDeviceMetricsOverride', {
     width: 360, height: 745, deviceScaleFactor: 1, mobile: false,
   });
-  await checkDialog(storage, 360, 745);
+  await cdp.waitViewportDialog(storage, 360, 745);
   await cdp.click('Cancel', storage);
   await eventually(() => cdp.evaluate('!document.querySelector("iframe:popover-open")'), 'panel restored');
   await cdp.call('Emulation.setDeviceMetricsOverride', {

@@ -75,7 +75,11 @@ try{
     await eventually(async()=>await cdp.evaluate('!!document.querySelector(".dependency-choice")',pm) ||
       await cdp.evaluate('!!document.querySelector(".update-consent")'),'dependency or access review',30000);
     const dependencies=await cdp.evaluate('document.querySelectorAll(".dependency-choice").length',pm);
-    if(offline)assert.equal(dependencies,group.length-1);
+    if(offline){
+      assert.equal(dependencies,group.length-1);
+      await cdp.waitViewportDialog(pm,1360,860);
+      await capture('required-extensions');
+    }
     if(dependencies)await cdp.click('Review installation',pm);
     await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'permission review',90000);
     assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent section").length'),dependencies+1);
@@ -167,17 +171,25 @@ try{
       if(!row?.textContent.includes('Enabled')||document.querySelector('dialog:modal,.packages-status .working'))return false;
       row.click();return true;
     })()`,pm,true),'enabled Web Runtime in General');
-    await cdp.evaluate('document.querySelector(".package-details .manage-switch:enabled:checked").click()',pm,true);
-    const requirements=await eventually(()=>cdp.evaluate(
-      'document.querySelector("dialog:modal .execution-requirements")?.innerText',pm),
-    'Host execution requirements warning');
-    assert.ok(requirements.includes(requiredTitle),requirements);
-    assert.match(requirements,/runtime/);
-    assert.match(requirements,/rintawa\.runtime\.web-bundle@2/);
-    await capture('execution-requirements');
-    await cdp.evaluate('document.querySelector("dialog:modal:has(.execution-requirements) header button").click()',pm,true);
-    await eventually(()=>cdp.evaluate('!document.querySelector("dialog:modal .execution-requirements")',pm),
-      'Host execution requirements warning closed');
+    for(const [width,height,shot] of [[1360,860,'execution-requirements'],[360,680,'execution-mobile']]){
+      await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      await cdp.evaluate('document.querySelector(".package-details .manage-switch:enabled:checked").click()',pm,true);
+      const requirements=await eventually(()=>cdp.evaluate(
+        'document.querySelector("dialog:modal .execution-requirements")?.innerText',pm),
+      'Host execution requirements warning');
+      assert.ok(requirements.includes(requiredTitle),requirements);
+      assert.match(requirements,/runtime/);
+      assert.match(requirements,/rintawa\.runtime\.web-bundle@2/);
+      await cdp.waitViewportDialog(pm,width,height);
+      await capture(shot);
+      await cdp.click('Cancel',pm);
+      await eventually(()=>cdp.evaluate(`!document.querySelector("dialog:modal .execution-requirements") &&
+        !!document.querySelector("dialog:modal .package-details")`,pm),
+        'Cancel returns to package details');
+      assert.ok(await cdp.evaluate('!!document.querySelector("iframe:popover-open")'));
+    }
+    await cdp.click('Close dialog',pm);
+    await eventually(()=>cdp.evaluate('!document.querySelector("iframe:popover-open")'),'Packages returned to its slot');
     assert.deepEqual(await readFile(profile),beforeGeneral);
     assert.deepEqual(await readFile(requiredComposition),beforeWorld);
   }
