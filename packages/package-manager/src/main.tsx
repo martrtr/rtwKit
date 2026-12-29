@@ -1,4 +1,4 @@
-import {contracts,currentSelection,prepare,requirements,type Choice,type Contracts,type Plan,type Provider} from './dependencies';
+import {contracts,currentSelection,hasDeclaredProvider,prepare,requirements,type Choice,type Contracts,type Plan,type Provider} from './dependencies';
 import {ActivationWarning,DependencyReview,type Activation,type Warning} from './DependencyReview';
 import {Hub,CatalogSource} from './Hub';
 import {useHub} from './useHub';
@@ -28,11 +28,11 @@ const stale='The saved configuration changed. Select the package again.';
 function describeMissing(missing:Plan['missing']){
  return [...missing].map(([id,names])=>id+' ('+[...names].join(', ')+')').join(', ');
 }
-function readContracts(api:DomainClient){
+function readContracts(api:DomainClient,signal?:AbortSignal){
  // A shared update can touch the same immutable archive in many Worlds.
  const cache=new Map<string,Contracts>();
  return async(digest:string)=>{
-  if(!cache.has(digest))cache.set(digest,contracts(await domainRead(api,'contracts',{digest})));
+  if(!cache.has(digest))cache.set(digest,contracts(await domainRead(api,'contracts',{digest},signal)));
   return cache.get(digest)!;
  };
 }
@@ -138,11 +138,8 @@ function Packages({hubView}:{hubView:boolean}){
   }catch(error){
    // Host rejects discovery of an undefined optional contract. During updates,
    // distinguish an absent provider from one whose local builds cannot be read.
-   if(installed && development)throw error;
-   for(const selection of installed??[]){
-    const info=contracts(await domainRead(domain.current!,'contracts',{digest:selection.digest},signal));
-    if(info.provides.includes('rintawa.development@1'))throw error;
-   }
+   if(installed && (development || await hasDeclaredProvider(installed,readContracts(domain.current!,signal),'rintawa.development@1')))
+    throw error;
    return localBuilds.current;
   }
  };

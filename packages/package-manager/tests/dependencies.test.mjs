@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {contracts,currentSelection,prepare,requirements,resolve} from '../src/dependencies.ts';
+import {contracts,currentSelection,hasDeclaredProvider,prepare,requirements,resolve} from '../src/dependencies.ts';
 import {sharedReplacements} from '../src/extension-updates.ts';
 
 const build=(subject,digest=subject)=>({subject,digest,name:subject,content:'rintawa.extension@1',version:'1.0.0'});
@@ -141,6 +141,42 @@ test('invalid optional candidates cannot veto local installation, invalid roots 
   const plan=await prepare([upgrade],[old,consumer,active('bad')],local,broken,offline);
   assert.equal(resolve(plan,new Map())[0].selected.artifact.digest,'other');
   await assert.rejects(prepare([{artifact:build('bad')}],[],local,broken,offline),/invalid-contracts/);
+});
+
+test('a disabled replacement validates the new declaration without changing active contracts',async()=>{
+  const disabled={...old,enabled:false};
+  const replacement={artifact:upgrade.artifact,replacing:disabled};
+  const installed=[disabled,consumer];
+  const checked=[];
+  const readBuild=async digest=>{
+    checked.push(digest);
+    assert.equal(digest,'v2');
+    return contracts({provides:['actor@2'],requires:['absent@1']});
+  };
+  const {provided,missing}=await requirements([replacement],installed,readBuild);
+  assert.deepEqual(checked,['v2']);
+  assert.deepEqual([...provided],[]);
+  assert.deepEqual([...missing],[]);
+  await assert.rejects(prepare([replacement],installed,new Map(),async()=>{
+    return contracts({requires:['unversioned']});
+  },assert.fail),/invalid-contracts/);
+  assert.equal((await requirements([{replacing:disabled}],installed,assert.fail)).missing.size,0);
+});
+
+test('disabled providers are excluded from optional provider discovery',async()=>{
+  const contract='rintawa.development@1';
+  const studio={...active('studio'),enabled:false};
+  assert.equal(await hasDeclaredProvider([studio],assert.fail,contract),false);
+});
+
+test('optional provider discovery skips malformed declarations and propagates other read failures',async()=>{
+  const contract='rintawa.development@1';
+  const bad=active('bad'),studio=active('studio');
+  const readBuild=read({bad:{provides:['unversioned']},studio:{provides:[contract]}});
+  assert.equal(await hasDeclaredProvider([bad],readBuild,contract),false);
+  assert.equal(await hasDeclaredProvider([bad,studio],readBuild,contract),true);
+  const failure=Error('unavailable');
+  await assert.rejects(hasDeclaredProvider([studio],async()=>{throw failure;},contract),error=>error===failure);
 });
 
 test('invalid Hub declarations cannot veto valid providers or explain occupied slots',async()=>{

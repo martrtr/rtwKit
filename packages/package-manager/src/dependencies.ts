@@ -88,6 +88,15 @@ async function candidate(read:Read,digest:string){
   }
 }
 
+export async function hasDeclaredProvider(installed:Selection[],read:Read,contract:string){
+  for(const selection of installed){
+    if(!selection.enabled)continue;
+    const info=await candidate(read,selection.digest);
+    if(info?.provides.includes(contract))return true;
+  }
+  return false;
+}
+
 // Only compare enabled copies inside one scope. Protect satisfied requirements
 // of retained consumers without imposing repairs for unrelated existing gaps.
 export async function requirements(changes:(Choice|{replacing:Selection;artifact?:never})[],
@@ -100,7 +109,11 @@ export async function requirements(changes:(Choice|{replacing:Selection;artifact
     missing.set(id,names);
   }
   for(const {artifact,replacing} of changes){
-    if(replacing?.enabled===false || (artifact && replacing?.digest===artifact.digest))continue;
+    if(artifact && replacing?.digest===artifact.digest)continue;
+    if(replacing?.enabled===false){
+      if(artifact)await read(artifact.digest);
+      continue;
+    }
     if(replacing){
       replaced.add(replacing.instanceId);
       (await candidate(read,replacing.digest))?.provides.forEach(id=>removed.add(id));
