@@ -248,7 +248,13 @@ function Packages({hubView}:{hubView:boolean}){
  },[worldCopy,selections,catalog,search]);
  const selected=rows.find(row=>row.key===selectedKey)??rows[0]??null;
  const previewFor=(item:Artifact)=>worldCopy||isApplication(item)?null:domain.current;
- const candidate=selected?.versions.find(item=>item.digest===chosenVersion)??selected?.artifact??null;
+ // A Hub link or explicit version choice must never fall back to another build.
+ const candidate=chosenVersion?selected?.versions.find(item=>item.digest===chosenVersion):selected?.artifact;
+ useEffect(()=>{
+  if(detail && chosenVersion && libraryReady && !scopePending && (!candidate || selectedKey!==selected?.key)){
+   setDetail(false);setChosenVersion(null);setError('This build is no longer in the local library.');
+  }
+ },[detail,chosenVersion,libraryReady,scopePending,candidate,selectedKey,selected?.key]);
  const installedPackage=selected?.selection;
  const installedCandidate=installedPackage?.digest===candidate?.digest?installedPackage:undefined;
  const selectRow=(key:string)=>{if(selected?.key===key)return;setSelectedKey(key);setChosenVersion(null);};
@@ -498,7 +504,7 @@ function Packages({hubView}:{hubView:boolean}){
    await client.openView({instanceId:principal.instanceId,componentId},{state});
   }catch(failure){if(mounted.current)setError(message(failure));}
  };
- const showInLibrary=(item:Artifact,target=scope)=>{
+ const showInLibrary=(item:Artifact,target=isExtension(item)?scope:'host')=>{
   const libraryKey=isExtension(item)&&item.subject?'package:'+item.subject:item.digest;
   if(hubView){
    void openSibling('ui',{scopeId:target,libraryKey,archive:item.digest});

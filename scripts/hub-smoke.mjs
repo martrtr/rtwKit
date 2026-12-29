@@ -18,7 +18,7 @@ const worldArgs=[];
 const namedTemplate='Named copy',archiveTemplate='Archived Translator';
 const archiveRecipe=join(root,'archived-translator.rtw');
 const fixtureDigest=async name=>'sha256:'+createHash('sha256').update(await readFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'))).digest('hex');
-let archivedTranslator;
+let archivedTranslator,namedDigest;
 if(offline){
   for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
   // Import the equal-version copy first so it is older without ever being selected.
@@ -46,13 +46,15 @@ components=[
 write_template(recipe,name,components)
 write_template(archive_recipe,archive_name,[dict(slot='reserve',artifact=archived_digest,enabled=False,defaultSlot=False)])
 `,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe,namedTemplate,archiveRecipe,archiveTemplate,archivedTranslator]);
-  const digest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',recipe))[1];
-  worldArgs.push('--template',digest,'--title','Named-slot smoke World','--approve-runtime-permissions');
+  namedDigest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',recipe))[1];
+  worldArgs.push('--template',namedDigest,'--title','Named-slot smoke World','--approve-runtime-permissions');
 }else {
   cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,'chat.rtw'));
   cli('grant-runtime',manager,'backend','http-request');
 }
 const profile=join(home,'profiles/baseline.toml');
+// Pair the offline catalog fixture with a previous download in this disposable Home.
+if(offline)await appendFile(profile,`\n[[preferences]]\nscope-id = "host"\ninstance-id = "${manager}"\ncomponent-id = "backend"\nkey = "hub-receipts"\nvalue = '{"${namedDigest}":"fixture/epic"}'\n`);
 // Hold the unselected copy for the manual cleanup race below.
 if(offline)await appendFile(profile,`\n[[preferences]]\nscope-id = "host"\ninstance-id = "${manager}"\ncomponent-id = "backend"\nkey = "auto-cleanup"\nvalue = "false"\n`);
 const created=cli('world-create',...worldArgs);
@@ -315,6 +317,7 @@ async function browseCached(){
   const snapshot={platform:'linux-x86_64',rows:[
     row('actor','windows-x86_64',{provides:['actor@1']}),row('book','any',{requires:['actor@1']}),
     row('cast','any',{provides:['actor@1']}),row('director','any',{provides:['actor@2']}),
+    {...row('epic','any'),subject:null,content:'rintawa.world-template@1'},
   ]};
   await cdp.evaluate(`(async()=>{${(Array.isArray(bundle)?bundle[0]:bundle).output[0].code}
     await CacheFixture.cached({worldId:null,instanceId:${JSON.stringify(manager)},componentId:'hub'},
@@ -340,7 +343,7 @@ async function browseCached(){
   await capture('hub-provider-connections');
   await cdp.click('Compare providers for actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
-  assert.deepEqual(await check('[...document.querySelectorAll(".hub-types button span")].map(s=>s.textContent)'),['2','2']);
+  assert.deepEqual(await check('[...document.querySelectorAll(".hub-types button span")].map(s=>s.textContent)'),['2','2','0','0']);
   await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'comparison focus');
   assert.equal(await check('!!document.querySelector(\'[data-hub-id="fixture/cast"] .hub-platform-button\')'),false);
   await capture('hub-provider-alternatives');
@@ -352,11 +355,20 @@ async function browseCached(){
   await cdp.click('Find providers of actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
   await cdp.click('Remove filter · Provided contracts',pm);
-  await expectRows('fixture/actor','fixture/book','fixture/cast','fixture/director');
+  await expectRows('fixture/actor','fixture/book','fixture/cast','fixture/director','fixture/epic');
   await check('document.querySelector(\'[data-hub-id="fixture/director"] .hub-open\').click()');
   await cdp.waitText('actor@2',pm);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-compare-providers")'),false);
   await cdp.click('Close dialog',pm);
+  await check('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()');
+  await eventually(()=>check(`document.querySelector('.hub-local-builds button')?.title==='${namedDigest}'`),'previous template download');
+  await cdp.waitViewportDialog(pm,1360,860);
+  assert.equal(await check('!!document.querySelector(".hub-detail .hub-contracts")'),false);
+  await capture('hub-template-history');
+  await cdp.evaluate('document.querySelector(".hub-local-builds button").click()',pm,true);
+  const details=await eventually(async()=>(await cdp.panelContexts('.package-details'))[0],'template in Packages');
+  assert.equal(await cdp.evaluate('document.querySelector("dialog:modal .package-details .package-technical code")?.textContent',details),namedDigest);
+  assert.equal(await cdp.evaluate('document.querySelector("dialog:modal .package-details .primary")?.textContent',details),'Create World…');
 }
 
 async function browse(){

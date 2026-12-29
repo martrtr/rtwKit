@@ -51,6 +51,28 @@ test('custom data stays in the library and never picks an extension',()=>{
   assert.equal(entries({...snapshot,rows:[custom]},library,[old])[0].update,false);
 });
 
+test('template history uses exact local receipts, preserving order even without version labels',()=>{
+  const template={...row,subject:null,content:'rintawa.world-template@1'};
+  const copy={digest:'first',subject:null,content:template.content,name:row.card.name,version:null,hubId:row.id};
+  const from=(...files)=>entries({...snapshot,rows:[template]},new Map(files.map(f=>[f.digest,f])),[])[0];
+  const unrelated=[
+    {...copy,digest:'local',hubId:null},
+    {...copy,digest:'another',hubId:'author/another'},
+    {...copy,digest:'story',content:'example.story@1'},
+    {...copy,digest:'broken',error:'invalid'},
+    {...local,hubId:row.id},
+  ];
+  assert.deepEqual(from(...unrelated).builds,[]);
+  assert.equal(from(...unrelated).update,false);
+  const second={...copy,digest:'second'};
+  const history=from(second,...unrelated,copy);
+  assert.deepEqual(history.builds,[second,copy]);
+  assert.equal(history.update,true);
+  const current={...copy,digest:row.file.digest};
+  assert.equal(from(current,second,copy).update,false);
+  assert.equal(from(current,second,copy).cached,current);
+});
+
 test('catalog pages are ordered and cyclic responses fail',async()=>{
   const page={...snapshot,next:row.id};
   const result=await readCatalog(async after=>after?{...page,rows:[{...row,id:'z/last'}],next:null}:page);

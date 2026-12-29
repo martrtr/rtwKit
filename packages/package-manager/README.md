@@ -45,6 +45,10 @@ build as local, Packages hides release update prompts for that build. You can
 still select a release in the version picker. The provider shares manifest IDs
 and hashes with Packages and keeps project paths private.
 
+For World templates and other data, **Local library** on a Hub card lists
+other downloads from that listing with the same content type. Select a
+digest to open that exact archive in Packages.
+
 Cards show the listing avatar or a local package icon. Open a card for screenshots
 and choose **Load video** to fetch a clip. Playback uses the browser's native controls.
 

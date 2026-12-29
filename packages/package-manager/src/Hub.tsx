@@ -544,15 +544,15 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
           </Button>)}</div>}
         <p>{selected.row.card.summary}</p>
-        <DeclaredContracts entry={selected} items={items} find={findContract}/>
+        {selected.row.subject && <DeclaredContracts entry={selected} items={items} find={findContract}/>}
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
         <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>
         {selected.compatible && selected.builds.some(b=>b.digest!==selected.row.file.digest) && <div className="hub-local-builds">
-          <strong>{t('Local library')} · {selected.row.subject}</strong>
+          <strong>{t('Local library')} · {selected.row.subject??selected.row.id}</strong>
           {selected.builds.filter(b=>b.digest!==selected.row.file.digest).map(build=>
             <Button key={build.digest} title={build.digest} onClick={()=>library(build)}>
-              {build.hubId??'RTW'} · {build.version} · {build.digest.slice(7,19)}
+              {selected.row.subject?build.hubId??'RTW':build.name} · {build.version&&build.version+' · '}{build.digest.slice(7,19)}
             </Button>)}
         </div>}
         <footer>{stats(selected)}{selected.compatible&&action(selected,true)}</footer>

@@ -30,15 +30,17 @@ export async function readCatalog(read:(after:string|null)=>Promise<Page>):Promi
 }
 
 export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selections:Selection[]) {
-  const origins=new Set<string>();
-  const versions=new Map<string,Artifact[]>();
+  const byListing=new Map<string,Artifact[]>();
+  const bySubject=new Map<string,Artifact[]>();
   for (const item of library.values()) {
     if(item.error)continue;
-    if(item.hubId)origins.add(item.hubId);
-    if(item.content!=='rintawa.extension@1'||!item.subject)continue;
-    const builds=versions.get(item.subject)??[];
+    const extension=item.content==='rintawa.extension@1';
+    const key=extension?item.subject:item.hubId;
+    if(!key)continue;
+    const versions=extension?bySubject:byListing;
+    const builds=versions.get(key)??[];
     builds.push(item);
-    versions.set(item.subject,builds);
+    versions.set(key,builds);
   }
   return snapshot.rows.map(row=>{
     const {subject,content,file,platform}=row;
@@ -51,11 +53,14 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
     const installed=copies.find(s=>s.slot===null) ?? (copies.length===1?copies[0]:undefined);
     const ambiguous=copies.length>1 && !installed;
     const active=!!installed && installed.digest===file.digest;
+    // Templates and other data have no extension ID. Only link local files
+    // from the same listing and content type, never by title or version.
+    const builds=content==='rintawa.extension@1'
+      ? subject && bySubject.get(subject) || []
+      : (byListing.get(row.id)??[]).filter(b=>b.content===content);
     // Only a verified download establishes an update relationship.
     const update=compatible && (subject ? !!installed && !installed.local && !active && !library.get(installed.digest)?.error && library.get(installed.digest)?.hubId===row.id
-      : origins.has(row.id) && !cached);
-    // Identity groups builds for browsing only. It never grants a receipt.
-    const builds=subject && content==='rintawa.extension@1' ? versions.get(subject)??[] : [];
+      : builds.length>0 && !cached);
     const declared=subject && content==='rintawa.extension@1' ? parseContracts(row.contracts) : null;
     return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds,declared};
   });
