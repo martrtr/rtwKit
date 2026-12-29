@@ -4,7 +4,7 @@ import {observeResource,type DomainClient} from '@rintawa/domain';
 import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
 import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
-import {matches,type Entry,type Listing} from './hub';
+import {matches,type ContractDirection,type Entry,type Listing} from './hub';
 import {offerHubAccess} from './hub-access';
 import type {Artifact} from './inventory';
 import type {World} from './scope';
@@ -17,7 +17,7 @@ import './hub.css';
 type Connection={client:Client;api:DomainClient};
 type Props=Connection & {
   hub:ReturnType<typeof useHub>;scope:string;worlds:World[];disabled:boolean;
-  remove:(artifact:Artifact)=>void;install:(artifact:Artifact,target:string)=>void;createWorld:(artifact:Artifact)=>void;library:(item:Artifact)=>void;
+  remove:(artifact:Artifact)=>void;install:(artifact:Artifact,target:string,listing:Listing)=>void;createWorld:(artifact:Artifact)=>void;library:(item:Artifact)=>void;
 };
 type Metrics={enabled:boolean;rows:Record<string,{
   downloads:number|null;likes:number|null;liked:boolean;
@@ -27,6 +27,8 @@ function withReaction(score:Metrics['rows'][string],liked:boolean){
   return {...score,liked,likes};
 }
 const pageSize=12;
+const contractLabels={provides:'Provided contracts',requires:'Required contracts'} as const;
+const searchModes=[['','Packages'],['provides','Provides'],['requires','Requires']] as const;
 function kind(type:string){
   switch(type){
     case 'rintawa.extension@1':return t('Extensions');
@@ -110,6 +112,31 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
     :<Icon name={row.subject?'grid':'diamond'} size={34}/>}</div>;
 }
 
+function DeclaredContracts({row,find}: {row:Listing;find:(direction:ContractDirection,id:string)=>void}){
+  const declaration=row.contracts;
+  return <section className="hub-contracts">
+    <h3>{t('Declared contracts')}</h3>
+    {!declaration?<p className="muted">{t('Contract metadata unavailable')}</p>:([
+      ['provides','requires','Find consumers','Find consumers of {contract}'],
+      ['requires','provides','Find providers','Find providers of {contract}'],
+    ] as const).map(([direction,lookup,action,label])=><div key={direction}>
+      <strong>{t(contractLabels[direction])}</strong>
+      <div className="hub-contract-links">
+        {declaration[direction]?.length?declaration[direction].map(id=>
+          <Button key={id} title={t(label,{contract:id})} aria-label={t(label,{contract:id})} onClick={()=>find(lookup,id)}>
+            <span><code>{id}</code><small>{t(action)}</small></span><Icon name="arrowUpRight" size={17}/>
+          </Button>):<small>{t('None declared')}</small>}
+      </div>
+    </div>)}
+  </section>;
+}
+
+function PlatformNotice({platforms}:{platforms:NonNullable<Entry['platformMismatch']>}){
+  return <p className="hub-incompatible"><Icon name="info" size={16}/>
+    <span>{t('Requires {required}. Current platform is {current}.',platforms)}</span>
+  </p>;
+}
+
 // Catalog consumers render their own rows. Only an explicitly requested digest
 // from the live, compatible catalog may be passed to the existing downloader.
 export function CatalogSource({client,hub}:{client:Client;hub:Props['hub']}){
@@ -153,6 +180,7 @@ export function CatalogSource({client,hub}:{client:Client;hub:Props['hub']}){
 export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,library,remove}:Props){
   const locale=useLocale();
   const [query,setQuery]=useState('');
+  const [searchDirection,setSearchDirection]=useState<ContractDirection|''>('');
   const [filter,setFilter]=useState('');
   const [compact,setCompact]=useState(false);
   const [page,setPage]=useState(0);
@@ -160,8 +188,10 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const [slide,selectSlide]=useState(0);
   const {detail,setDetail}=hub;
   const [position,setPosition]=useState(0);
-  const [destination,setDestination]=useState<{artifact:Artifact;scope:string}|null>(null);
+  const [destination,setDestination]=useState<{artifact:Artifact;listing:Listing;scope:string}|null>(null);
   const destinationWorld=worlds.find(world=>'world:'+world.worldId===destination?.scope);
+  const destinationEntry=destination && hub.items.find(({row})=>
+    row.id===destination.listing.id && row.file.digest===destination.listing.file.digest);
   const locked=destination?.scope!=='host' &&
     (!destinationWorld || destinationWorld.active || destinationWorld.pendingActive!==null);
   useEffect(()=>{
@@ -177,15 +207,23 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const {state,count,error,run}=hub;
   const busy=disabled || hub.busy;
   const scroll=useRef<HTMLElement>(null);
+  const searchInput=useRef<HTMLInputElement>(null);
+  const activeSearchMode=useRef<HTMLButtonElement>(null);
+  const focusSearchMode=useRef(false);
   useEffect(()=>{
-    if(!query||detail||destination)return;
+    if(detail||!focusSearchMode.current)return;
+    focusSearchMode.current=false;
+    activeSearchMode.current?.focus({preventScroll:true});
+  },[detail]);
+  useEffect(()=>{
+    if((!query&&!searchDirection)||detail||destination)return;
     const clear=(event:Event)=>{
       if(document.querySelector('dialog:modal'))return;
-      setQuery('');setPage(0);event.preventDefault();
+      setQuery('');setSearchDirection('');setPage(0);event.preventDefault();
     };
     window.addEventListener('rtw-back',clear);
     return ()=>window.removeEventListener('rtw-back',clear);
-  },[query,detail,destination]);
+  },[query,searchDirection,detail,destination]);
   const [touchInput,setTouchInput]=useState(()=>navigator.maxTouchPoints>0);
   const [pull,pulled]=useState(0);
   const [refreshing,refresh]=useState(false);
@@ -221,13 +259,13 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     },{signal});
     return ()=>{events.abort();pulled(0)};
   },[canPull]);
-  const items=hub.items.filter(item=>item.compatible).sort((a,b)=>Number(b.update)-Number(a.update)||a.row.card.name.localeCompare(b.row.card.name,locale));
+  const items=[...hub.items].sort((a,b)=>Number(b.update)-Number(a.update)||a.row.card.name.localeCompare(b.row.card.name,locale));
   const types=Array.from(new Set(items.map(item=>item.row.content))).sort();
-  const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query));
+  const filtered=items.filter(item=>(!filter || (filter==='updates'?item.update:item.row.content===filter)) && matches(item,query,searchDirection));
   const offset=Math.min(page,Math.max(0,Math.ceil(filtered.length/pageSize)-1))*pageSize;
   const visible=filtered.slice(offset,offset+pageSize);
   const rail=useRef<HTMLDivElement>(null);
-  const gallery=query.trim()?[]:filtered.filter(item=>item.row.previews.length);
+  const gallery=query.trim()||searchDirection?[]:filtered.filter(item=>item.compatible&&item.row.previews.length);
   const index=Math.max(0,gallery.findIndex(item=>item.row.id===feature));
   const featured=gallery[index];
   // Restore the selected package when search, filters or list mode rebuild the rail.
@@ -242,6 +280,15 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
   }
   const selected=items.find(item=>item.row.id===detail);
+  function findContract(direction:ContractDirection,id:string){
+    focusSearchMode.current=true;
+    setSearchDirection(direction);
+    setQuery(id);
+    setFilter('');
+    setPage(0);
+    setDetail(null);
+    scroll.current?.scrollTo({top:0});
+  }
   const ids=[...visible,...(!compact&&featured?[featured]:[])].map(item=>item.row.id).join(',');
   const keys=useMemo(()=>Array.from(new Set([...(ids?ids.split(','):[]),...(detail?[detail]:[])])),[ids,detail]);
   useEffect(()=>{
@@ -278,16 +325,17 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </button>}
     </div>;
   }
-  async function download({row}:Entry){
-    if(await run(row)){
+  async function download({row,compatible}:Entry){
+    if(compatible && await run(row)){
       const artifact={digest:row.file.digest,subject:row.subject,content:row.content,
         version:row.card.version,name:row.card.name,hubId:row.id};
       if(row.content==='rintawa.world-template@1'){setDetail(null);createWorld(artifact);}
-      else if(row.subject)setDestination({scope,artifact});
+      else if(row.subject)setDestination({scope,artifact,listing:row});
     }
   }
   function action(item:Entry,expanded=false){
-    const {row,cached,active,update}=item;
+    const {row,cached,active,update,platformMismatch}=item;
+    if(platformMismatch)return <PlatformNotice platforms={platformMismatch}/>;
 
     if(!cached){
       const transfer=state?.transfer;
@@ -301,7 +349,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       {(row.subject || template) && <Button className="primary" disabled={busy}
         onClick={()=>{
           if(template){setDetail(null);createWorld(cached);}
-          else setDestination({artifact:cached,scope});
+          else setDestination({artifact:cached,scope,listing:row});
         }}>
         {t(template?'Create World…':'Install')}</Button>}
       {expanded ? <>
@@ -322,9 +370,23 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     </div>}
     <div className="hub-body">
       <div className="hub-filters"><h1>{t('Hub')}</h1>
-        <label className="package-search"><Icon name="search" size={17}/>
-          <input type="search" placeholder={t('Search packages…')} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setPage(0)}}} aria-label={t('Search packages')} value={query} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
-        </label>
+        <div className="hub-search-controls" role="search">
+          <div className="package-search" data-active={!!searchDirection}><Icon name="search" size={18}/>
+            <input ref={searchInput} type="search" placeholder={searchDirection?'contract@major':t('Search packages…')}
+              onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setSearchDirection('');setPage(0)}}}
+              aria-label={t(searchDirection?'Contract ID and major version':'Search packages')} value={query} title={query||undefined}
+              spellCheck={!searchDirection} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
+            {query&&<button type="button" className="icon-button hub-search-clear" aria-label={t('Clear search')} onClick={()=>{
+              setQuery('');setPage(0);searchInput.current?.focus();
+            }}><Icon name="close" size={18}/></button>}
+          </div>
+          <div className="hub-search-modes" role="group" aria-label={t('Search by')}>
+            {searchModes.map(([direction,label])=><button type="button" key={direction}
+              ref={searchDirection===direction?activeSearchMode:undefined}
+              aria-pressed={searchDirection===direction}
+              onClick={()=>{setPage(0);setSearchDirection(direction);}}>{t(label)}</button>)}
+          </div>
+        </div>
         <div className="hub-controls">
           <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
             <Icon name={compact?'grid':'list'} size={20}/>
@@ -347,7 +409,8 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </nav>
       {!selected && problem}
       {busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
-      {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3><p>{t('Try a different name, version or type.')}</p></div>}
+      {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3>
+        <p>{t(searchDirection?'Use the exact contract ID and major version.':'Try a different name, version or type.')}</p></div>}
       {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
         <div className="hub-reels" ref={rail} onScroll={({currentTarget:el})=>{
           if(!el.clientWidth)return;
@@ -405,7 +468,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
                 <p>{row.card.summary}</p>
               </div>
             </button>
-            <div className="hub-tags">{row.card.tags.map(tag=><button key={tag} onClick={()=>{setPage(0);setQuery(tag);}}>{tag}</button>)}</div>
+            <div className="hub-tags">{row.card.tags.map(tag=><button key={tag} onClick={()=>{setPage(0);setSearchDirection('');setQuery(tag);}}>{tag}</button>)}</div>
             <footer>{stats(item)}{action(item)}</footer>
           </article>;
         })}
@@ -421,6 +484,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
           <small>{selected.row.id} · {selected.row.card.version} · {selected.row.card.license} · {selected.row.file.bytes.toLocaleString(locale)} B</small>
         </div>
+        {selected.platformMismatch&&<PlatformNotice platforms={selected.platformMismatch}/>}
         {selected.row.previews[position] && <Preview client={client} api={api} row={selected.row}
           position={position} key={selected.row.previews[position].digest}/>}
         {selected.row.previews.length>1 && <div className="hub-pager">{selected.row.previews.map((media,index)=>
@@ -428,10 +492,11 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
           </Button>)}</div>}
         <p>{selected.row.card.summary}</p>
+        <DeclaredContracts row={selected.row} find={findContract}/>
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
         <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>
-        {selected.builds.some(b=>b.digest!==selected.row.file.digest) && <div className="hub-local-builds">
+        {selected.compatible && selected.builds.some(b=>b.digest!==selected.row.file.digest) && <div className="hub-local-builds">
           <strong>{t('Local library')} · {selected.row.subject}</strong>
           {selected.builds.filter(b=>b.digest!==selected.row.file.digest).map(build=>
             <Button key={build.digest} title={build.digest} onClick={()=>library(build)}>
@@ -439,7 +504,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             </Button>)}
         </div>}
         {problem}
-        <footer>{stats(selected)}{action(selected,true)}</footer>
+        <footer>{stats(selected)}{selected.compatible&&action(selected,true)}</footer>
       </div>}
     </Dialog>
     <Dialog open={!!destination} title={t('Install in')} onClose={()=>setDestination(null)}>
@@ -451,12 +516,14 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           {worlds.map(world=><option key={world.worldId} value={'world:'+world.worldId}>{world.title}</option>)}
         </select>
         {locked && <Status>{t('Stop this World before changing its extensions.')}</Status>}
+        {destinationEntry?.platformMismatch ? <div role="status"><PlatformNotice platforms={destinationEntry.platformMismatch}/></div>
+          : !destinationEntry&&<Status>{t('The saved configuration changed. Select the package again.')}</Status>}
         <footer>
           <Button onClick={()=>setDestination(null)}>{t('Cancel')}</Button>
-          <Button className="primary" disabled={busy||locked} onClick={()=>{
+          <Button className="primary" disabled={busy||locked||!destinationEntry?.compatible} onClick={()=>{
             setDestination(null);
             setDetail(null);
-            install(destination.artifact,destination.scope);
+            install(destination.artifact,destination.scope,destinationEntry!.row);
           }}>{t('Continue')}</Button>
         </footer>
       </>}

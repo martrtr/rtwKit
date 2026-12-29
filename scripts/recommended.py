@@ -28,6 +28,7 @@ def revision(directory):
 def package_index(artifacts):
     grants = dict(local["BASELINE"])
     packages = []
+    declarations = {}
     files = json.loads((artifacts / "sources.json").read_text())["artifacts"]
     for name, digest in sorted(files.items()):
         path = artifacts / name
@@ -37,6 +38,17 @@ def package_index(artifacts):
         if name != "TextRoleplay.rtw":
             manifest = local["package_manifest"](path)
             entry.update(id=manifest["id"], version=manifest["version"])
+            source = ROOT / "packages" / path.stem / "contracts.json"
+            expected = source.read_bytes() if source.is_file() else None
+            with zipfile.ZipFile(path) as archive:
+                try:
+                    declaration = archive.read("contracts.json")
+                except KeyError:
+                    declaration = None
+            if declaration != expected:
+                raise ValueError(f"contracts.json in {name} differs from its package source")
+            if declaration is not None:
+                declarations[digest] = json.loads(declaration)
             if path.stem in grants:
                 entry["runtime"] = grants.pop(path.stem)
                 if name == "web-runtime.rtw":
@@ -50,12 +62,23 @@ def package_index(artifacts):
     if grants or "TextRoleplay.rtw" not in files:
         raise ValueError("Incomplete kit")
     template = next(row for row in packages if row["file"] == "TextRoleplay.rtw")
+    verify_contracts(packages, declarations, "kit")
+    verify_contracts([row for row in packages if "runtime" in row], declarations, "General")
     template["hub"] = "martrtr/text-roleplay"
-    template["requires"] = verify_template(artifacts / template["file"], packages)
+    template["requires"] = verify_template(artifacts / template["file"], packages, declarations)
     return packages
 
 
-def verify_template(path, packages):
+def verify_contracts(packages, declarations, scope):
+    declared = [(row["file"], declarations[row["digest"]]) for row in packages if row["digest"] in declarations]
+    provided = {token for _, contracts in declared for token in contracts.get("provides", [])}
+    for name, contracts in declared:
+        missing = set(contracts.get("requires", [])) - provided
+        if missing:
+            raise ValueError(f"Missing contract providers in {scope} for {name}: {', '.join(sorted(missing))}")
+
+
+def verify_template(path, packages, declarations):
     """A cached template may be signed only alongside its exact inputs."""
     by_path = {"extensions/" + row["file"]: row for row in packages if "id" in row}
     with zipfile.ZipFile(path) as archive:
@@ -64,7 +87,9 @@ def verify_template(path, packages):
         embedded = {a["digest"] for a in doc["artifacts"]}
         if not expected or expected != embedded:
             raise ValueError("Incomplete template dependencies")
+        enabled = {c["artifact"] for c in doc["components"] if c["enabled"]}
         required = {}
+        world = []
         for art in doc["artifacts"]:
             row = by_path[art["path"]]
             with archive.open(art["path"]) as stream:
@@ -73,6 +98,9 @@ def verify_template(path, packages):
                 raise ValueError(f"Stale template dependency: {row['file']}")
             if "runtime" in row:
                 required[row["id"]] = digest
+            if digest in enabled:
+                world.append(row)
+        verify_contracts(world, declarations, "Text Roleplay")
     return required
 
 

@@ -1,29 +1,86 @@
-import {useState} from 'react';
-import {Button,Dialog,Status} from '@rintawa/ui';
+import {useMemo,useState} from 'react';
+import {Button,Dialog,Icon} from '@rintawa/ui';
 import {resolve,type Plan,type Provider} from './dependencies';
+import type {Selection} from './scope';
 import {t,useLocale} from './i18n';
+
+const errors={
+  missing:'No provider declared in the available builds. Check disabled extensions and the Hub.',
+  offline:'No local solution. The Hub catalog is unavailable.',
+  conflict:'These builds need the same installation slot.',
+  size:'Too many extensions for one installation.',
+  limit:'Search limit reached. Choose a provider to narrow the search.',
+};
 
 export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:string;accept:(providers:Provider[])=>void;close:()=>void}){
   const locale=useLocale();
   const [picks,setPicks]=useState(new Map<string,string>());
-  const steps=resolve(plan,picks);
-  const full=steps.length+plan.roots.length>64;
+  const steps=useMemo(()=>resolve(plan,picks),[plan,picks]);
+  const roots=new Set(plan.roots.map(c=>c.artifact.name));
+  function choose(index:number,digest:string){
+    const prefix=new Map(steps.slice(0,index).map(s=>[s.contract,s.selected!.artifact.digest]));
+    setPicks(prefix.set(steps[index].contract,digest));
+  }
   return <Dialog open title={t('Required extensions')} onClose={close}>
-    <p>{title} · {plan.roots.map(c=>c.artifact.name).join(', ')}</p>
-    {steps.map(({contract,options,selected})=><label className="dependency-choice" key={contract}>
-      <code>{contract}</code>
-      {selected?<select className="rtw-input" value={selected.artifact.digest}
-        onChange={e=>setPicks(new Map(picks).set(contract,e.target.value))}>
-        {options.map(({artifact,listing,cached})=><option key={artifact.digest} value={artifact.digest}>
-          {artifact.name} · {artifact.version} · {listing?.id??artifact.subject} · {artifact.digest.slice(7,15)}
-          {listing?.downloads!=null?' · ↓ '+listing.downloads.toLocaleString(locale):''}
-          {cached?' · '+t('Local library'):''}
-        </option>)}
-      </select>:<Status error>{t('No compatible provider. Check disabled extensions and the Hub.')}</Status>}
-    </label>)}
-    {full && <Status error>{t('Too many extensions for one installation.')}</Status>}
+    <section className="dependency-review">
+      <p className="dependency-scope"><span>{title}</span>{[...roots].join(', ')}</p>
+      {plan.separate&&<p>{t('Install the providers in General first, then retry the update.')}</p>}
+      <div className="orbit-group">
+        {steps.map(({contract,options,selected,problem},index)=>{
+          const consumers=[...plan.missing.get(contract)??[]].filter(name=>!roots.has(name));
+          const requiredBy=consumers.length>0&&<small>{t('Required by {names}',{names:consumers.join(', ')})}</small>;
+          if(!selected)return <div key={contract} className="orbit-row dependency-issue" role="alert">
+            <Icon name="info"/><div><code>{contract}</code>{requiredBy}<p>{t(errors[problem!])}</p></div>
+          </div>;
+          const {artifact,cached,listing}=selected;
+          const used=new Set(steps.slice(0,index).map(s=>s.selected!.artifact.subject));
+          const available=options.filter(p=>!used.has(p.artifact.subject));
+          return <div className="orbit-row dependency-choice" key={contract}>
+            <span className="orbit-tile"><Icon name={cached?'archive':'download'}/></span>
+            <div>
+              <strong>{artifact.name}</strong> <small>{artifact.version}</small>
+              <small>{cached?t('Local library'):listing?.id} · {artifact.digest.slice(7,15)}
+                {listing?.downloads!=null?' · ↓ '+listing.downloads.toLocaleString(locale):''}</small>
+              <code>{contract}</code>{requiredBy}
+            </div>
+            {available.length>1&&<>
+              <Icon name="chevron"/>
+              <select aria-label={contract} value={artifact.digest} onChange={e=>choose(index,e.target.value)}>
+                {available.map(({artifact,listing,cached})=><option key={artifact.digest} value={artifact.digest}>
+                  {artifact.name} · {artifact.version} · {listing?.id??artifact.subject} · {artifact.digest.slice(7,15)}
+                  {listing?.downloads!=null?' · ↓ '+listing.downloads.toLocaleString(locale):''}
+                  {cached?' · '+t('Local library'):''}
+                </option>)}
+              </select>
+            </>}
+          </div>;
+        })}
+      </div>
+    </section>
     <footer><Button onClick={close}>{t('Cancel')}</Button>
-      <Button className="primary" disabled={full||steps.some(s=>!s.selected)} onClick={()=>accept(steps.map(s=>s.selected!))}>{t('Review installation')}</Button>
+      <Button className="primary" disabled={steps.some(s=>!s.selected)} onClick={()=>accept(steps.map(s=>s.selected!))}>{t('Review installation')}</Button>
+    </footer>
+  </Dialog>;
+}
+
+export type Warning={selection:Selection;action:'enable'|'disable'|'delete';impact:[string,string[]][]};
+
+export function ActivationWarning({warning,blocked,accept,close}:{warning:Warning;blocked:boolean;accept:()=>void;close:()=>void}){
+  const {selection,action,impact}=warning;
+  return <Dialog open title={t(impact.length?'Missing contracts':action==='delete'?'Delete important extension':'Disable important extension')} onClose={close}>
+    <section className="dependency-review">
+      <h3>{selection.name}{selection.slot?' · '+selection.slot:''}</h3>
+      {!!impact.length&&<div className="orbit-group">{impact.map(([contract,names])=>
+        <div key={contract} className="orbit-row dependency-issue">
+          <Icon name="info"/><div><code>{contract}</code><p>{t('Required by {names}',{names:names.join(', ')})}</p></div>
+        </div>)}</div>}
+      {action!=='enable'&&!!selection.important?.length&&<>
+        <p>{t('Important: {names}.',{names:selection.important.map(role=>t(role)).join(', ')})}</p>
+        <p>{t('This can immediately interrupt Rintawa or make its browser interface unavailable. Recovery may require the CLI.')}</p>
+      </>}
+    </section>
+    <footer><Button onClick={close}>{t('Cancel')}</Button>
+      <Button className="danger" disabled={blocked} onClick={accept}>{t(action==='delete'?'Delete anyway':action==='disable'?'Disable anyway':'Enable anyway')}</Button>
     </footer>
   </Dialog>;
 }

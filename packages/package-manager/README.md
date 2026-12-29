@@ -21,6 +21,13 @@ is authenticated with a pinned Ed25519 key. Packages checks the signed
 sequence, page hashes, file sizes and SHA-256 before trusting a download.
 If a refresh fails, the last verified catalog stays visible for this session.
 
+Cards for other platforms show both the required and current platform.
+You can inspect these cards, but their download and install actions are unavailable.
+Choose **Provides** or **Requires** and enter an exact
+identifier such as `rintawa.character@2`. Select a contract on a card to find
+its consumers or providers. These links reflect declarations in the catalog.
+An extension without published metadata may still implement a contract.
+
 Local edits and Hub releases with the same extension manifest ID share a
 version picker. Open a Hub card to see other builds in the library. When the
 catalog is loaded, the package details also link back to matching Hub cards.
@@ -47,11 +54,16 @@ catalog to newer builds from listings you downloaded. Changes to the selected bu
 
 Extensions may declare exact versioned contracts in `contracts.json` at the
 archive root. For example, `{"provides":["example.story@1"],"requires":["rintawa.character@2"]}`.
-Packages checks the selected scope and proposed builds first. For missing
-contracts, review the suggested providers from the library and Hub, ranked
-by available GitHub request counts. Choose another provider if desired.
-All additional builds and permissions appear in one confirmation. A disabled
-copy stays disabled. Enable it separately to make its contracts available.
+Packages checks the selected scope and proposed builds together. It looks
+for a combination that covers their requirements and keeps contracts used by
+other enabled copies available. It tries providers from the library and Hub
+in order of available GitHub request counts. You can choose a different build.
+If the Hub is unavailable, a complete local set still works.
+
+Review the added builds and permissions before installing. A disabled copy
+stays disabled. When you enable, disable or remove an extension, Packages
+warns about missing contracts and names the affected extensions. Cancelling
+keeps the composition unchanged.
 
 GitHub reports download requests for the current file. Range requests can
 count more than once. A dash means no verified count is available.
@@ -106,8 +118,12 @@ shell then shows the exact changes. **Cancel** leaves the downloads in the
 library. **Switch version** saves the selection and approved grants together
 before startup. Stop a running World before switching its extensions.
 
-When updating shared providers in General, review the matching World instances
-in the same confirmation. **Sync shared extensions** also repairs an older
+When updating shared providers through **Extension updates** in General,
+review the matching World instances in the same confirmation. If new providers
+are required in General, install them first and repeat the update. Packages
+checks the proposed replacements in each affected World, including stopped
+Worlds. If a contract would be missing, it reports the World and the consumers.
+**Sync shared extensions** also repairs an older
 World when General is already current. Check the exact builds before accepting.
 Local Studio builds and ambiguous providers are excluded. An interrupted batch
 can leave earlier Worlds updated. Run the comparison again to see what remains.

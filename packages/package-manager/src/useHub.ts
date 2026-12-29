@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {Client} from '@rintawa/bridge';
 import type {DomainClient} from '@rintawa/domain';
-import {entries,readCatalog,type Listing,type Page,type Snapshot} from './hub';
+import {entries,matchesPlatform,readCatalog,type Listing,type Page,type Snapshot} from './hub';
 import type {Artifact} from './inventory';
 import type {Selection} from './scope';
 import {cacheRead,cacheWrite} from '@rintawa/ui/cache';
@@ -98,7 +98,7 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
     }
   }
   async function providers(){
-    if(!api)return [];
+    if(!api)return null;
     const status=()=>domainRead<State>(api,'hub-status');
     let current=await status();
     if(current.sequence==='0' && !current.checking){
@@ -110,9 +110,9 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
       await new Promise(resolve=>setTimeout(resolve,250));
       current=await status();
     }
-    if(current.sequence==='0')return [];
+    if(current.sequence==='0')return null;
     const next=await readCatalog(after=>domainRead<Page>(api,'hub-page',{sequence:current.sequence,after}));
-    return next.rows.filter(row=>row.platform==='any'||row.platform===next.platform);
+    return next.rows.filter(row=>matchesPlatform(row,next.platform));
   }
   return {detail,setDetail,items,count,error,busy,state,run,providers};
 }

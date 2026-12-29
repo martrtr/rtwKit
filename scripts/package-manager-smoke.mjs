@@ -66,19 +66,36 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await cdp.manageSection('Packages');let packages=await panel('.packages');
  await cdp.click('Allow access',packages);
  await cdp.waitText('Allow selected');
- assert.ok((await cdp.body()).includes('asset-read'));
- assert.ok((await cdp.body()).includes('composition-write'));
+ const requestedAccess=await cdp.evaluate(`Object.fromEntries(
+   [...document.querySelectorAll('dialog:modal .permission-summary')].map(list=>[
+     list.previousElementSibling?.textContent,[...list.children].map(row=>row.textContent)
+   ])
+ )`);
+ assert.ok(requestedAccess.ui?.includes('Read world assets'));
+ assert.ok(requestedAccess.backend?.includes('composition-write'));
  // Exercise current-scope consent for two different components in one dialog.
  await cdp.evaluate("document.querySelector('dialog:modal .permission-choice input').click()");
  await cdp.click('Allow selected');
- await cdp.waitText('Packages',packages);
+ await eventually(()=>cdp.evaluate('!!document.querySelector("input[type=file]:enabled")',packages),'manager ready after current-scope approval');
  checks.push('one current-scope decision admits backend and UI access from the package manager');
- await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',packages),'manager ready');
  assert.equal(await cdp.evaluate('!!document.querySelector(".packages")'),false);
  checks.push('Packages opens as an isolated Manage section');assert.equal(await cdp.evaluate('!!document.querySelector(".view-dialog-overlay")'),false);
  await cdp.setInput('input[aria-label="Search packages"]','Web UI',packages);
  const openFirst=context=>cdp.evaluate('document.querySelector(".library-rows [data-package-key]").click()',context,true);
  const closeDetails=context=>cdp.evaluate('document.querySelector("dialog:modal:has(.package-details) header button")?.click()',context,true);
+ const openPackage=(subject,context)=>eventually(()=>cdp.evaluate(`(()=>{
+   const row=document.querySelector(${JSON.stringify(`.library-rows [data-package-key="package:${subject}"]`)});
+   if(!row)return false;
+   if(row.getAttribute('aria-current')==='true'&&document.querySelector('dialog:modal .package-details'))return true;
+   row.click();
+   return false;
+ })()`,context,true),`details for ${subject}`);
+ const togglePackage=context=>eventually(()=>cdp.evaluate(`(()=>{
+   const enabled=document.querySelector('dialog:modal .package-details .manage-switch:enabled');
+   if(!enabled)return false;
+   enabled.click();
+   return true;
+ })()`,context,true),'package enable switch');
  await openFirst(packages);
  await eventually(()=>cdp.evaluate('document.querySelector(".package-details .orbit-row small")?.textContent.includes("Important")',packages),'important host shell role');
  for(const [action,dialog] of [['Disable','Disable important extension'],['Delete','Delete important extension']]){
@@ -195,10 +212,11 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  await choose(v2);await eventually(async()=>{
   const row=(await call({method:'selections',scopeId:'host'})).value.find(item=>item.subject==='rintawa.test.panel-probe');
   const live=(await rpc('ui.list')).find(view=>view.title==='Panel Probe'&&view.worldId===null);
-  return row?.digest===v2.digest&&row.instanceId===hostInstance&&live?.activation!==beforeUpgrade;
+  return row?.digest===v2.digest&&row.instanceId===hostInstance&&live?.restoreKey.instanceId===hostInstance&&live.activation!==beforeUpgrade;
  },'Host package switches exact builds live');
- await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);await idle();await eventually(async()=>!(await probeVisible()),'Host package stops without a restart');
- await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',packages,true);await idle();await eventually(probeVisible,'Host package restarts without a restart');
+ await openPackage(v2.subject,packages);
+ await togglePackage(packages);await idle();await eventually(async()=>!(await probeVisible()),'Host package stops without a restart');
+ await togglePackage(packages);await idle();await eventually(probeVisible,'Host package restarts without a restart');
  await cdp.click('Remove from scope',packages);await idle();await eventually(async()=>!(await probeVisible()),'Host package unloads without a restart');
  checks.push('independent Host package installs, switches exact build with stable instance, stops, restarts and unloads live');
  if(process.env.RTWKIT_LIFECYCLE_ONLY!=='1'){
@@ -279,30 +297,32 @@ with zipfile.ZipFile(sys.argv[1]) as source:
  assert.deepEqual(cdp.errors,[]);assert.deepEqual(cdp.resourceFailures,[]);
  if(process.env.RTWKIT_LIFECYCLE_ONLY!=='1')await cdp.manageSection('Packages');
  const selfPackages=process.env.RTWKIT_LIFECYCLE_ONLY==='1'?packages:await panel('.packages');
- await eventually(()=>cdp.evaluate('!document.querySelector("input[type=file]").disabled',selfPackages),'manager ready for self-disable');
+ await eventually(()=>cdp.evaluate('!!document.querySelector("input[type=file]:enabled")',selfPackages),'manager ready for self-disable');
  await cdp.setInput('input[aria-label="Search packages"]','Packages',selfPackages);
- await openFirst(selfPackages);
- await cdp.evaluate('document.querySelector(".package-details .manage-switch").click()',selfPackages,true);await cdp.waitText('Disable important extension',selfPackages);
+ await openPackage(manager,selfPackages);
+ await togglePackage(selfPackages);await cdp.waitText('Disable important extension',selfPackages);
  await cdp.click('Disable anyway',selfPackages);
  const managerVisible=async()=>((await rpc('ui.list')).some(view=>view.title==='Packages'&&view.worldId===null));
  await eventually(async()=>!(await managerVisible()),'Package Manager self-disable unloads its view',30000);
+ await eventually(async()=>!(await cdp.panelContexts('.packages')).length,'disabled Packages panel unmounts');
  cli('enable','rintawa.rtwkit.package-manager');
  await eventually(managerVisible,'CLI restores Package Manager live',30000);
  checks.push('Package Manager self-disable removes its live view; CLI enable restores it without Host restart');
 
+ await cdp.click('Worlds');
+ await eventually(()=>cdp.evaluate(`document.querySelector('.home-apps [aria-current="page"]')?.textContent==='Worlds'`),'left Manage');
+ await cdp.manageSection('Packages');
  const freshManager=async()=>{
   for(const context of await cdp.panelContexts('.packages')){
    if(context.id===selfPackages.id&&context.sessionId===selfPackages.sessionId)continue;
-   try{if(await cdp.evaluate('!document.querySelector("input[type=file]").disabled',context))return context;}catch{}
+   try{if(await cdp.evaluate('!!document.querySelector("input[type=file]:enabled")',context))return context;}catch{}
   }
   return null;
  };
- let restored;
- try{restored=await eventually(freshManager,'restored manager panel',20000);}
- catch{await cdp.click('Reopen view');restored=await eventually(freshManager,'reopened manager panel',20000);}
+ const restored=await eventually(freshManager,'restored manager panel',20000);
  await eventually(()=>cdp.evaluate('document.querySelectorAll(".library-rows [data-package-key]").length>0',restored),'restored manager has loaded its library');
  await cdp.setInput('input[aria-label="Search packages"]','Packages',restored);
- await openFirst(restored);
+ await openPackage(manager,restored);
  await cdp.click('Remove from scope',restored);await cdp.waitText('Delete important extension',restored);
  await cdp.click('Delete anyway',restored);
  await eventually(async()=>!(await managerVisible()),'Package Manager deletion unloads its view',30000);

@@ -11,7 +11,8 @@ const root=await mkdtemp(join(tmpdir(),'rtw-hub-'));
 const {core,home,cli,manager,runtime,install}=await installDesktop(root);
 install('settings-ui',{settings:['background-task'],appearance:['background-task']});
 const offline=process.argv.includes('--offline');
-const group=['character','narrator','chat','scenes','memory'];
+const group=['character','narrator','chat','scenes'];
+const subject=offline?'rintawa.rtwkit.narrator':'rintawa.rtwkit.memory';
 if(offline){
   for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
 }else {
@@ -50,8 +51,8 @@ try{
     await cdp.evaluate('document.querySelector(".packages>.manage-scope").click()',pm);
     await cdp.evaluate(`document.querySelector('.scope-panel [data-scope^="world:"]').click()`,pm);
     await eventually(()=>cdp.evaluate('document.querySelector(".packages>.manage-scope").dataset.local==="true"',pm),'World selected');
-    await cdp.waitText('Psychology',pm);
-    await cdp.setInput('.library-actions input','Psychology',pm);
+    await cdp.waitText('Narrator',pm);
+    await cdp.setInput('.library-actions input','Narrator',pm);
     await cdp.evaluate('document.querySelector(".library-rows [data-package-key]").click()',pm);
   }else await browse();
   const composition=()=>readFile(join(home,'worlds',world,'composition.toml'),'utf8');
@@ -64,8 +65,8 @@ try{
     }
     await eventually(async()=>await cdp.evaluate('!!document.querySelector(".dependency-choice")',pm) ||
       await cdp.evaluate('!!document.querySelector(".update-consent")'),'dependency or access review',30000);
-    const dependencies=await cdp.evaluate('document.querySelectorAll(".dependency-choice select").length',pm);
-    if(offline)assert.equal(dependencies,4);
+    const dependencies=await cdp.evaluate('document.querySelectorAll(".dependency-choice").length',pm);
+    if(offline)assert.equal(dependencies,group.length-1);
     if(dependencies)await cdp.click('Review installation',pm);
     await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'permission review',90000);
     assert.equal(await cdp.evaluate('document.querySelectorAll(".update-consent section").length'),dependencies+1);
@@ -74,15 +75,30 @@ try{
   assert.ok((await cdp.body()).includes(world));
   assert.equal(await cdp.evaluate('document.querySelector(".update-consent + footer .primary").disabled'),true);
   await cdp.click('Cancel');
-  assert.doesNotMatch(await composition(),/rintawa\.rtwkit\.memory/);
+  assert.ok(!(await composition()).includes(subject));
   await review();
   await cdp.evaluate('document.querySelector(".update-consent > label input").click()');
   await cdp.click('Install');
-  await eventually(async()=>/rintawa\.rtwkit\.memory/.test(await composition()),'World selection',30000);
+  await eventually(async()=>(await composition()).includes(subject),'World selection',30000);
   assert.match(await composition(),/background-task/);
-  assert.doesNotMatch(await readFile(profile,'utf8'),/rintawa\.rtwkit\.memory/);
-  if(offline)for(const slug of group)assert.ok((await composition()).includes('rintawa.rtwkit.'+slug));
-  console.log(offline?'Local dependencies, cancellation and scoped group installation OK':
+  assert.ok(!(await readFile(profile,'utf8')).includes(subject));
+  if(offline){
+    const installed=await composition();
+    for(const slug of group)assert.ok(installed.includes('rintawa.rtwkit.'+slug));
+    await eventually(()=>cdp.evaluate(`(()=>{
+      const row=document.querySelector('.library-rows [data-package-key="package:rintawa.rtwkit.character"]');
+      if(!row?.textContent.includes('Enabled')||document.querySelector('dialog:modal,.packages-status .working'))return false;
+      row.click();return true;
+    })()`,pm,true),'installed provider');
+    await cdp.click('Remove from scope',pm);
+    await cdp.waitText('Missing contracts',pm);
+    const impact=await cdp.evaluate('document.querySelector("dialog:modal .dependency-issue")?.innerText',pm);
+    assert.match(impact,/rintawa\.character@2/);
+    assert.match(impact,/Required by Narrator/);
+    await cdp.click('Cancel',pm);
+    assert.equal(await composition(),installed);
+  }
+  console.log(offline?'Local dependencies, scoped group installation and cancelled removal of a required provider OK':
     'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');
 }catch(error){
   if(cdp){

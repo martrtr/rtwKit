@@ -3,10 +3,12 @@ import type {Listing} from './hub';
 import type {Selection} from './scope';
 
 export type Contracts={provides:string[];requires:string[]};
-export type Choice={artifact:Artifact;replacing?:Selection};
+export type Choice={artifact:Artifact;replacing?:Selection;declared?:Partial<Contracts>};
 export type Provider={artifact:Artifact;contracts:Contracts;listing?:Listing;cached:boolean};
-export type Plan={roots:Choice[];reserved:Set<string>;provided:Set<string>;needs:string[];providers:Provider[]};
-type Step={contract:string;options:Provider[];selected?:Provider};
+type Read=(digest:string)=>Promise<Contracts>;
+type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
+export type Plan=Requirements & {roots:Choice[];providers:Provider[];offline:boolean;separate:boolean};
+type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
 
 export function contracts(input:Partial<Contracts>):Contracts {
   const {provides=[],requires=[]}=input;
@@ -18,73 +20,128 @@ export function contracts(input:Partial<Contracts>):Contracts {
   return {provides,requires};
 }
 
-export function resolve(plan:Plan,picks:Map<string,string>) {
-  const provided=new Set(plan.provided),reserved=new Set(plan.reserved);
-  const needs=new Set(plan.needs),steps:Step[]=[];
-  // Remove providers with impossible prerequisites before comparing popularity.
-  // Repeat for transitives. Mutually dependent providers may be installed together.
-  let ranked=plan.providers;
-  for(;;){
-    const available=new Set([...provided,...ranked.flatMap(p=>p.contracts.provides)]);
-    const viable=ranked.filter(p=>p.contracts.requires.every(id=>available.has(id)));
-    if(viable.length===ranked.length)break;
-    ranked=viable;
-  }
-  ranked=[...ranked].sort((a,b)=>
+export function currentSelection(previous:Selection,installed:Selection[]){
+  return installed.find(s=>s.scopeId===previous.scopeId && s.instanceId===previous.instanceId &&
+    s.subject===previous.subject && s.slot===previous.slot && s.digest===previous.digest && s.enabled===previous.enabled);
+}
+
+export function resolve(plan:Plan,picks:Map<string,string>):Step[] {
+  const ranked=[...plan.providers].sort((a,b)=>
     (b.listing?.downloads??-1)-(a.listing?.downloads??-1)||Number(b.cached)-Number(a.cached)||
     (a.listing?.id??a.artifact.digest).localeCompare(b.listing?.id??b.artifact.digest,'en'));
-  for(const contract of needs){
-    if(provided.has(contract))continue;
-    const options=ranked.filter(p=>!reserved.has(p.artifact.subject!) && p.contracts.provides.includes(contract));
-    const selected=options.find(p=>p.artifact.digest===picks.get(contract))??options[0];
-    steps.push({contract,options,selected});
-    if(!selected)continue;
-    reserved.add(selected.artifact.subject!);
-    selected.contracts.provides.forEach(id=>provided.add(id));
-    selected.contracts.requires.forEach(id=>needs.add(id));
-    if(steps.length+plan.roots.length>64)break;
+  const offers=new Map<string,Provider[]>();
+  for(const provider of ranked)for(const id of provider.contracts.provides){
+    const rows=offers.get(id)??[];
+    rows.push(provider);
+    offers.set(id,rows);
   }
-  return steps;
+
+  // Popularity orders alternatives. Two implicit installs cannot occupy the
+  // same subject's default slot. Bound the search even for a hostile catalog.
+  const reserved=new Set<string>(),path:Step[]=[];
+  let budget=4096;
+  function search(needs:Set<string>,provided:Set<string>):Step[] {
+    const contract=[...needs].find(id=>!offers.has(id))??needs.values().next().value;
+    if(!contract)return path.slice();
+    const options=offers.get(contract)??[],pick=picks.get(contract);
+    const blocked=(problem:Step['problem'])=>[...path,{contract,options,problem}];
+    if(path.length+(plan.separate?0:plan.roots.length)>=64)return blocked('size');
+    if(!options.length)return blocked(plan.offline?'offline':'missing');
+    let failure:Step[]|undefined;
+    for(const selected of options){
+      if(pick!==undefined && pick!==selected.artifact.digest)continue;
+      if(--budget<0){
+        // Keep the attempted choices editable so the user can narrow the search.
+        if(!failure)return blocked('limit');
+        failure.at(-1)!.problem='limit';
+        return failure;
+      }
+      const subject=selected.artifact.subject!;
+      if(reserved.has(subject))continue;
+      const available=new Set([...provided,...selected.contracts.provides]);
+      const pending=new Set([...needs,...selected.contracts.requires].filter(id=>!available.has(id)));
+      reserved.add(subject);
+      path.push({contract,options,selected});
+      const result=search(pending,available);
+      path.pop();
+      reserved.delete(subject);
+      if(!result.at(-1)?.problem||budget<0)return result;
+      failure??=result;
+    }
+    return failure??blocked(plan.offline?'offline':'conflict');
+  }
+  return search(new Set(plan.missing.keys()),plan.provided);
+}
+
+// An invalid, unrelated archive is never a provider and cannot veto an install.
+async function candidate(read:Read,digest:string){
+  try{return await read(digest);}
+  catch(error){
+    if(error instanceof Error && error.message==='invalid-contracts')return null;
+    throw error;
+  }
+}
+
+// Only compare enabled copies inside one scope. Protect satisfied requirements
+// of retained consumers without imposing repairs for unrelated existing gaps.
+export async function requirements(changes:(Choice|{replacing:Selection;artifact?:never})[],
+  installed:Selection[],read:Read,separate=false):Promise<Requirements>{
+  const provided=new Set<string>(),added=new Set<string>(),removed=new Set<string>(),replaced=new Set<string>();
+  const missing=new Map<string,Set<string>>();
+  function require(id:string,name:string){
+    const names=missing.get(id)??new Set<string>();
+    names.add(name);
+    missing.set(id,names);
+  }
+  for(const {artifact,replacing} of changes){
+    if(replacing?.enabled===false || (artifact && replacing?.digest===artifact.digest))continue;
+    if(replacing){
+      replaced.add(replacing.instanceId);
+      (await candidate(read,replacing.digest))?.provides.forEach(id=>removed.add(id));
+    }
+    if(artifact){
+      const row=await read(artifact.digest);
+      row.provides.forEach(id=>added.add(id));
+      row.requires.forEach(id=>require(id,artifact.name));
+    }
+  }
+  if([...removed,...missing.keys()].some(id=>!added.has(id))){
+    for(const s of installed){
+      if(!s.enabled||replaced.has(s.instanceId))continue;
+      const row=await candidate(read,s.digest);
+      row?.provides.forEach(id=>provided.add(id));
+      for(const id of row?.requires??[])if(removed.has(id))require(id,s.slot?s.name+' · '+s.slot:s.name);
+    }
+  }
+  for(const id of added){
+    missing.delete(id);
+    // Separately installed providers must work both before and after the update.
+    if(!separate||removed.has(id))provided.add(id);
+  }
+  for(const id of provided)missing.delete(id);
+  return {provided,missing};
 }
 
 export async function prepare(roots:Choice[],installed:Selection[],library:Map<string,Artifact>,
-  read:(digest:string)=>Promise<Contracts>,catalog:()=>Promise<Listing[]>):Promise<Plan|null>{
-  const provided=new Set<string>(),needs:string[]=[];
-  const reserved=new Set(installed.map(s=>s.subject));
-  for(const {artifact,replacing} of roots){
-    reserved.add(artifact.subject!);
-    if(replacing?.enabled===false || replacing?.digest===artifact.digest)continue;
-    const row=await read(artifact.digest);
-    row.provides.forEach(id=>provided.add(id));
-    needs.push(...row.requires);
-  }
-  if(needs.every(id=>provided.has(id)))return null;
-  // A malformed unrelated archive cannot veto a valid installation.
-  async function candidate(digest:string){
-    try{return await read(digest);}
-    catch(error){
-      if(error instanceof Error && error.message==='invalid-contracts')return null;
-      throw error;
-    }
-  }
-  for(const s of installed){
-    if(!s.enabled || roots.some(c=>c.replacing?.instanceId===s.instanceId))continue;
-    (await candidate(s.digest))?.provides.forEach(id=>provided.add(id));
-    if(needs.every(id=>provided.has(id)))return null;
-  }
+  read:Read,catalog:()=>Promise<Listing[]|null>,separate=false):Promise<Plan|null>{
+  const scope=await requirements(roots,installed,read,separate);
+  if(!scope.missing.size)return null;
+  const reserved=new Set([...installed.map(s=>s.subject),...roots.map(c=>c.artifact.subject)]);
   const providers=new Map<string,Provider>();
   for(const artifact of library.values()){
-    if(!artifact.subject || artifact.error || reserved.has(artifact.subject))continue;
-    const info=await candidate(artifact.digest);
+    if(artifact.content!=='rintawa.extension@1' || !artifact.subject || artifact.error || reserved.has(artifact.subject))continue;
+    const info=await candidate(read,artifact.digest);
     if(info?.provides.length)providers.set(artifact.digest,{artifact,contracts:info,cached:true});
   }
-  for(const listing of await catalog()){
+  // A failed or superseded catalog read cannot invalidate a complete local plan.
+  const listings=await catalog().catch(()=>null);
+  for(const listing of listings??[]){
     const {file:{digest},card:{name,version},content,subject}=listing;
-    if(!subject || reserved.has(subject) || !listing.contracts?.provides?.length)continue;
+    if(content!=='rintawa.extension@1' || !subject || reserved.has(subject) || !listing.contracts?.provides?.length)continue;
     const local=providers.get(digest);
     if(local){local.listing=listing;continue;}
     if(library.has(digest))continue;
     providers.set(digest,{artifact:{digest,content,subject,name,version},contracts:contracts(listing.contracts),listing,cached:false});
   }
-  return {roots,provided,needs,reserved,providers:[...providers.values()]};
+  return {...scope,roots,separate,offline:listings===null,providers:[...providers.values()]};
 }

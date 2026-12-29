@@ -10,6 +10,11 @@ export type Listing = {
 };
 export type Snapshot = { rows:Listing[]; platform:string };
 export type Page = Snapshot & { next:string|null };
+export type ContractDirection = 'provides'|'requires';
+
+export function matchesPlatform(row:Listing,platform:string) {
+  return row.platform==='any'||row.platform===platform;
+}
 
 export async function readCatalog(read:(after:string|null)=>Promise<Page>):Promise<Snapshot> {
   const rows:Listing[]=[];
@@ -36,7 +41,8 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
   }
   return snapshot.rows.map(row=>{
     const {subject,content,file,platform}=row;
-    const compatible=platform==='any' || platform===snapshot.platform;
+    const compatible=matchesPlatform(row,snapshot.platform);
+    const platformMismatch=compatible?null:{required:platform,current:snapshot.platform};
     const local=library.get(file.digest);
     const cached=local && !local.error && local.content===content && (!subject ||
         (local.subject===subject && local.version===row.card.version)) ? local : null;
@@ -49,13 +55,18 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
       : origins.has(row.id) && !cached);
     // Identity groups builds for browsing only. It never grants a receipt.
     const builds=subject && content==='rintawa.extension@1' ? versions.get(subject)??[] : [];
-    return {row,compatible,cached,installed,active,update,ambiguous,builds};
+    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds};
   });
 }
 export type Entry=ReturnType<typeof entries>[number];
 
-export function matches({row}:Entry,search:string) {
+export function matches({row}:Entry,search:string,direction:ContractDirection|''='') {
+  const query=search.trim();
+  if(direction){
+    const declared=row.contracts?.[direction];
+    return query?declared?.includes(query)===true:!!declared?.length;
+  }
   const haystack=[row.id,row.subject??'',row.card.name,row.card.summary,row.card.version,row.content,...row.card.tags]
     .join(' ').toLowerCase();
-  return search.toLowerCase().trim().split(/\s+/).every(word=>haystack.includes(word));
+  return query.toLowerCase().split(/\s+/).every(word=>haystack.includes(word));
 }

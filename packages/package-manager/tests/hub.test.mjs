@@ -24,6 +24,23 @@ test('only an exact receipt links a selected extension to Hub updates',()=>{
   assert.equal(matches(entry(local),'test absent'),false);
 });
 
+test('other platforms remain discoverable even for a cached build',()=>{
+  const foreign={...row,platform:'windows-x86_64'};
+  const current={...row,id:'author/current',platform:snapshot.platform};
+  const cached={...local,digest:foreign.file.digest,hubId:foreign.id};
+  const installed={...local,hubId:foreign.id};
+  const result=entries({...snapshot,rows:[foreign,current]},new Map([[cached.digest,cached],[installed.digest,installed]]),[old]);
+  assert.equal(result.length,2);
+  assert.equal(result[0].cached,cached);
+  assert.equal(result[0].compatible,false);
+  assert.equal(result[0].update,false);
+  assert.deepEqual(result[0].platformMismatch,{required:'windows-x86_64',current:'linux-x86_64'});
+  assert.equal(matches(result[0],'test'),true);
+  assert.equal(result[1].compatible,true);
+  assert.equal(result[1].platformMismatch,null);
+  assert.equal(entries(snapshot,new Map(),[])[0].compatible,true);
+});
+
 test('custom data stays in the library and never picks an extension',()=>{
   const custom={...row,content:'example.story@1',subject:null};
   const library=new Map([['old',{...local,hubId:row.id,content:custom.content,subject:null}]]);
@@ -57,6 +74,26 @@ test('a World update preserves the unique named copy and never guesses among mul
 const provider=(id,downloads,provides,requires=[])=>({
   ...row,id,subject:id.replace('/','.'),file:{...row.file,digest:id},downloads,contracts:{provides,requires},
 });
+
+test('contract search matches exact declarations in the selected direction',()=>{
+  const rows=[
+    provider('team/actor',1,['actor@2']),
+    provider('team/fork',null,['actor@2']),
+    provider('team/next',5,['actor@20']),
+    {...provider('team/consumer',0,[],['actor@2']),platform:'windows-x86_64'},
+    provider('team/empty',null,[]),
+    row,
+  ];
+  const result=entries({...snapshot,rows},new Map(),[]);
+  const find=(query,direction)=>result.filter(item=>matches(item,query,direction)).map(item=>item.row.id);
+  assert.deepEqual(find(' actor@2 ','provides'),['team/actor','team/fork']);
+  assert.deepEqual(find('actor@2','requires'),['team/consumer']);
+  assert.deepEqual(find('Actor@2','provides'),[]);
+  assert.deepEqual(find('actor','provides'),[]);
+  assert.deepEqual(find('','provides'),['team/actor','team/fork','team/next']);
+  assert.deepEqual(find('','requires'),['team/consumer']);
+});
+
 const choice={artifact:{...local,digest:'root'}};
 const required=async()=>contracts({requires:['actor@2']});
 test('rank exact providers by requests, permit override and close transitive cycles once',async()=>{

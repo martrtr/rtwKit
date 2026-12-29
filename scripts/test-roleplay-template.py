@@ -71,6 +71,53 @@ class RoleplayTemplateTest(unittest.TestCase):
         self.assertEqual(values["rintawa.translation.admission@1"]["entries"], [
             {"subject": {"instanceId": "narrator", "componentId": "ui"}, "operations": ["begin-translate"]}])
 
+    def test_recommended_contracts_match_sources_and_active_compositions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline = {"reader": {}, "provider": {}}
+            artifacts = {}
+            for slug, declaration in (
+                ("reader", {"requires": ["example@2"]}),
+                ("provider", {"provides": ["example@2"]}),
+                ("older", {"provides": ["example@1"]}),
+            ):
+                path = root / "packages" / slug / "contracts.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(declaration))
+                package = root / f"{slug}.rtw"
+                with zipfile.ZipFile(package, "w") as archive:
+                    archive.writestr("rtw.toml", 'content = "rintawa.extension@1"\nentry = "manifest.toml"')
+                    archive.writestr("manifest.toml", f'id = "{slug}"\nversion = "1.0.0"\ncomponents = []')
+                    archive.write(path, "contracts.json")
+                artifacts[package.name] = recommended.local["digest"](package)
+
+            def write_template(provider_enabled):
+                components = [dict(artifact=digest, enabled=name != "provider.rtw" or provider_enabled)
+                              for name, digest in artifacts.items()]
+                packages = [dict(path=f"extensions/{name}", digest=digest)
+                            for name, digest in artifacts.items()]
+                path = root / "TextRoleplay.rtw"
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("template.json", json.dumps(dict(components=components, hostRequirements=[], artifacts=packages)))
+                    for row in packages:
+                        archive.write(root / Path(row["path"]).name, row["path"])
+                indexed = artifacts | {path.name: recommended.local["digest"](path)}
+                (root / "sources.json").write_text(json.dumps(dict(artifacts=indexed)))
+
+            with patch.object(recommended, "ROOT", root), patch.dict(recommended.local, {"BASELINE": baseline}):
+                write_template(True)
+                self.assertEqual(len(recommended.package_index(root)), 4)
+                write_template(False)
+                with self.assertRaisesRegex(ValueError, r"Text Roleplay for reader\.rtw: example@2"):
+                    recommended.package_index(root)
+                write_template(True)
+                del baseline["provider"]
+                with self.assertRaisesRegex(ValueError, r"General for reader\.rtw: example@2"):
+                    recommended.package_index(root)
+                (root / "packages/provider/contracts.json").write_text('{"provides": ["example@3"]}')
+                with self.assertRaisesRegex(ValueError, r"contracts\.json in provider\.rtw differs"):
+                    recommended.package_index(root)
+
     def test_native_composition_and_seed(self):
         names = template.SOURCES + tuple(
             (slug, f"rintawa.rtwkit.{slug}")
@@ -107,14 +154,14 @@ class RoleplayTemplateTest(unittest.TestCase):
                     for slug, subject in names]
             shared = next(row for row in rows if row["file"] == "translator.rtw")
             shared["runtime"] = {}
-            self.assertEqual(recommended.verify_template(artifacts / "TextRoleplay.rtw", rows),
+            self.assertEqual(recommended.verify_template(artifacts / "TextRoleplay.rtw", rows, {}),
                              {shared["id"]: shared["digest"]})
             for row in rows:
                 with self.subTest(stale=row["file"]):
                     original = row["digest"]
                     row["digest"] = "sha256:" + "0" * 64
                     with self.assertRaisesRegex(ValueError, "Stale template dependency"):
-                        recommended.verify_template(artifacts / "TextRoleplay.rtw", rows)
+                        recommended.verify_template(artifacts / "TextRoleplay.rtw", rows, {})
                     row["digest"] = original
 
         self.assertEqual(document["entry"], {"slot": "narrator", "componentId": "ui"})

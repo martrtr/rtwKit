@@ -1,5 +1,5 @@
-import {contracts,prepare,type Choice,type Plan,type Provider} from './dependencies';
-import {DependencyReview} from './DependencyReview';
+import {contracts,currentSelection,prepare,requirements,type Choice,type Contracts,type Plan,type Provider} from './dependencies';
+import {ActivationWarning,DependencyReview,type Warning} from './DependencyReview';
 import {Hub,CatalogSource} from './Hub';
 import {useHub} from './useHub';
 import { useExtensionUpdates } from './ExtensionUpdates';
@@ -23,7 +23,19 @@ import './style.css';
 
 type Row = {key:string;artifact:Artifact;versions:Artifact[];selection?:Selection};
 
-type Warning = {selection:Selection;action:'disable'|'delete'};
+type Source='hub'|'sync'|'kit';
+const stale='The saved configuration changed. Select the package again.';
+function describeMissing(missing:Plan['missing']){
+ return [...missing].map(([id,names])=>id+' ('+[...names].join(', ')+')').join(', ');
+}
+function readContracts(api:DomainClient){
+ // A shared update can touch the same immutable archive in many Worlds.
+ const cache=new Map<string,Contracts>();
+ return async(digest:string)=>{
+  if(!cache.has(digest))cache.set(digest,contracts(await domainRead(api,'contracts',{digest})));
+  return cache.get(digest)!;
+ };
+}
 type Grant = {instanceId:string;componentId:string;granted:string[]};
 type Info = {subject:string;version:string;components:{componentId:string;requested:string[]}[]};
 type Requirement = {artifact:string;target:string;componentId:string};
@@ -101,7 +113,7 @@ function Packages({hubView}:{hubView:boolean}){
  const [scopePending,setScopePending]=useState(true),[libraryReady,setLibraryReady]=useState(false),[libraryError,setLibraryError]=useState(''),[warning,setWarning]=useState<Warning|null>(null);
  const [channel,setChannel]=useState('dev');
  const [applicationUpdate,setApplicationUpdate]=useState(false);
- const [plan,setPlan]=useState<{scope:string;value:Plan}|null>(null);
+ const [plan,setPlan]=useState<{scope:string;value:Plan;source?:Source}|null>(null);
  const [deleting,setDeleting]=useState<Artifact|null>(null);
  const [baselineStatus,setBaselineStatus]=useState<BaselineStatus|null>(null);
  const [search,setSearch]=useState(''),[selectedKey,setSelectedKey]=useState<string|null>(null),[chosenVersion,setChosenVersion]=useState<string|null>(null);
@@ -255,61 +267,87 @@ function Packages({hubView}:{hubView:boolean}){
   event.preventDefault();const target=rows[event.key==='Home'?0:event.key==='End'?rows.length-1:Math.max(0,Math.min(rows.length-1,index+(event.key==='ArrowUp'?-1:1)))];
   if(target){selectRow(target.key);rowElements.current.get(target.key)?.focus();}
  };
- const mutate=async(method:string,args:Record<string,unknown>,label:string)=>{
+ const mutate=async(method:string,args:Record<string,unknown>,label:string,check?:()=>Promise<boolean>)=>{
   if(operation.current||!ready)return;
   const savedLabel=label;
   generation.current++;operation.current=true;setBusy(true);setError('');setNotice('');let saved=false;
   try{
+   if(check){
+    try{if(!await check()||!mounted.current)return;}
+    catch(failure){if(mounted.current)setError(message(failure));return;}
+   }
    await domain.current!.request(method,args);saved=true;
    if(!mounted.current)return;
    setNotice(savedLabel);setReady(false);await reconcile();
   }catch(failure){if(mounted.current){setError(message(failure));if(!saved){setUnknown(true);setReady(false);setNotice('Checking the saved configuration…');void reconcile().catch(()=>{});}else {setReady(false);setNotice(savedLabel);}}}
   finally{operation.current=false;if(mounted.current)setBusy(false);}
  };
- const changeActivation=(selection:Selection,action:'enable'|'disable'|'delete',confirmed=false)=>{
+ const changeActivation=(selection:Selection,action:Warning['action'],confirmed?:Warning)=>{
   if(changesBlocked)return;
-  if(scope==='host'&&action!=='enable'&&selection.important?.length&&!confirmed){setWarning({selection,action});return;}
+  const check=async()=>{
+   const api=domain.current!;
+   const installed=await domainRead<Selection[]>(api,'selections',{scopeId:scope});
+   const current=currentSelection(selection,installed);
+   if(!current)throw Error(t(stale));
+   const change=action==='enable'?{artifact:fromSelection(current)}:{replacing:current};
+   const {missing}=await requirements([change],installed,readContracts(api));
+   const impact:[string,string[]][]=[...missing].map(([id,names])=>[id,[...names]]);
+   const important=scope==='host' && action!=='enable' && current.important?.length;
+   if((impact.length||important) && (!confirmed||JSON.stringify(confirmed.impact)!==JSON.stringify(impact)||
+     JSON.stringify(confirmed.selection.important)!==JSON.stringify(current.important))){
+    setWarning({selection:current,action,impact});return false;
+   }
+   return true;
+  };
   const args={scopeId:scope,subject:selection.subject,slot:selection.slot};
-  if(action==='delete')void mutate('remove',args,t('{name} removed from {scope}. Its data and archive are kept.',{name:selection.name,scope:scopeTitle}));
-  else void mutate('set-enabled',{...args,enabled:action==='enable'},t(action==='enable'?'{name} enabled.':'{name} disabled.',{name:selection.name}));
+  if(action==='delete')void mutate('remove',args,t('{name} removed from {scope}. Its data and archive are kept.',{name:selection.name,scope:scopeTitle}),check);
+  else void mutate('set-enabled',{...args,enabled:action==='enable'},t(action==='enable'?'{name} enabled.':'{name} disabled.',{name:selection.name}),check);
  };
  const acceptWarning=()=>{
   if(!warning||changesBlocked)return;
-  const selection=selections.find(item=>item.instanceId===warning.selection.instanceId&&item.digest===warning.selection.digest&&item.enabled===warning.selection.enabled);
   setWarning(null);
-  if(!selection||scope!=='host'){setError('The saved configuration changed. Select the package again.');return;}
-  changeActivation(selection,warning.action,true);
+  changeActivation(warning.selection,warning.action,warning);
  };
- const review=async(choices:Choice[],target=scope,approved?:Provider[],source?:'hub'|'sync'|'kit')=>{
+ const review=async(choices:Choice[],target=scope,approved?:Provider[],source?:Source)=>{
   const sync=source==='sync',fromHub=source==='hub';
-  if((!choices.length && !sync) || !ready || worldCopy)return;
-  const world=worlds.find(item=>'world:'+item.worldId===target);
-  if(target!=='host' && (!world || world.active || world.pendingActive!==null)){
-   setError(t('Stop this World before changing its extensions.'));
-   return;
-  }
+  if((!choices.length && !sync && !approved?.length) || !ready || worldCopy)return;
   await read(async()=>{
    const api=domain.current!;
-   const metadata=async(digest:string)=>contracts(await domainRead(api,'contracts',{digest}));
-   if(!approved && !sync){
-    const selected=fromHub?await domainRead<Selection[]>(api,'selections',{scopeId:target}):selections;
-    if(fromHub){
-     const artifact=choices[0].artifact;
-     const copies=selected.filter(item=>item.subject===artifact.subject);
-     const replacing=copies.find(item=>item.slot===null)??(copies.length===1?copies[0]:undefined);
-     if(copies.length>1&&!replacing)throw Error(t('Select the installed instance to switch its version.'));
-     if(replacing?.digest===artifact.digest){setNotice(t('This build is already installed.'));return;}
-     choices=[{artifact,replacing}];
-    }
-    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers);
-    if(value){setPlan({scope:target,value});return;}
-   }else if(approved){
-    for(const {artifact,listing,cached,contracts:expected} of approved){
+   const metadata=readContracts(api);
+   if(approved){
+    for(const {listing,cached} of approved){
      if(!cached && (!listing || !await hub.run(listing)))throw Error(t('Download failed'));
-     const actual=await metadata(artifact.digest);
-     if(JSON.stringify(expected)!==JSON.stringify(actual))throw Error(t('Mismatched build'));
     }
-    choices=[...choices,...approved.map(({artifact})=>({artifact}))];
+    choices=[...choices,...approved.map(({artifact,contracts:declared})=>({artifact,declared}))];
+   }
+   for(const {artifact,declared} of choices)if(declared&&
+    JSON.stringify(contracts(declared))!==JSON.stringify(await metadata(artifact.digest)))throw Error(t('Mismatched build'));
+   const {worlds}=await domainRead<{worlds:World[]}>(api,'describe');
+   const world=worlds.find(item=>'world:'+item.worldId===target);
+   if(target!=='host' && (!world || world.active || world.pendingActive!==null))
+    throw Error(t('Stop this World before changing its extensions.'));
+   const selected=await domainRead<Selection[]>(api,'selections',{scopeId:target});
+   if(fromHub&&!approved){
+    const artifact=choices[0].artifact;
+    const copies=selected.filter(item=>item.subject===artifact.subject);
+    const replacing=copies.find(item=>item.slot===null)??(copies.length===1?copies[0]:undefined);
+    if(copies.length>1&&!replacing)throw Error(t('Select the installed instance to switch its version.'));
+    if(replacing?.digest===artifact.digest){setNotice(t('This build is already installed.'));return;}
+    choices=[{...choices[0],replacing}];
+   }
+   if(choices.some(({artifact,replacing})=>replacing?!currentSelection(replacing,selected):
+     selected.some(s=>s.subject===artifact.subject&&(fromHub||s.slot===null))))throw Error(t(stale));
+   // Shell accepts replacements only in a coordinated multi-scope update.
+   const separate=source==='kit' && target==='host' && worlds.length>0;
+   if(choices.length>64)throw Error(t('Too many extensions for one installation.'));
+   if(approved){
+    if(separate)throw Error(t(stale));
+    if(approved.some(p=>selected.some(s=>s.subject===p.artifact.subject)))throw Error(t(stale));
+    const {missing}=await requirements(choices,selected,metadata);
+    if(missing.size)throw Error(t('Missing contracts')+' · '+describeMissing(missing));
+   }else if(!sync){
+    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate);
+    if(value){setPlan({scope:target,value,source});return;}
    }
    const infos=new Map<string,Info>();
    const inspectBuild=async(digest:string)=>{
@@ -333,9 +371,9 @@ function Packages({hubView}:{hubView:boolean}){
    if(choices.length)groups.push(await group(target,choices));
    const align=target==='host' && (sync || source==='kit');
    if(align && worlds.length){
-    const general=await domainRead<Selection[]>(api,'selections',{scopeId:'host'});
+    const general=selected;
     const local=await readLocalBuilds(undefined,general)??{};
-    const candidates=sync?general.filter(s=>s.enabled).map(fromSelection):choices.map(c=>c.artifact);
+    const candidates=sync?general.filter(s=>s.enabled).map(fromSelection):choices.filter(c=>c.replacing?.enabled).map(c=>c.artifact);
     const shared=[];
     for(const candidate of candidates){
      const info=await inspectBuild(candidate.digest);
@@ -345,7 +383,10 @@ function Packages({hubView}:{hubView:boolean}){
      const scopeId='world:'+world.worldId;
      const installed=await domainRead<Selection[]>(api,'selections',{scopeId});
      const changes=sharedReplacements(general,installed,shared,local);
-     if(changes.length)groups.push(await group(scopeId,changes));
+     if(!changes.length)continue;
+     const {missing}=await requirements(changes,installed,metadata);
+     if(missing.size)throw Error(world.title+' · '+t('Missing contracts')+' · '+describeMissing(missing));
+     groups.push(await group(scopeId,changes));
     }
    }
    if(!groups.length){setNotice(t('No changes for installed rtwKit extensions.'));return;}
@@ -480,7 +521,7 @@ function Packages({hubView}:{hubView:boolean}){
     (worldCopy?<div className="packages-empty"><p>{t('Open Hub in General.')}</p></div>:
     domain.current && bridge.current && <Hub client={bridge.current} api={domain.current} hub={hub} scope={scope} worlds={worlds} disabled={busy||unknown||!ready}
       remove={setDeleting} createWorld={createWorld}
-      install={(artifact,target)=>void review([{artifact}],target,undefined,'hub')}
+      install={(artifact,target,row)=>void review([{artifact,declared:row.contracts}],target,undefined,'hub')}
       library={showInLibrary}/>)
     :<>
      {!worldCopy&&<Dialog open={picker} title={t('Installation targets')} onClose={()=>setPicker(false)}>
@@ -569,16 +610,17 @@ function Packages({hubView}:{hubView:boolean}){
   <footer className="packages-status" role="status"><span className={busy||scopePending?'working':''}/><p title={status}>{status}</p>{!ready&&!scopePending&&!busy&&readError===accessRequired&&<Button disabled={busy} onClick={()=>void allow()}>{t('Allow access')}</Button>}</footer>
   {dragging&&<div className="package-drop-hint"><Icon name="plus" size={36}/><h2>{t('Drop RTW packages to import')}</h2></div>}
   {plan && <DependencyReview title={plan.scope==='host'?t('General'):worlds.find(world=>'world:'+world.worldId===plan.scope)?.title??t('World')} plan={plan.value} close={()=>setPlan(null)}
-    accept={providers=>{setPlan(null);void review(plan.value.roots,plan.scope,providers);}}/>}
+    accept={providers=>{
+     setPlan(null);
+     if(plan.value.separate)void review([],plan.scope,providers);
+     else void review(plan.value.roots,plan.scope,providers,plan.source);
+    }}/>}
   <Dialog open={!!deleting} title={t('Remove from library')} onClose={()=>setDeleting(null)}>
    {deleting && <><p>{deleting.name} · {versionLabel(deleting)}</p>
     <footer><Button onClick={()=>setDeleting(null)}>{t('Cancel')}</Button>
      <Button className="danger" disabled={busy||!ready} onClick={()=>void deleteArchive(deleting)}>{t('Remove from library')}</Button></footer></>}
   </Dialog>
-  <Dialog open={!!warning} title={warning?.action==='delete'?t('Delete important extension'):t('Disable important extension')} onClose={()=>setWarning(null)}>{warning&&<>
-   <h3>{warning.selection.name}</h3><p>{t('Important: {names}.', {names:warning.selection.important?.map(role => t(role)).join(', ') ?? ''})}</p><p>{t('This can immediately interrupt Rintawa or make its browser interface unavailable. Recovery may require the CLI.')}</p>
-   <footer><Button onClick={()=>setWarning(null)}>{t('Cancel')}</Button><Button className="danger" disabled={changesBlocked} onClick={acceptWarning}>{warning.action==='delete'?t('Delete anyway'):t('Disable anyway')}</Button></footer>
-  </>}</Dialog>
+  {warning&&<ActivationWarning warning={warning} blocked={changesBlocked} close={()=>setWarning(null)} accept={acceptWarning}/>}
   <Dialog open={!!missing.length} title={t('Required Host components')} onClose={()=>setMissing([])}>
    <p>{t('This template requires an exact build in General. Switch to it or enable it before creating the World.')}</p>
    {missing.map(r=>{

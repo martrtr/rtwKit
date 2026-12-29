@@ -43,9 +43,30 @@
 }
 .extension-update-button:hover:enabled { background:var(--rtw-selected); color:var(--rtw-selected-text); }
 
-.dependency-choice {display:grid;gap:6px;min-width:0;margin:14px 0}
-.dependency-choice code {overflow-wrap:anywhere;color:var(--orbit-secondary)}
-.dependency-choice select {width:100%;min-width:0}
+.rtw-dialog[open]:has(>.dependency-review) {display:flex;flex-direction:column}
+.dependency-review {overflow:auto;overflow-wrap:anywhere;margin-inline:-5px;padding:5px}
+.dependency-review>* {flex:none}
+.dependency-scope {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:620}
+.dependency-scope span {padding:6px 14px;border-radius:22px;background:var(--rtw-selected);color:var(--rtw-selected-text)}
+.dependency-review .orbit-row {position:relative;gap:12px}
+.dependency-review .orbit-row>div {min-width:0;flex:1}
+.dependency-review .orbit-row small {white-space:normal;display:block}
+.dependency-review .orbit-row strong+small {display:inline}
+.dependency-review code {display:block;font-size:13px;color:var(--rtw-accent);margin-top:4px}
+.dependency-choice .orbit-tile {background:var(--rtw-selected);color:var(--rtw-selected-text)}
+.dependency-choice select {position:absolute;inset:0;height:100%;opacity:0;cursor:pointer}
+.dependency-choice:has(select:focus-visible) {outline:3px solid var(--rtw-accent);outline-offset:1px}
+.dependency-choice:has(select:hover) {background:var(--orbit-soft)}
+.dependency-review .dependency-issue {background:var(--rtw-error-surface);align-items:flex-start}
+.dependency-issue>svg,.dependency-issue code {color:var(--rtw-error);margin:2px 0 4px;flex:none}
+.dependency-issue p {font-size:15px}
+.dependency-review+footer {padding-top:8px;align-items:center}
+.dependency-review+footer .rtw-button {min-height:48px}
+@media(max-width:480px){
+ .dependency-review .orbit-row {gap:10px;padding:12px}
+ .dependency-choice .orbit-tile {width:38px;height:38px;border-radius:14px}
+ .dependency-review+footer .rtw-button {flex-grow:1;padding:10px 14px}
+}
 
 .current-target{min-width:0;overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;background:var(--rtw-selected);color:var(--rtw-selected-text);border-radius:22px;padding:10px 16px}
 
