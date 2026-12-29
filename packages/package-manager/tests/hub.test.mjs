@@ -73,6 +73,39 @@ test('template history uses exact local receipts, preserving order even without 
   assert.equal(from(current,second,copy).cached,current);
 });
 
+const release=(hex,version=row.card.version)=>({version,file:{digest:'sha256:'+hex.repeat(64),file:hex.repeat(64)+'.rtw',bytes:32}});
+
+test('previous releases use distinct digests, preserve equal versions and leave the current build independent',()=>{
+  const previous=release('a'),older=release('b');
+  const listing={...row,history:[previous,older]};
+  const saved={...local,digest:older.file.digest,hubId:listing.id};
+  const library=new Map([[saved.digest,saved]]);
+  const [entry]=entries({...snapshot,rows:[listing]},library,[]);
+  assert.deepEqual(entry.history,[{...previous,cached:null},{...older,cached:saved}]);
+  assert.equal(entry.cached,null);
+  assert.equal(entry.update,false);
+  assert.equal(entry.row.file,row.file);
+  const [template]=entries({...snapshot,rows:[{...listing,content:'rintawa.world-template@1',subject:null}]},
+    new Map([[saved.digest,{...saved,version:null,content:'rintawa.world-template@1',subject:null}]]),[]);
+  assert.equal(template.history[1].cached.digest,saved.digest);
+  const [unavailable]=entries({...snapshot,rows:[{...listing,platform:'windows-x86_64'}]},library,[]);
+  assert.deepEqual(unavailable.history,[]);
+});
+
+test('invalid history hides previous releases without hiding the current listing',()=>{
+  const current=release('0').file,previous=release('a');
+  const capped=['a','b','c','d','e'].map(hex=>release(hex));
+  const entry=history=>entries({...snapshot,rows:[{...row,file:current,history}]},new Map(),[])[0];
+  assert.equal(entry(capped).history.length,5);
+  for(const history of [undefined,{},[...capped,release('f')],[previous,previous],[release('0')],
+    [{...previous,version:''}],[{...previous,file:{...previous.file,bytes:0}}],
+    [{...previous,file:{...previous.file,file:'wrong.rtw'}}],[null]]){
+    const item=entry(history);
+    assert.deepEqual(item.history,[]);
+    assert.equal(item.row.file,current);
+  }
+});
+
 test('catalog pages are ordered and cyclic responses fail',async()=>{
   const page={...snapshot,next:row.id};
   const result=await readCatalog(async after=>after?{...page,rows:[{...row,id:'z/last'}],next:null}:page);

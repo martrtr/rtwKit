@@ -43,7 +43,7 @@ pub fn valid_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(a, b)| slug(a) && slug(b))
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct Blob {
     pub digest: String,
     pub file: String,
@@ -74,7 +74,7 @@ impl Blob {
         Ok(())
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Index {
     format: u32,
     source: String,
@@ -136,6 +136,12 @@ pub struct Avatar {
     pixelated: bool,
 }
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Previous {
+    pub version: String,
+    pub file: Blob,
+}
+#[derive(Deserialize, Serialize)]
 pub struct Listing {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<Avatar>,
@@ -147,9 +153,48 @@ pub struct Listing {
     pub subject: Option<String>,
     pub content: String,
     pub file: Blob,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Previous>,
     pub previews: Vec<Blob>,
 }
 pub type Items = BTreeMap<String, Listing>;
+
+// An ordinary install must not silently become a rollback after a refresh.
+pub struct Selection {
+    pub id: String,
+    pub digest: String,
+    pub historical: bool,
+}
+impl Selection {
+    pub fn unchanged(&self, before: &Items, after: &Items) -> bool {
+        let (Ok((a, file, version)), Ok((b, next, label))) =
+            (self.resolve(before), self.resolve(after))
+        else {
+            return false;
+        };
+        a.platform == b.platform
+            && a.subject == b.subject
+            && a.content == b.content
+            && file == next
+            && version == label
+    }
+
+    pub fn resolve<'a>(&self, items: &'a Items) -> Result<(&'a Listing, &'a Blob, &'a str)> {
+        let row = items.get(&self.id).ok_or("stale-release")?;
+        if self.historical {
+            let old = row
+                .history
+                .iter()
+                .find(|v| v.file.digest == self.digest)
+                .ok_or("stale-release")?;
+            Ok((row, &old.file, &old.version))
+        } else if row.file.digest == self.digest {
+            Ok((row, &row.file, &row.card.version))
+        } else {
+            Err("stale-release")
+        }
+    }
+}
 
 // Use only display fields. The actual permission review always inspects the RTW.
 pub fn append(items: &mut Items, page: &Blob, bytes: &[u8]) -> Result<()> {
@@ -164,12 +209,25 @@ pub fn append(items: &mut Items, page: &Blob, bytes: &[u8]) -> Result<()> {
             || row.card.version.is_empty()
             || row.content.is_empty()
             || (row.content == "rintawa.extension@1") != row.subject.is_some()
+            || row.history.len() > 5
             || row.previews.len() > 8
             || serde_json::to_vec(&row).map_err(|_| "invalid")?.len() > 48 * 1024
         {
             return Err("invalid");
         }
         row.file.check(&["rtw"], 256 * 1024 * 1024)?;
+        for (i, old) in row.history.iter().enumerate() {
+            old.file.check(&["rtw"], 256 * 1024 * 1024)?;
+            if old.version.len() > 128
+                || semver::Version::parse(&old.version).is_err()
+                || old.file.digest == row.file.digest
+                || row.history[..i]
+                    .iter()
+                    .any(|v| v.file.digest == old.file.digest)
+            {
+                return Err("invalid");
+            }
+        }
         if let Some(avatar) = &row.avatar {
             avatar
                 .image
@@ -225,6 +283,68 @@ mod tests {
         assert!(parse(&sign(&root), 1).is_err());
         root["source"] = json!("other");
         assert!(matches!(parse(&sign(&root), 1), Err("identity")));
+    }
+    #[test]
+    fn history_is_bounded_and_requires_an_explicit_choice_in_the_latest_page() {
+        let file = |c: char| {
+            let hash = c.to_string().repeat(64);
+            json!({"file":format!("{hash}.rtw"),"digest":format!("sha256:{hash}"),"bytes":123})
+        };
+        let previous = |c| json!({"version":"1.0.0","file":file(c)});
+        let load = |history: serde_json::Value| -> Result<Items> {
+            let rows = json!([{
+                "id":"user/story", "subject":"user.story", "platform":"any",
+                "content":"rintawa.extension@1","previews":[], "file":file('a'),
+                "card":{"name":"Story","version":"1.0.0","license":"MIT","summary":""},
+                "history":history,
+            }]);
+            let bytes = serde_json::to_vec(&rows).unwrap();
+            let digest = format!("{:x}", Sha256::digest(&bytes));
+            let page = Blob {
+                digest: format!("sha256:{digest}"),
+                file: format!("{digest}.json"),
+                bytes: bytes.len() as u64,
+            };
+            let mut items = Items::new();
+            append(&mut items, &page, &bytes)?;
+            Ok(items)
+        };
+        let items = load(json!([previous('b'),{"version":"0.9.0","file":file('c')}])).unwrap();
+        let choice = |c, historical| Selection {
+            id: "user/story".into(),
+            digest: file(c)["digest"].as_str().unwrap().into(),
+            historical,
+        };
+        assert!(choice('a', false).resolve(&items).is_ok());
+        assert!(choice('a', true).resolve(&items).is_err());
+        assert!(choice('b', false).resolve(&items).is_err());
+        let same = choice('b', true);
+        assert_eq!(same.resolve(&items).unwrap().1.digest, same.digest);
+        assert_eq!(choice('c', true).resolve(&items).unwrap().2, "0.9.0");
+        assert!(
+            same.resolve(&load(json!([previous('c')])).unwrap())
+                .is_err()
+        );
+        assert!(same.resolve(&Items::new()).is_err());
+        let mut next = load(json!([previous('b')])).unwrap();
+        assert!(same.unchanged(&items, &next));
+        next.get_mut("user/story").unwrap().platform = "linux-x86_64".into();
+        assert!(!same.unchanged(&items, &next));
+        assert!(!same.unchanged(&items, &load(json!([])).unwrap()));
+        assert!(load(json!([previous('a')])).is_err());
+        assert!(load(json!([previous('b'), previous('b')])).is_err());
+        assert!(load(json!(['b', 'c', 'd', 'e', 'f'].map(previous))).is_ok());
+        assert!(load(json!(['b', 'c', 'd', 'e', 'f', '0'].map(previous))).is_err());
+        for (field, value) in [
+            ("/file/bytes", json!(0)),
+            ("/file/file", json!("../file.rtw")),
+            ("/file/digest", json!(file('e')["digest"])),
+            ("/version", json!("latest")),
+        ] {
+            let mut old = previous('b');
+            *old.pointer_mut(field).unwrap() = value;
+            assert!(load(json!([old])).is_err());
+        }
     }
     #[test]
     fn media_files_are_bound_to_their_hash_type_and_size() {

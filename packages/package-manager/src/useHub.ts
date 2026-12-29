@@ -9,8 +9,8 @@ import {domainRead} from './read';
 
 type State={
   sequence:string;checking:boolean;counting:boolean;error:string|null;
-  transfer:{id:string;received:number}|null;
-  outcome:{id:string;digest:string;error:string|null}|null;
+  transfer:{id:string;digest:string;received:number}|null;
+  outcome:{id:string;digest:string;historical:boolean;error:string|null}|null;
 };
 type Input={
   client:Client|null;api:DomainClient|null;library:Map<string,Artifact>;
@@ -38,6 +38,7 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
   },[client,browse]);
   const running=useRef(false);
   const checked=useRef(false);
+  const loadedSequence=useRef('0');
   const stop=useRef<AbortController|null>(null);
   const items=useMemo(()=>entries(snapshot,library,selections),[snapshot,library,selections]);
   const count=items.filter(item=>item.update).length;
@@ -50,23 +51,34 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
     }
   },[api,browse,known]);
 
-  async function run(row?:Listing,allow=false){
+  async function run(row?:Pick<Listing,'id'|'file'>,mode?:'allow'|'history'){
     if(!api || !client || running.current)return;
     running.current=true;
     const controller=new AbortController();
     const signal=controller.signal;
     stop.current=controller;
     setBusy(true);setError('');
+    const poll=()=>domainRead<State>(api,'hub-status',{},signal);
+    async function syncCatalog(current:State,force=false){
+      if(current.sequence==='0'||(!force&&current.sequence===loadedSequence.current))return;
+      const next=await readCatalog(after=>domainRead<Page>(api!,'hub-page',{sequence:current.sequence,after},signal));
+      if(!signal.aborted){
+        loadedSequence.current=current.sequence;
+        setSnapshot(next);
+        void cacheWrite(client!,catalogKey,new Blob([JSON.stringify(next)],{type:'application/json'}));
+      }
+    }
+    let outcomeError='';
     try{
-      if(allow)await client.request('ui.request-permissions',{
+      if(mode==='allow')await client.request('ui.request-permissions',{
         componentId:'backend',runtime:['http-request'],reuseAcrossScopes:false,httpOrigins:[],secretRead:[],
       });
-      const poll=()=>domainRead<State>(api,'hub-status',{},signal);
       let current=await poll();
       const transferring=!!current.transfer || !!row;
       const started=!current.checking && !current.transfer;
       if(started){
-        current=row?await api.request<State>('download-hub',{id:row.id,digest:row.file.digest},signal)
+        current=row?await api.request<State>('download-hub',{id:row.id,digest:row.file.digest,
+          ...(mode==='history'?{historical:true}:{})},signal)
           :await api.request<State>('check-hub',{},signal);
       }
       while(current.checking || current.transfer){
@@ -75,22 +87,28 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
         signal.throwIfAborted();
         current=await poll();
       }
+      signal.throwIfAborted();
       setState(current);
+      // Another panel may have finished downloading the same digest after it
+      // moved into history. That is never a receipt for an ordinary install.
+      const outcome=row && current.outcome?.id===row.id && current.outcome.digest===row.file.digest
+        && current.outcome.historical===(mode==='history')?current.outcome:null;
+      const success=started && !!outcome && !outcome.error;
+      outcomeError=(row?outcome:current.outcome)?.error || current.error || (mode==='history'&&!success?'download':'');
       if(transferring)await refresh();
-      if(current.sequence!=='0' && (!row || !snapshot.rows.length)){
-        const next=await readCatalog(after=>domainRead<Page>(api,'hub-page',{sequence:current.sequence,after},signal));
-        if(!signal.aborted){
-          setSnapshot(next);
-          void cacheWrite(client,catalogKey,new Blob([JSON.stringify(next)],{type:'application/json'}));
-        }
-      }
-      setError(current.outcome?.error || current.error || '');
-      return !signal.aborted && started && row && current.outcome?.id===row.id
-        && current.outcome.digest===row.file.digest && !current.outcome.error;
+      await syncCatalog(current,!row);
+      if(!signal.aborted)setError(outcomeError);
+      return !signal.aborted && success;
     }catch(failure){
       if(!signal.aborted){
-        setError(failure instanceof Error?failure.message:'network');
+        setError(outcomeError || (failure instanceof Error?failure.message:'network'));
         if(row)void refresh().catch(()=>{});
+        // Another view may have refreshed the catalog before our request.
+        if(row)await poll().then(async latest=>{
+          if(signal.aborted)return;
+          setState(latest);
+          await syncCatalog(latest);
+        }).catch(()=>{});
       }
     }finally{
       running.current=false;

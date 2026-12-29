@@ -983,6 +983,7 @@ dependencies = [
  "k256",
  "rintawa-guest-sdk",
  "rintawa-package-manager",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

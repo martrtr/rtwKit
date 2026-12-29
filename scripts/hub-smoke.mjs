@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {appendFile,copyFile,mkdtemp,readFile,unlink,writeFile} from 'node:fs/promises';
+import {appendFile,copyFile,mkdtemp,readFile,readdir,unlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {installDesktop,openBrowser} from './launcher-fixture.mjs';
@@ -314,10 +314,13 @@ async function browseCached(){
   const row=(id,platform,contracts)=>({id:'fixture/'+id,subject:'fixture.'+id,platform,contracts,
     content:'rintawa.extension@1',file:{digest:'sha256:'+id[0].repeat(64),bytes:1},previews:[],
     card:{name:id,version:'1',license:'MIT',summary:'',tags:[],changes:[]}});
+  const missingDigest='sha256:'+'f'.repeat(64);
+  const release=digest=>({version:'0.1.0',file:{digest,file:digest.slice(7)+'.rtw',bytes:1}});
   const snapshot={platform:'linux-x86_64',rows:[
-    row('actor','windows-x86_64',{provides:['actor@1']}),row('book','any',{requires:['actor@1']}),
+    {...row('actor','windows-x86_64',{provides:['actor@1']}),history:[release(missingDigest)]},
+    row('book','any',{requires:['actor@1']}),
     row('cast','any',{provides:['actor@1']}),row('director','any',{provides:['actor@2']}),
-    {...row('epic','any'),subject:null,content:'rintawa.world-template@1'},
+    {...row('epic','any'),subject:null,content:'rintawa.world-template@1',history:[release(missingDigest),release(namedDigest)]},
   ]};
   await cdp.evaluate(`(async()=>{${(Array.isArray(bundle)?bundle[0]:bundle).output[0].code}
     await CacheFixture.cached({worldId:null,instanceId:${JSON.stringify(manager)},componentId:'hub'},
@@ -340,6 +343,7 @@ async function browseCached(){
   await cdp.waitViewportDialog(pm,1360,860);
   assert.match(await check('document.querySelector(".hub-detail .hub-platform").innerText'),/Windows x64.*Linux x64/);
   assert.equal(await check('!!document.querySelector(".hub-detail .primary")'),false);
+  assert.equal(await check('!!document.querySelector(".hub-release-history")'),false);
   await capture('hub-provider-connections');
   await cdp.click('Compare providers for actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
@@ -361,11 +365,27 @@ async function browseCached(){
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-compare-providers")'),false);
   await cdp.click('Close dialog',pm);
   await check('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()');
-  await eventually(()=>check(`document.querySelector('.hub-local-builds button')?.title==='${namedDigest}'`),'previous template download');
   await cdp.waitViewportDialog(pm,1360,860);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-contracts")'),false);
+  assert.equal(await check('document.querySelector(".hub-release-history")?.open'),false);
+  await check('document.querySelector(".hub-release-history summary").click()');
+  const worldsBefore=(await readdir(join(home,'worlds'))).sort();
+  const historicalDownload='Download 0.1.0 to library · '+missingDigest.slice(7,19);
+  await eventually(()=>check(`!!document.querySelector('button[aria-label=${JSON.stringify(historicalDownload)}]:not([aria-disabled=true])')`),
+    'manual historical download available');
   await capture('hub-template-history');
-  await cdp.evaluate('document.querySelector(".hub-local-builds button").click()',pm,true);
+  await cdp.click(historicalDownload,pm);
+  await eventually(()=>check('document.querySelector(".hub-history-error")?.textContent.includes("could not be verified")'),
+    'cached history cannot authorize a download');
+  assert.equal(await check('document.querySelectorAll("dialog:modal").length'),1);
+  assert.equal(await check(`!!document.querySelector('dialog:modal .hub-release-history button[aria-label=${JSON.stringify(historicalDownload)}]')`),true);
+  await assert.rejects(readFile(join(home,'artifacts','sha256',missingDigest.slice(7)+'.rtw')),{code:'ENOENT'});
+  assert.deepEqual((await readdir(join(home,'worlds'))).sort(),worldsBefore);
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:false});
+  await cdp.waitViewportDialog(pm,360,740,'bottom');
+  assert.equal(await check('document.querySelector("dialog:modal").scrollWidth<=document.querySelector("dialog:modal").clientWidth'),true);
+  await capture('hub-template-history-mobile');
+  await cdp.click('Open 0.1.0 in library · '+namedDigest.slice(7,19),pm);
   const details=await eventually(async()=>(await cdp.panelContexts('.package-details'))[0],'template in Packages');
   assert.equal(await cdp.evaluate('document.querySelector("dialog:modal .package-details .package-technical code")?.textContent',details),namedDigest);
   assert.equal(await cdp.evaluate('document.querySelector("dialog:modal .package-details .primary")?.textContent',details),'Create World…');

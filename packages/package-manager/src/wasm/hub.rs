@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     feed,
-    hub::{self, Blob, Index, Items, Result, github},
+    hub::{self, Blob, Index, Items, Result, Selection, github},
     kit::{Kit, SOURCE, Template},
     nostr,
 };
@@ -77,6 +77,7 @@ impl Channel {
                 bytes: t.bytes,
             };
             row.card.version = format!("{} · {}", self.channel, &kit.commit[..8]);
+            row.history.retain(|v| v.file.digest != row.file.digest);
             sources.insert(id, (self.channel.clone(), t));
         }
         Ok(Some(sources))
@@ -84,6 +85,7 @@ impl Channel {
 }
 
 struct Refresh {
+    requested: Option<Selection>,
     channel: Option<Channel>,
     sources: Sources,
     doc: Document,
@@ -93,22 +95,22 @@ struct Refresh {
 }
 
 impl Refresh {
-    fn advance(&mut self) -> Result<Option<u64>> {
+    fn advance(&mut self, active: Option<&Index>) -> Result<bool> {
         if let Some(index) = &self.index
             && self.page == index.pages.len()
         {
             if let Some(channel) = &mut self.channel {
                 match channel.resolve(&mut self.items) {
-                    Ok(None) => return Ok(None),
+                    Ok(None) => return Ok(false),
                     Ok(Some(sources)) => self.sources = sources,
                     Err(_) => {} // An unavailable optional feed must not suppress the signed Hub.
                 }
             }
             preferences::set(SEQUENCE, &index.sequence.to_string()).map_err(|_| "unavailable")?;
-            return Ok(Some(index.sequence));
+            return Ok(true);
         }
         let Some(bytes) = self.doc.poll()? else {
-            return Ok(None);
+            return Ok(false);
         };
         if let Some(index) = &self.index {
             hub::append(&mut self.items, &index.pages[self.page], &bytes)?;
@@ -119,17 +121,27 @@ impl Refresh {
                 .map(|value| value.parse().map_err(|_| "invalid"))
                 .transpose()?
                 .unwrap_or(1);
-            self.index = Some(Index::parse(&bytes, &feed::public_key(hub::KEY)?, floor)?);
+            let index = Index::parse(&bytes, &feed::public_key(hub::KEY)?, floor)?;
+            if active.is_some_and(|old| old.sequence >= index.sequence && old != &index) {
+                return Err("stale-release");
+            }
+            // Check the latest signed root on every download. Reuse pages only
+            // when their descriptors and all other index fields still match.
+            if self.requested.is_some() && active == Some(&index) {
+                return Ok(true);
+            }
+            self.channel = Channel::start();
+            self.index = Some(index);
         }
         let index = self.index.as_ref().ok_or("invalid")?;
         if let Some(page) = index.pages.get(self.page) {
             self.doc = Document::get(github::object(&page.file))?;
-            return Ok(None);
+            return Ok(false);
         }
         if self.items.len() != index.count {
             return Err("invalid");
         }
-        Ok(None)
+        Ok(false)
     }
 }
 
@@ -137,10 +149,10 @@ impl Refresh {
 pub struct Hub {
     sources: Sources,
     items: Items,
-    sequence: u64,
+    index: Option<Index>,
     refresh: Option<Refresh>,
     error: Option<&'static str>,
-    transfer: Option<(String, Download)>,
+    transfer: Option<(Selection, Download)>,
     outcome: Option<Value>,
     previews: BTreeMap<String, Option<Body>>,
     ready: VecDeque<String>,
@@ -152,20 +164,24 @@ pub struct Hub {
 
 impl Hub {
     pub fn idle(&self) -> bool {
-        self.transfer.is_none()
+        self.transfer.is_none() && self.refresh.is_none()
     }
-    pub fn check(&mut self) -> Result<()> {
-        if !self.idle() || self.refresh.is_some() {
+    pub fn check(&mut self, requested: Option<Selection>) -> Result<()> {
+        if !self.idle() {
             return Err("busy");
+        }
+        if let Some(selection) = &requested {
+            selection.resolve(&self.items)?;
         }
         self.error = None;
         self.outcome = None;
         match Document::get(github::INDEX.into()) {
             Ok(doc) => {
                 self.refresh = Some(Refresh {
+                    requested,
                     doc,
                     index: None,
-                    channel: Channel::start(),
+                    channel: None,
                     sources: BTreeMap::new(),
                     page: 0,
                     items: Items::new(),
@@ -175,13 +191,16 @@ impl Hub {
         }
         Ok(())
     }
+    fn sequence(&self) -> u64 {
+        self.index.as_ref().map_or(0, |index| index.sequence)
+    }
     pub fn status(&self) -> Value {
-        json!({"sequence":self.sequence.to_string(),"checking":self.refresh.is_some(),"counting":self.counts.is_some(),
+        json!({"sequence":self.sequence().to_string(),"checking":self.refresh.is_some(),"counting":self.counts.is_some(),
             "error":self.error,"outcome":self.outcome,
-            "transfer":self.transfer.as_ref().map(|(id,d)|json!({"id":id,"received":d.received}))})
+            "transfer":self.transfer.as_ref().map(|(s,d)|json!({"id":s.id,"digest":s.digest,"received":d.received}))})
     }
     pub fn page(&self, sequence: &str, after: Option<String>) -> Result<Value> {
-        if self.sequence.to_string() != sequence || self.sequence == 0 {
+        if self.sequence().to_string() != sequence || self.index.is_none() {
             return Err("stale-release");
         }
         let mut rows = vec![];
@@ -207,15 +226,8 @@ impl Hub {
             .platform;
         Ok(json!({"rows":rows,"next":next,"platform":platform}))
     }
-    pub fn download(&mut self, id: String, digest: String) -> Result<()> {
-        if !self.idle() || self.refresh.is_some() {
-            return Err("busy");
-        }
-        let row = self
-            .items
-            .get(&id)
-            .filter(|r| r.file.digest == digest)
-            .ok_or("stale-release")?;
+    fn download(&mut self, selection: Selection) -> Result<()> {
+        let (row, file, _) = selection.resolve(&self.items)?;
         if row.platform != "any"
             && row.platform
                 != runtime_context::build_info()
@@ -224,26 +236,29 @@ impl Hub {
         {
             return Err("platform");
         }
-        let url = if let Some((channel, template)) = self.sources.get(&id) {
+        let url = if !selection.historical
+            && let Some((channel, template)) = self.sources.get(&selection.id)
+        {
             if *channel != super::updates::selected_channel()
                 || !template.matches(&active_builds()?)
             {
                 return Err("stale-release");
             }
-            format!("{SOURCE}{channel}/{}", row.file.file)
+            format!("{SOURCE}{channel}/{}", file.file)
         } else {
-            github::object(&row.file.file)
+            github::object(&file.file)
         };
-        let transfer = Download::start(url, row.file.bytes, &digest)?;
-        self.transfer = Some((id, transfer));
+        let transfer = Download::start(url, file.bytes, &file.digest)?;
+        self.transfer = Some((selection, transfer));
         self.outcome = None;
         Ok(())
     }
-    fn accept(&self, id: &str, digest: &str) -> Result<()> {
-        let row = self.items.get(id).ok_or("identity")?;
+    fn accept(&self, selection: &Selection) -> Result<()> {
+        let (row, file, version) = selection.resolve(&self.items)?;
+        let digest = &file.digest;
         if let Some(subject) = &row.subject {
             let info = runtime_policy::inspect_artifact(digest).map_err(|_| "invalid")?;
-            if &info.subject != subject || info.version != row.card.version {
+            if &info.subject != subject || info.version != version {
                 return Err("identity");
             }
         } else {
@@ -257,7 +272,7 @@ impl Hub {
             }
         }
         let mut known = receipts()?;
-        known.insert(digest.into(), id.into());
+        known.insert(digest.clone(), selection.id.clone());
         preferences::set(RECEIPTS, &json!(known).to_string()).map_err(|_| "unavailable")
     }
 
@@ -296,38 +311,54 @@ impl Hub {
     }
 
     pub fn tick(&mut self, social: &mut social::Social) {
-        if let Some(refresh) = &mut self.refresh {
-            match refresh.advance() {
-                Ok(None) => {}
-                Ok(Some(sequence)) => {
-                    self.sequence = sequence;
-                    self.sources = std::mem::take(&mut refresh.sources);
-                    self.items = std::mem::take(&mut refresh.items);
-                    self.refresh = None;
-                    self.queue.clear();
-                    self.media.clear();
-                    self.previews.clear();
-                    self.ready.clear();
-                    self.downloads.clear();
-                    self.counts = Document::get(github::counts(1)).ok().map(|d| (1, d));
+        if let Some(mut refresh) = self.refresh.take() {
+            match refresh.advance(self.index.as_ref()) {
+                Ok(false) => self.refresh = Some(refresh),
+                Ok(true) => {
+                    if let Some(index) = refresh.index {
+                        // Publish the newer catalog even when it revoked the
+                        // selection. Never retry a change of identity or role.
+                        if refresh
+                            .requested
+                            .as_ref()
+                            .is_some_and(|request| !request.unchanged(&self.items, &refresh.items))
+                        {
+                            refresh.requested = None;
+                            self.error = Some("stale-release");
+                        }
+                        self.index = Some(index);
+                        self.sources = refresh.sources;
+                        self.items = refresh.items;
+                        self.queue.clear();
+                        self.media.clear();
+                        self.previews.clear();
+                        self.ready.clear();
+                        self.downloads.clear();
+                        self.counts = Document::get(github::counts(1)).ok().map(|d| (1, d));
+                    }
+                    if let Some(selection) = refresh.requested {
+                        self.error = self.download(selection).err();
+                    }
                 }
-                Err(code) => {
-                    self.error = Some(code);
-                    self.refresh = None;
-                }
+                Err(code) => self.error = Some(code),
             }
         }
-        if let Some((id, transfer)) = &mut self.transfer {
-            let result = transfer.poll();
-            if !matches!(result, Ok(None)) {
-                let id = id.clone();
-                let digest = &self.items[&id].file.digest;
-                let result = result.and_then(|hash| self.accept(&id, &hash.ok_or("download")?));
-                if result.is_ok() {
-                    social.changed()
+        if let Some((selection, mut transfer)) = self.transfer.take() {
+            match transfer.poll() {
+                Ok(None) => self.transfer = Some((selection, transfer)),
+                result => {
+                    let result = result.and_then(|hash| {
+                        if hash.as_ref() != Some(&selection.digest) {
+                            return Err("download");
+                        }
+                        self.accept(&selection)
+                    });
+                    if result.is_ok() {
+                        social.changed()
+                    }
+                    self.outcome = Some(json!({"id":selection.id,"digest":selection.digest,
+                        "historical":selection.historical,"error":result.err()}));
                 }
-                self.outcome = Some(json!({"id":id,"digest":digest,"error":result.err()}));
-                self.transfer = None;
             }
         }
         // Leave capacity for the package, release checks and application update.

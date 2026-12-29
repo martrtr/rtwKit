@@ -222,6 +222,8 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const [pendingLikes,setPendingLikes]=useState<Record<string,boolean>>({});
   const reactionRevision=useRef(0);
   const [failure,setFailure]=useState('');
+  const [historyRequest,setHistoryRequest]=useState<{id:string;digest:string}|null>(null);
+  const historyNotice=useRef<HTMLParagraphElement>(null);
   const {state,count,error,run}=hub;
   const busy=disabled || hub.busy;
   const scroll=useRef<HTMLElement>(null);
@@ -301,8 +303,16 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
   }
   const selected=items.find(item=>item.row.id===detail);
+  const localBuilds=selected?.compatible?selected.builds.filter(build=>
+    build.digest!==selected.row.file.digest&&!selected.history.some(release=>release.file.digest===build.digest)):[];
+  const historyError=selected&&historyRequest?.id===selected.row.id?error:'';
+  useEffect(()=>{
+    if(historyError&&!selected?.history.some(release=>release.file.digest===historyRequest?.digest)&&
+      document.activeElement===document.body)historyNotice.current?.focus();
+  },[historyError,historyRequest,selected]);
   function openListing(row:Listing,slide=0){
     setPosition(slide);
+    setHistoryRequest(null);
     setDetail(row.id);
   }
   function findContract(direction:ContractDirection,id:string){
@@ -351,12 +361,41 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     </div>;
   }
   async function download({row,compatible}:Entry){
+    setHistoryRequest(null);
     if(compatible && await run(row)){
       const artifact={digest:row.file.digest,subject:row.subject,content:row.content,
         version:row.card.version,name:row.card.name,hubId:row.id};
       if(row.content==='rintawa.world-template@1'){setDetail(null);createWorld(artifact);}
       else if(row.subject)setDestination({scope,artifact,listing:row});
     }
+  }
+  function downloadProgress(id:string,{digest,bytes}:Listing['file']){
+    const transfer=state?.transfer;
+    return busy && transfer?.id===id && transfer.digest===digest
+      ?Math.min(100,Math.floor(100*transfer.received/bytes)):null;
+  }
+  function releaseHistory({row,history}:Entry){
+    if(!history.length)return null;
+    return <details className="hub-release-history" key={row.id}>
+      <summary><Icon name="archive" size={19}/>{t('Previous releases')}<Icon name="chevron" size={18}/></summary>
+      <ul>{history.map(({version,file,cached})=>{
+        const progress=downloadProgress(row.id,file);
+        const pending=busy&&historyRequest?.id===row.id&&historyRequest.digest===file.digest;
+        const label=t(cached?'Open {version} in library':'Download {version} to library',{version});
+        return <li key={file.digest}>
+          <span><b>{version}</b><code title={file.digest}>{file.digest.slice(7,19)}</code></span>
+          <Button aria-label={`${label} · ${file.digest.slice(7,19)}`} aria-disabled={(!cached&&busy)||undefined} onClick={()=>{
+            if(cached){library(cached);return;}
+            if(busy)return;
+            setHistoryRequest({id:row.id,digest:file.digest});
+            void run({id:row.id,file},'history');
+          }}>
+            <Icon name={cached?'package':'download'} size={16}/>
+            {cached?t('Local library'):progress!==null?progress+'%':pending?t('Checking for updates…'):t('Download')}
+          </Button>
+        </li>;
+      })}</ul>
+    </details>;
   }
   function action(item:Entry,expanded=false){
     const {row,cached,active,update,platformMismatch}=item;
@@ -372,11 +411,10 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     }
 
     if(!cached){
-      const transfer=state?.transfer;
-      const pending=busy && transfer?.id===row.id;
+      const progress=downloadProgress(row.id,row.file);
       return <Button className="primary" disabled={busy} aria-label={t('Download {name}',{name:row.card.name})}
         onClick={()=>void download(item)}><Icon name="download" size={15}/>
-        {pending?Math.floor(100*transfer.received/row.file.bytes)+'%':t(update && row.subject?'Update Now':'Download')}</Button>;
+        {progress!==null?progress+'%':t(update && row.subject?'Update Now':'Download')}</Button>;
     }
     const template=row.content==='rintawa.world-template@1';
     return <div className="hub-actions">
@@ -396,7 +434,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </Button>}
     </div>;
   }
-  const problem=(failure || error) && <Status error>{failure?t(failure):updateError(error)}</Status>;
+  const problem=(failure || (error && !historyError)) && <Status error>{failure?t(failure):updateError(error)}</Status>;
   const ready=!!state&&state.sequence!=='0';
   return <LiveCatalog.Provider value={ready}><section className="package-hub" ref={scroll} aria-label="RTW Hub">
     {(pull>0||refreshing)&&<div className="hub-pull" role="status" aria-label={t('Checking for updates…')}>
@@ -427,7 +465,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             <Icon name="refresh" size={20}/>
           </Button>}
         </div>
-        {error==='permission'&&<Button disabled={busy} onClick={()=>void run(undefined,true)}>
+        {error==='permission'&&<Button disabled={busy} onClick={()=>void run(undefined,'allow')}>
           <Icon name="unlock"/>{t('Allow access')}
         </Button>}
       </div>
@@ -531,7 +569,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         </button>)}
       </div>
     </Dialog>
-    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>setDetail(null)}>
+    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>{setDetail(null);setHistoryRequest(null);}}>
       {selected && !destination && <div className="hub-detail">
         <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
           <small>{selected.row.id} · {selected.row.card.version} · {selected.row.card.license} · {selected.row.file.bytes.toLocaleString(locale)} B</small>
@@ -548,9 +586,14 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
         <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>
-        {selected.compatible && selected.builds.some(b=>b.digest!==selected.row.file.digest) && <div className="hub-local-builds">
+        {releaseHistory(selected)}
+        {historyError && <p className="hub-history-error" role="alert" tabIndex={-1} ref={historyNotice}>
+          <span className="hub-alert" aria-hidden="true">!</span>
+          {historyError==='stale-release'?t('This release could not be verified in the current Hub catalog.'):updateError(historyError)}
+        </p>}
+        {!!localBuilds.length && <div className="hub-local-builds">
           <strong>{t('Local library')} · {selected.row.subject??selected.row.id}</strong>
-          {selected.builds.filter(b=>b.digest!==selected.row.file.digest).map(build=>
+          {localBuilds.map(build=>
             <Button key={build.digest} title={build.digest} onClick={()=>library(build)}>
               {selected.row.subject?build.hubId??'RTW':build.name} · {build.version&&build.version+' · '}{build.digest.slice(7,19)}
             </Button>)}

@@ -86,6 +86,8 @@ enum Call {
     DownloadHub {
         id: String,
         digest: String,
+        #[serde(default)]
+        historical: bool,
     },
     ExtensionUpdates,
     CheckExtensions,
@@ -564,7 +566,7 @@ impl State {
         }
         match call {
             Call::CheckHub => {
-                self.hub.check()?;
+                self.hub.check(None)?;
                 Ok(self.hub.status())
             }
             Call::HubStatus => Ok(self.hub.status()),
@@ -591,8 +593,16 @@ impl State {
             Call::HubPreview { id, digest, offset } => {
                 Ok(self.hub.preview(&id, &digest, offset)?)
             }
-            Call::DownloadHub { id, digest } => {
-                self.hub.download(id, digest)?;
+            Call::DownloadHub {
+                id,
+                digest,
+                historical,
+            } => {
+                self.hub.check(Some(crate::hub::Selection {
+                    id,
+                    digest,
+                    historical,
+                }))?;
                 Ok(self.hub.status())
             }
             Call::ExtensionUpdates => Ok(self.extensions.status()),

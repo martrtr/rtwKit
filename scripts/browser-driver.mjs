@@ -31,7 +31,7 @@ export class CDP {
   call(method, params = {}, sessionId) { const id = ++this.sequence; return new Promise((resolve, reject) => { const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 10000); this.pending.set(id, { resolve, reject, timer }); this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); }); }
   async evaluate(expression, contextId, userGesture = false) { const result = await this.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture, ...(contextId ? { contextId: contextId.id } : {}) }, contextId?.sessionId); if (result.exceptionDetails) throw new Error(redact(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)); return result.result.value; }
   async body(context) { return this.evaluate('document.body?.innerText ?? ""', context); }
-  async waitViewportDialog(context, width, height) {
+  async waitViewportDialog(context, width, height, placement = 'center') {
     await eventually(() => this.evaluate(`(() => {
       const frames = document.querySelectorAll('iframe:popover-open');
       const frame = frames[0];
@@ -43,8 +43,9 @@ export class CDP {
       if (!dialog || dialog.getAnimations().length || !document.documentElement.hasAttribute('data-dialog-viewport') ||
           !getComputedStyle(dialog, '::backdrop').backdropFilter.includes('blur(')) return false;
       const r = dialog.getBoundingClientRect();
-      return Math.abs(r.left + r.right - ${width}) < 2 && Math.abs(r.top + r.bottom - ${height}) < 2;
-    })()`, context), 'centered panel dialog');
+      return Math.abs(r.left + r.right - ${width}) < 2 &&
+        Math.abs(${placement==='bottom'?'r.bottom':'r.top + r.bottom'} - ${height}) < 2;
+    })()`, context), placement+' panel dialog');
   }
   async click(text, context) {
     if(!context && text==='New World' && !await this.evaluate('!!document.querySelector("dialog:modal")')) await this.click('Search');

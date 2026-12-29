@@ -24,6 +24,13 @@ is authenticated with a pinned Ed25519 key. Packages checks the signed
 sequence, page hashes, file sizes and SHA-256 before trusting a download.
 If a refresh fails, the last verified catalog stays visible for this session.
 
+Open **Previous releases** on a compatible card to see up to five earlier
+builds. The short hash distinguishes files with the same version number.
+**Download** saves an earlier build to the library. Open it there to review
+permissions, switch versions or create a World. Packages checks the latest
+signed index before downloading. If the publisher or Hub withdraws a build,
+existing local copies and Worlds stay in place.
+
 For a build marked **Unavailable**, hover over the button or focus it to
 see the required platform. Select it to see why the build cannot be installed
 on your system.

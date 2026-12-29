@@ -3,10 +3,12 @@ import type { Artifact } from './inventory';
 import type { Selection } from './scope';
 
 type Media = {digest:string;file:string;bytes:number};
+export type HubRelease = {version:string;file:Media};
 export type Listing = {
   contracts?:Partial<Contracts>; downloads?:number|null;
   id:string; subject:string|null; platform:string; content:string;
   file:{digest:string;bytes:number}; avatar?:{image:Media;pixelated:boolean}; previews:Media[];
+  history?:HubRelease[];
   card:{ name:string; version:string; summary:string; license:string; tags:string[]; changes:string[] };
 };
 export type Snapshot = { rows:Listing[]; platform:string };
@@ -29,6 +31,20 @@ export async function readCatalog(read:(after:string|null)=>Promise<Page>):Promi
   }
 }
 
+function previousReleases(row:Listing):HubRelease[] {
+  if(!Array.isArray(row.history)||row.history.length>5)return [];
+  const seen=new Set([row.file.digest]);
+  for(const entry of row.history){
+    const file=entry?.file;
+    if(typeof entry?.version!=='string'||!entry.version.trim()||entry.version.length>128||!file||
+      typeof file.digest!=='string'||!/^sha256:[a-f0-9]{64}$/.test(file.digest)||seen.has(file.digest)||
+      file.file!==file.digest.slice(7)+'.rtw'||!Number.isSafeInteger(file.bytes)||file.bytes<1||file.bytes>256*1024*1024)
+      return [];
+    seen.add(file.digest);
+  }
+  return row.history;
+}
+
 export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selections:Selection[]) {
   const byListing=new Map<string,Artifact[]>();
   const bySubject=new Map<string,Artifact[]>();
@@ -46,9 +62,13 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
     const {subject,content,file,platform}=row;
     const compatible=matchesPlatform(row,snapshot.platform);
     const platformMismatch=compatible?null:{required:platform,current:snapshot.platform};
-    const local=library.get(file.digest);
-    const cached=local && !local.error && local.content===content && (!subject ||
-        (local.subject===subject && local.version===row.card.version)) ? local : null;
+    const cachedBuild=(digest:string,version:string)=>{
+      const local=library.get(digest);
+      return local && !local.error && local.content===content && (!subject ||
+        (local.subject===subject && local.version===version)) ? local : null;
+    };
+    const cached=cachedBuild(file.digest,row.card.version);
+    const history=compatible?previousReleases(row).map(release=>({...release,cached:cachedBuild(release.file.digest,release.version)})):[];
     const copies=subject ? selections.filter(s=>s.subject===subject) : [];
     const installed=copies.find(s=>s.slot===null) ?? (copies.length===1?copies[0]:undefined);
     const ambiguous=copies.length>1 && !installed;
@@ -62,7 +82,7 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
     const update=compatible && (subject ? !!installed && !installed.local && !active && !library.get(installed.digest)?.error && library.get(installed.digest)?.hubId===row.id
       : builds.length>0 && !cached);
     const declared=subject && content==='rintawa.extension@1' ? parseContracts(row.contracts) : null;
-    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds,declared};
+    return {row,compatible,platformMismatch,cached,installed,active,update,ambiguous,builds,declared,history};
   });
 }
 export type Entry=ReturnType<typeof entries>[number];
