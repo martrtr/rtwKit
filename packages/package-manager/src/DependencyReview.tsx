@@ -6,7 +6,7 @@ import type {Selection} from './scope';
 import {t,useLocale} from './i18n';
 
 const errors={
-  missing:'No provider declared in the available builds. Check disabled extensions and the Hub.',
+  missing:'No matching provider available. Check disabled extensions and the Hub.',
   offline:'No local solution. The Hub catalog is unavailable.',
   conflict:'These builds need the same installation slot.',
   size:'Too many extensions for one installation.',
@@ -30,9 +30,15 @@ export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:stri
         {steps.map(({contract,options,selected,problem},index)=>{
           const consumers=[...plan.missing.get(contract)??[]].filter(name=>!roots.has(name));
           const requiredBy=consumers.length>0&&<small>{t('Required by {names}',{names:consumers.join(', ')})}</small>;
-          if(!selected)return <div key={contract} className="orbit-row dependency-issue" role="alert">
-            <Icon name="info"/><div><code>{contract}</code>{requiredBy}<p>{t(errors[problem!])}</p></div>
-          </div>;
+          if(!selected){
+            const subject=!options.length && (problem==='conflict'||problem==='offline') && plan.occupied.get(contract);
+            return <div key={contract} className="orbit-row dependency-issue" role="alert">
+              <Icon name="info"/><div><code>{contract}</code>{requiredBy}
+                {subject&&<p>{t('The default slot for {subject} is taken. Check the selected version and whether it is enabled.',{subject})}</p>}
+                {(!subject||problem!=='conflict')&&<p>{t(errors[problem!])}</p>}
+              </div>
+            </div>;
+          }
           const {artifact,cached,listing}=selected;
           const used=new Set(steps.slice(0,index).map(s=>s.selected!.artifact.subject));
           const available=options.filter(p=>!used.has(p.artifact.subject));

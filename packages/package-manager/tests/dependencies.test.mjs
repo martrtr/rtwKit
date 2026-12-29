@@ -45,7 +45,11 @@ test('named World copies leave the default slot available for an implicit provid
   }
   const defaultCopy={...named,slot:null,enabled:false};
   const blocked=await prepare([root],[defaultCopy],library(available),readBuild,offline);
-  assert.equal(resolve(blocked,new Map())[0].problem,'missing');
+  assert.equal(resolve(blocked,new Map())[0].problem,'conflict');
+  assert.equal(blocked.occupied.get('actor@1'),'provider');
+  const unavailable=await prepare([root],[defaultCopy],library(available),readBuild,async()=>null);
+  assert.equal(resolve(unavailable,new Map())[0].problem,'offline');
+  assert.equal(unavailable.occupied.get('actor@1'),'provider');
 });
 
 test('a named replacement can use its subject in an empty default slot, while a default root reserves it',async()=>{
@@ -56,7 +60,46 @@ test('a named replacement can use its subject in an empty default slot, while a 
   const plan=await prepare(choices,[named],library(fallback),readBuild,offline);
   assert.deepEqual(resolve(plan,new Map()).map(s=>s.selected?.artifact.digest),['default']);
   const defaultRoot=await prepare([{artifact:replacement}],[],library(fallback),readBuild,offline);
-  assert.equal(resolve(defaultRoot,new Map())[0].problem,'missing');
+  assert.equal(resolve(defaultRoot,new Map())[0].problem,'conflict');
+});
+
+test('an occupied slot explains only an exact declaration and never hides a free alternative',async()=>{
+  const installed=[{...active('provider'),enabled:false}];
+  const listing={id:'author/provider',subject:'provider',content:root.artifact.content,
+    card:{name:'Provider',version:'2'},file:{digest:'new'},contracts:{provides:['actor@1']}};
+  const readBuild=async digest=>{
+    if(digest==='broken')throw Error('unavailable');
+    return contracts(digest==='app'?{requires:['actor@1']}:{provides:['actor@1']});
+  };
+  const broken=build('provider','broken');
+  const run=(offers,...local)=>prepare([root],installed,library(broken,...local),readBuild,async()=>offers);
+  const plan=await run([listing]);
+  assert.equal(plan.occupied.get('actor@1'),'provider');
+  assert.equal(resolve(plan,new Map())[0].problem,'conflict');
+  for(const provides of [['actor@2'],['actor@01']]){
+    const other=await run([{...listing,contracts:{provides}}]);
+    assert.equal(resolve(other,new Map())[0].problem,'missing');
+  }
+  const alternative=await run([listing],build('other'));
+  assert.equal(resolve(alternative,new Map())[0].selected.artifact.subject,'other');
+});
+
+test('occupied-slot diagnostics skip covered needs and bound optional reads across old builds',async()=>{
+  const history=Array.from({length:100},(_,i)=>build('actor',String(i)));
+  const installed=[{...active('actor'),enabled:false}];
+  let reads=0;
+  const readBuild=async digest=>{
+    if(digest==='app')return contracts({requires:['story@1']});
+    if(digest==='story')return contracts({provides:['story@1'],requires:['actor@1']});
+    if(digest==='alternative')return contracts({provides:['actor@1']});
+    reads++;
+    throw Error('unavailable');
+  };
+  const run=(...items)=>prepare([root],installed,library(build('story'),...items,...history),readBuild,offline);
+  assert.equal(resolve(await run(build('alternative')),new Map()).at(-1).selected.artifact.subject,'alternative');
+  assert.equal(reads,0);
+  assert.equal(resolve(await run(),new Map()).at(-1).problem,'missing');
+  assert.equal(reads,32);
 });
 
 test('a shared upgrade checks each World against its own providers, including stopped Worlds',async()=>{

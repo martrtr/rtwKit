@@ -7,7 +7,7 @@ export type Choice={artifact:Artifact;replacing?:Selection;declared?:Partial<Con
 export type Provider={artifact:Artifact;contracts:Contracts;listing?:Listing;cached:boolean};
 type Read=(digest:string)=>Promise<Contracts>;
 type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
-export type Plan=Requirements & {roots:Choice[];providers:Provider[];offline:boolean;separate:boolean};
+export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean};
 type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
 
 export function contracts(input:Partial<Contracts>):Contracts {
@@ -46,7 +46,7 @@ export function resolve(plan:Plan,picks:Map<string,string>):Step[] {
     const options=offers.get(contract)??[],pick=picks.get(contract);
     const blocked=(problem:Step['problem'])=>[...path,{contract,options,problem}];
     if(path.length+(plan.separate?0:plan.roots.length)>=64)return blocked('size');
-    if(!options.length)return blocked(plan.offline?'offline':'missing');
+    if(!options.length)return blocked(plan.offline?'offline':plan.occupied.has(contract)?'conflict':'missing');
     let failure:Step[]|undefined;
     for(const selected of options){
       if(pick!==undefined && pick!==selected.artifact.digest)continue;
@@ -128,9 +128,13 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
   if(!scope.missing.size)return null;
   const reserved=new Set([...installed.filter(s=>s.slot===null).map(s=>s.subject),
     ...roots.filter(c=>!c.replacing || c.replacing.slot===null).map(c=>c.artifact.subject)]);
+  // A blocked build can explain a conflict, never authorize a replacement.
+  const occupied=new Map<string,string>();
+  const skipped:Artifact[]=[];
   const providers=new Map<string,Provider>();
   for(const artifact of library.values()){
-    if(artifact.content!=='rintawa.extension@1' || !artifact.subject || artifact.error || reserved.has(artifact.subject))continue;
+    if(artifact.content!=='rintawa.extension@1' || !artifact.subject || artifact.error)continue;
+    if(reserved.has(artifact.subject)){skipped.push(artifact);continue;}
     const info=await candidate(read,artifact.digest);
     if(info?.provides.length)providers.set(artifact.digest,{artifact,contracts:info,cached:true});
   }
@@ -138,11 +142,29 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
   const listings=await catalog().catch(()=>null);
   for(const listing of listings??[]){
     const {file:{digest},card:{name,version},content,subject}=listing;
-    if(content!=='rintawa.extension@1' || !subject || reserved.has(subject) || !listing.contracts?.provides?.length)continue;
+    if(content!=='rintawa.extension@1' || !subject || !listing.contracts?.provides?.length)continue;
+    if(reserved.has(subject)){
+      try{
+        for(const id of contracts(listing.contracts).provides)occupied.set(id,subject);
+      }catch{/* An invalid declaration cannot explain a conflict. */}
+      continue;
+    }
     const local=providers.get(digest);
     if(local){local.listing=listing;continue;}
     if(library.has(digest))continue;
     providers.set(digest,{artifact:{digest,content,subject,name,version},contracts:contracts(listing.contracts),listing,cached:false});
   }
-  return {...scope,roots,separate,offline:listings===null,providers:[...providers.values()]};
+  // Read at most one inventory page of excluded builds for diagnostics, and
+  // only while some direct or transitive need has no offer or explanation.
+  const unexplained=new Set(scope.missing.keys());
+  for(const p of providers.values())for(const id of p.contracts.requires)unexplained.add(id);
+  for(const p of providers.values())for(const id of p.contracts.provides)unexplained.delete(id);
+  for(const id of scope.provided)unexplained.delete(id);
+  for(const id of occupied.keys())unexplained.delete(id);
+  for(const item of skipped.slice(0,32)){
+    if(!unexplained.size)break;
+    const info=await read(item.digest).catch(()=>null);
+    for(const id of info?.provides??[])if(unexplained.delete(id))occupied.set(id,item.subject!);
+  }
+  return {...scope,roots,separate,offline:listings===null,providers:[...providers.values()],occupied};
 }
