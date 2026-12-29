@@ -179,13 +179,63 @@ try {
   await cdp.waitText('first', firstView);
   await cdp.manageSection('Studio');
   panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after opening the first build');
+  const general = '.studio main [data-scope="host"]';
+  const setGeneral = async (checked) => {
+    const toggle = checked ? ':not(:checked)' : ':checked';
+    const expected = checked ? ':checked' : ':not(:checked)';
+    await eventually(() => cdp.evaluate(`(() => {
+      const box = document.querySelector('${general}${toggle}:enabled');
+      if (!box) return false;
+      box.click();
+      return true;
+    })()`, panel, true), 'General scope toggle');
+    await eventually(
+      () => cdp.evaluate(`!!document.querySelector('${general}${expected}:enabled')`, panel),
+      'General scope saved',
+    );
+  };
+  await setGeneral(false);
+  assert.equal(await selected(), first);
   // A new Host import cannot be fixed by approving the build again.
   const backend = join(project, 'backend.wasm');
   await writeFile(backend, '(component (import "missing-host-function" (func)))');
   await writeFile(join(project, 'manifest.toml'), manifest +
     '[[components]]\nid="backend"\nkind="runtime"\ntarget="rintawa.runtime.wasm-component@1"\nentry="backend.wasm"\n');
+  await click('Hub');
+  await eventually(() => cdp.evaluate('!!document.querySelector(".hub-root")', panel), 'Studio Hub tab');
   await click('Rebuild');
   await cdp.waitText('Core rejected this build in General', panel);
+  const rejection = () => cdp.evaluate(`(() => {
+    const notice = document.querySelector('.build-rejection');
+    const digest = notice?.querySelector('code')?.title;
+    return {
+      digest,
+      alerts: document.querySelectorAll('.build-rejection [role="alert"]').length,
+      versions: [...document.querySelectorAll('.studio main header code')].filter(code => code.title === digest).length,
+    };
+  })()`, panel);
+  const rejected = await rejection();
+  assert.match(rejected.digest, /^sha256:[0-9a-f]{64}$/);
+  assert.notEqual(rejected.digest, first);
+  assert.deepEqual(rejected, { digest: rejected.digest, alerts: 1, versions: 1 });
+  await click('Testing');
+  await cdp.waitText('Disconnect folder', panel);
+  assert.deepEqual(await rejection(), rejected);
+  const startup = '.studio main input.manage-switch:not(.watch)';
+  for (const checked of [false, true]) {
+    await eventually(() => cdp.evaluate(`(() => {
+      const box = document.querySelector('${startup}:enabled');
+      if (!box || box.checked === ${checked}) return false;
+      box.click();
+      return true;
+    })()`, panel, true), 'startup preference ready after rejection');
+    await eventually(
+      async () => (await readFile(profile, 'utf8')).includes(`"startup":${checked}`) &&
+        await cdp.evaluate(`document.querySelector('${startup}:enabled')?.checked === ${checked}`, panel),
+      'startup preference saved as ' + checked + ' after rejection',
+    );
+    assert.deepEqual(await rejection(), rejected);
+  }
   assert.equal(await selected(), first);
   await checkWorlds(first);
   assert.match(log, /missing-host-function/);
@@ -195,6 +245,7 @@ try {
   await cdp.manageSection('Studio');
   panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after rejection');
   await cdp.waitText('Build not applied', panel);
+  await setGeneral(true);
   await rm(backend);
   await writeFile(join(project, 'manifest.toml'), manifest);
   await writeFile(entry, '<div class="probe">second</div><script type="module" src="./main.js"></script>');
@@ -231,6 +282,12 @@ try {
   const second = await changed(first);
   await checkWorlds(second);
   await waitSelected();
+  assert.equal((await rejection()).alerts, 0);
+  await cdp.evaluate('document.querySelector(\'[data-destination="host"] .apply\').click()', panel, true);
+  await eventually(
+    () => cdp.evaluate('!!document.querySelector(\'[data-destination="host"] small\')', panel),
+    'General link restored for manual override check',
+  );
   await openProbe();
   const secondView = await eventually(async () => (await cdp.panelContexts('.probe')).find(
     (candidate) => candidate.id !== firstView.id || candidate.sessionId !== firstView.sessionId,

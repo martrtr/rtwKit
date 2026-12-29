@@ -418,12 +418,20 @@ impl State {
                     p.work.due = None;
                     p.work.stamp = None
                 }
-                p.scopes = scopes(&v)?;
+                let scopes = scopes(&v)?;
+                let removed_host = p.scopes.iter().any(|scope| scope == "host")
+                    && !scopes.iter().any(|scope| scope == "host");
+                p.scopes = scopes;
                 p.targets
                     .retain(|t| p.scopes.contains(&t.scope) && v["unlink"] != t.instance);
-                p.work
-                    .issues
-                    .retain(|id, _| p.targets.iter().any(|t| &t.instance == id));
+                p.work.issues.retain(|id, issue| {
+                    // Automatic rebuilds also find General installs without an explicit link.
+                    if issue.as_str() == "host-rejected" {
+                        !removed_host && v["unlink"] != id.as_str()
+                    } else {
+                        p.targets.iter().any(|t| &t.instance == id)
+                    }
+                });
             }
             "build" => {
                 if !runtime_policy::native_action_available(ACTION) {

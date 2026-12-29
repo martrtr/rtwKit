@@ -32,7 +32,7 @@ html,body,#root{height:100%;margin:0}
 .studio main section:not(.studio-form)>label{background:var(--orbit-soft);padding:12px 18px;border-radius:20px;flex-wrap:nowrap;cursor:pointer}
 .studio main>button:not(.review-batch){justify-self:start;color:var(--rtw-error);margin-top:12px}
 .studio small,.studio p{display:block;overflow-wrap:anywhere;color:var(--orbit-secondary);line-height:1.5;margin:0}
-.studio .build-rejection{padding:14px 16px;border-radius:20px;background:var(--rtw-error-surface);color:var(--rtw-error)}
+.studio main>.build-rejection{padding:14px 16px;border-radius:20px;background:var(--rtw-error-surface);color:var(--rtw-error)}
 .studio .build-rejection p{flex-basis:100%;color:inherit}
 .studio .build-rejection code{background:transparent;padding:0}
 .studio h2{overflow-wrap:anywhere}

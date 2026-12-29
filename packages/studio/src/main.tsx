@@ -263,6 +263,9 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     'project-unavailable': t('Check the directory path and access.', 'Проверьте путь и доступ к папке.'),
   };
   const rejected = work && hostRejected(work);
+  const buildVersion = work?.digest && (
+    <code title={work.digest}>{work.version} · {short(work.digest)}</code>
+  );
   const buildError = work?.error && work.error !== 'build-error' ? work.error : null;
   const buildNotice = buildError && (messages[buildError] ?? t(
     'Build failed. See the details in Studio.',
@@ -279,7 +282,6 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     if (work?.building) return t('Building…', 'Сборка…');
     if (work?.queued) return t('Build queued', 'Сборка в очереди');
     if (work?.error) return t('Check build', 'Проверьте сборку');
-    if (rejected) return t('Build not applied', 'Сборка не применена');
     if (work && needsReview(work)) return t('Review required', 'Нужно подтверждение');
     if (work && Object.keys(work.issues).length) return t('Manual selection preserved', 'Ручной выбор сохранён');
     if (work?.selected) return t('Build selected', 'Сборка выбрана') + ' · ' + work.selected;
@@ -406,23 +408,25 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
               </Button>
             </nav>
             {buildNotice && <Status error>{buildNotice}</Status>}
+            {rejected && (
+              <header className="build-rejection">
+                <strong>{t('Build not applied', 'Сборка не применена')}</strong>
+                {buildVersion}
+                <p role="alert">{t(
+                  'Core rejected this build in General. The previous build is still selected. Check the Host log for details.',
+                  'Core отклонил обновление в разделе «Общие». Там осталась прежняя сборка. Подробности в журнале Host.',
+                )}</p>
+              </header>
+            )}
             {!hub && (
               <>
                 <section>
-                  <header className={rejected ? 'build-rejection' : undefined}>
-                    <strong>
-                      {buildStatus()}
-                    </strong>
-                    {work.digest && (
-                      <code title={work.digest}>
-                        {work.version} · {short(work.digest)}
-                      </code>
-                    )}
-                    {rejected && <p role="alert">{t(
-                      'Core rejected this build in General. The previous build is still selected. Check the Host log for details.',
-                      'Core отклонил обновление в разделе «Общие». Там осталась прежняя сборка. Подробности в журнале Host.',
-                    )}</p>}
-                  </header>
+                  {!rejected && (
+                    <header>
+                      <strong>{buildStatus()}</strong>
+                      {buildVersion}
+                    </header>
+                  )}
                   {buildError && !messages[buildError] && (
                     <details className="build-details" open>
                       <summary>{t('Build details', 'Подробности сборки')}</summary>
