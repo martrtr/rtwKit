@@ -522,7 +522,6 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           <Button onClick={()=>setDestination(null)}>{t('Cancel')}</Button>
           <Button className="primary" disabled={busy||locked||!destinationEntry?.compatible} onClick={()=>{
             setDestination(null);
-            setDetail(null);
             install(destination.artifact,destination.scope,destinationEntry!.row);
           }}>{t('Continue')}</Button>
         </footer>

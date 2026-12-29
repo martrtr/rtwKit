@@ -65,6 +65,12 @@ stays disabled. When you enable, disable or remove an extension, Packages
 warns about missing contracts and names the affected extensions. Cancelling
 keeps the composition unchanged.
 
+Before you disable, remove or switch a build in **General**, Packages lists
+running and stopped Worlds that may lose access to shared settings or
+credentials. It matches enabled copies of the exact build, including named
+slots, and checks the declared permissions. Packages checks again when you
+continue. A manual switch leaves World copies on their current builds.
+
 GitHub reports download requests for the current file. Range requests can
 count more than once. A dash means no verified count is available.
 

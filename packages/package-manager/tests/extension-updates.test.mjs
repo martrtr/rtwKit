@@ -1,10 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extensionChanges, hasInstallation, sharedReplacements } from '../src/extension-updates.ts';
+import { affectedWorlds, extensionChanges, hasInstallation, sharedReplacements } from '../src/extension-updates.ts';
 
 const build = {version:'0.1.0', digest:'new', bytes:123};
 const kit = {commit:'dev', packages:{example:build}};
 const installed = {subject:'example', version:'0.1.0', digest:'old', enabled:false, slot:'copy'};
+
+const owner={...installed,scopeId:'host',instanceId:'publisher',enabled:true,slot:null};
+const worlds=['one','two','other'].map((worldId,i)=>({worldId,title:'Same title',active:i===0,pendingActive:null}));
+const inspect=permission=>async digest=>{
+  assert.equal(digest,owner.digest);
+  return {components:[{requested:[]},{requested:[permission]}]};
+};
+
+test('shared access follows enabled copies of the exact General build in running and stopped Worlds',async()=>{
+  for(const permission of ['published-preference-read','shared-credential-read','published-preference-write']){
+    const result=await affectedWorlds(owner,[owner],worlds,inspect(permission),async scopeId=>{
+      const copy={...owner,scopeId,instanceId:'default'};
+      return [
+        {...copy,digest:'repacked'}, {...copy,enabled:false}, {...copy,subject:'other'},
+        ...(scopeId==='world:other'?[]:[copy]),
+        ...(scopeId==='world:two'?[{...copy,instanceId:'second',slot:'narration'}]:[]),
+      ];
+    });
+    assert.deepEqual(result,[
+      {...worlds[0],copies:[{instanceId:'default',slot:null}]},
+      {...worlds[1],copies:[{instanceId:'default',slot:null},{instanceId:'second',slot:'narration'}]},
+    ]);
+  }
+});
+
+test('skip unrelated scopes and builds and propagate an unavailable World instead of silently approving',async()=>{
+  const unexpected=()=>assert.fail('unnecessary read');
+  for(const current of [{...owner,enabled:false},{...owner,scopeId:'world:one'}])
+    assert.deepEqual(await affectedWorlds(current,[current],worlds,unexpected,unexpected),[]);
+  assert.deepEqual(await affectedWorlds(owner,[owner,{...owner,instanceId:'other'}],worlds,unexpected,unexpected),[]);
+  assert.deepEqual(await affectedWorlds(owner,[owner],[],unexpected,unexpected),[]);
+  assert.deepEqual(await affectedWorlds(owner,[owner],worlds,inspect('world-session-read'),unexpected),[]);
+  await assert.rejects(affectedWorlds(owner,[owner],worlds,inspect('shared-credential-read'),
+    async()=>{throw Error('unavailable');}),/unavailable/);
+});
 
 test('recheck only when the saved scope gains an instance or selects another build', () => {
   const a = {...installed,instanceId:'a'};

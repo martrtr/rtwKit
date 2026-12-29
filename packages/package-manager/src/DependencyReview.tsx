@@ -1,6 +1,7 @@
 import {useMemo,useState} from 'react';
 import {Button,Dialog,Icon} from '@rintawa/ui';
-import {resolve,type Plan,type Provider} from './dependencies';
+import {resolve,type Choice,type Plan,type Provider} from './dependencies';
+import type {WorldImpact} from './extension-updates';
 import type {Selection} from './scope';
 import {t,useLocale} from './i18n';
 
@@ -63,24 +64,42 @@ export function DependencyReview({plan,title,accept,close}:{plan:Plan;title:stri
   </Dialog>;
 }
 
-export type Warning={selection:Selection;action:'enable'|'disable'|'delete';impact:[string,string[]][]};
+export type Activation='enable'|'disable'|'delete';
+export type Warning={selection:Selection;impact:[string,string[]][];worlds:WorldImpact[]} & (
+  {action:Activation} | {action:'switch';choice:Choice;providers:Provider[];fromHub:boolean}
+);
 
 export function ActivationWarning({warning,blocked,accept,close}:{warning:Warning;blocked:boolean;accept:()=>void;close:()=>void}){
-  const {selection,action,impact}=warning;
-  return <Dialog open title={t(impact.length?'Missing contracts':action==='delete'?'Delete important extension':'Disable important extension')} onClose={close}>
-    <section className="dependency-review">
+  const {selection,action,impact,worlds}=warning;
+  const title=worlds.length?'Affected Worlds':impact.length?'Missing contracts':action==='delete'?'Delete important extension':'Disable important extension';
+  return <Dialog open title={t(title)} onClose={close}>
+    <section className="dependency-review activation-warning">
       <h3>{selection.name}{selection.slot?' · '+selection.slot:''}</h3>
+      {!!worlds.length&&<>
+        <p>{t('These Worlds may lose access to shared settings or credentials.')}</p>
+        <ul className="orbit-group world-impact">
+          {worlds.map(({worldId,title,active,pendingActive,copies})=><li className="orbit-row" key={worldId}>
+            <span className="orbit-tile"><Icon name="world"/></span>
+            <div><b>{title}</b>
+              {worlds.some(w=>w.worldId!==worldId&&w.title===title)&&<small>{worldId}</small>}
+              <small>{t(pendingActive!==null?(pendingActive?'Starting…':'Stopping…'):active?'Running':'Stopped')}</small>
+              {copies.map(({instanceId,slot})=>(slot||copies.length>1)&&<small key={instanceId}>{slot?t('Slot {slot}',{slot}):t('Default slot')}</small>)}
+            </div>
+          </li>)}
+        </ul>
+      </>}
       {!!impact.length&&<div className="orbit-group">{impact.map(([contract,names])=>
         <div key={contract} className="orbit-row dependency-issue">
           <Icon name="info"/><div><code>{contract}</code><p>{t('Required by {names}',{names:names.join(', ')})}</p></div>
         </div>)}</div>}
-      {action!=='enable'&&!!selection.important?.length&&<>
+      {(action==='disable'||action==='delete')&&!!selection.important?.length&&<>
         <p>{t('Important: {names}.',{names:selection.important.map(role=>t(role)).join(', ')})}</p>
         <p>{t('This can immediately interrupt Rintawa or make its browser interface unavailable. Recovery may require the CLI.')}</p>
       </>}
     </section>
     <footer><Button onClick={close}>{t('Cancel')}</Button>
-      <Button className="danger" disabled={blocked} onClick={accept}>{t(action==='delete'?'Delete anyway':action==='disable'?'Disable anyway':'Enable anyway')}</Button>
+      {action==='switch'?<Button className="primary" disabled={blocked} onClick={accept}>{t('Continue')}</Button>:
+        <Button className="danger" disabled={blocked} onClick={accept}>{t(action==='delete'?'Delete anyway':action==='disable'?'Disable anyway':'Enable anyway')}</Button>}
     </footer>
   </Dialog>;
 }

@@ -1,7 +1,7 @@
 // Live catalog check in an isolated Home. No relay access, identity or real installation.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
-import {appendFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {execFileSync,spawn} from 'node:child_process';
+import {appendFile,copyFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {installDesktop,openBrowser} from './launcher-fixture.mjs';
@@ -15,12 +15,21 @@ const group=['character','narrator','chat','scenes'];
 const subject=offline?'rintawa.rtwkit.narrator':'rintawa.rtwkit.memory';
 if(offline){
   for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
+  const translator=install('translator',{backend:['background-task'],settings:['background-task']});
+  cli('world-default',translator);
+  // Keep the version label identical. Only the archive digest changes.
+  const repacked=join(root,'translator-copy.rtw');
+  await copyFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,'translator.rtw'),repacked);
+  execFileSync('python3',['-c','import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1],"a") as z: z.writestr("local-note.txt","other build")',repacked]);
+  cli('package-install',repacked);
 }else {
   cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,'chat.rtw'));
   cli('grant-runtime',manager,'backend','http-request');
 }
 const profile=join(home,'profiles/baseline.toml');
-const world=/^world = (.+)$/m.exec(cli('world-create'))[1];
+const created=cli('world-create');
+const world=/^world = (.+)$/m.exec(created)[1];
+const worldTitle=/^title = (.+)$/m.exec(created)[1].trim();
 for(const [instance,component,key,value] of [[runtime,'runtime','rintawa.web.port.v1','0']]){
   await appendFile(profile, '\n[[preferences]]\nscope-id = "host"\ninstance-id = "'+instance+'"\ncomponent-id = "'+component+'"\nkey = "'+key+'"\nvalue = "'+value+'"\n');
 }
@@ -84,6 +93,8 @@ try{
   assert.ok(!(await readFile(profile,'utf8')).includes(subject));
   if(offline){
     const installed=await composition();
+    const general=await readFile(profile,'utf8');
+    assert.match(installed,/rintawa\.rtwkit\.translator/);
     for(const slug of group)assert.ok(installed.includes('rintawa.rtwkit.'+slug));
     await eventually(()=>cdp.evaluate(`(()=>{
       const row=document.querySelector('.library-rows [data-package-key="package:rintawa.rtwkit.character"]');
@@ -97,8 +108,48 @@ try{
     assert.match(impact,/Required by Narrator/);
     await cdp.click('Cancel',pm);
     assert.equal(await composition(),installed);
+
+    await cdp.evaluate('document.querySelector("dialog:modal:has(.package-details) header button").click()',pm,true);
+    await cdp.evaluate('document.querySelector(".packages>.manage-scope").click()',pm,true);
+    await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .scope-panel [data-scope=host]:enabled")',pm),'General scope available');
+    await cdp.evaluate('document.querySelector(".scope-panel [data-scope=host]").click()',pm,true);
+    await eventually(()=>cdp.evaluate(`(()=>{
+      const scope=document.querySelector('.packages>.manage-scope');
+      const row=document.querySelector('.library-rows [data-package-key="package:rintawa.rtwkit.translator"]');
+      if(scope?.dataset.local!=='false'||!row?.textContent.includes('Enabled')||
+         document.querySelector('dialog:modal,.packages-status .working'))return false;
+      row.click();return true;
+    })()`,pm,true),'enabled Translator in General');
+    for(const action of ['disable','remove']){
+      if(action==='disable')await cdp.evaluate('document.querySelector(".package-details .manage-switch:enabled:checked").click()',pm,true);
+      else await cdp.click('Remove from scope',pm);
+      await eventually(()=>cdp.evaluate(`(()=>{
+        const impact=document.querySelector('.activation-warning .world-impact');
+        return !!impact?.getClientRects().length&&impact.innerText.includes(${JSON.stringify(worldTitle)});
+      })()`,pm),'stopped World is listed before General '+action);
+      await cdp.click('Cancel',pm);
+      await eventually(()=>cdp.evaluate('!document.querySelector(".activation-warning") && !!document.querySelector("dialog:modal .package-details .manage-switch:enabled:checked")',pm),'cancelled General '+action);
+      assert.equal(await readFile(profile,'utf8'),general);
+      assert.equal(await composition(),installed);
+    }
+    await cdp.evaluate(`(()=>{
+      const select=document.querySelector('.version-picker select');
+      select.selectedIndex=1;select.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`,pm,true);
+    await cdp.click('Switch version',pm);
+    const affected=()=>cdp.evaluate('document.querySelectorAll(".world-impact li").length',pm);
+    await eventually(async()=>await affected()===1,'original shared build before switching');
+    cli('world-create');
+    await cdp.click('Continue',pm);
+    await eventually(async()=>await affected()===2,'new World added during review');
+    assert.equal(await cdp.evaluate('!!document.querySelector(".update-consent")'),false);
+    await cdp.click('Continue',pm);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'switch permission review');
+    await cdp.click('Cancel');
+    assert.equal(await readFile(profile,'utf8'),general);
+    assert.equal(await composition(),installed);
   }
-  console.log(offline?'Local dependencies, scoped group installation and cancelled removal of a required provider OK':
+  console.log(offline?'Scoped installation, provider warnings, shared build recheck and cancellation OK':
     'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');
 }catch(error){
   if(cdp){

@@ -1,9 +1,9 @@
 import {contracts,currentSelection,prepare,requirements,type Choice,type Contracts,type Plan,type Provider} from './dependencies';
-import {ActivationWarning,DependencyReview,type Warning} from './DependencyReview';
+import {ActivationWarning,DependencyReview,type Activation,type Warning} from './DependencyReview';
 import {Hub,CatalogSource} from './Hub';
 import {useHub} from './useHub';
 import { useExtensionUpdates } from './ExtensionUpdates';
-import { hasInstallation, sharedReplacements } from './extension-updates';
+import { affectedWorlds, hasInstallation, readsSharedSettings, sharedReplacements, type WorldImpact } from './extension-updates';
 import { ApplicationUpdate } from './ApplicationUpdate';
 import { t, useLocale } from './i18n.ts';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -282,7 +282,7 @@ function Packages({hubView}:{hubView:boolean}){
   }catch(failure){if(mounted.current){setError(message(failure));if(!saved){setUnknown(true);setReady(false);setNotice('Checking the saved configuration…');void reconcile().catch(()=>{});}else {setReady(false);setNotice(savedLabel);}}}
   finally{operation.current=false;if(mounted.current)setBusy(false);}
  };
- const changeActivation=(selection:Selection,action:Warning['action'],confirmed?:Warning)=>{
+ const changeActivation=(selection:Selection,action:Activation,confirmed?:Warning)=>{
   if(changesBlocked)return;
   const check=async()=>{
    const api=domain.current!;
@@ -293,9 +293,14 @@ function Packages({hubView}:{hubView:boolean}){
    const {missing}=await requirements([change],installed,readContracts(api));
    const impact:[string,string[]][]=[...missing].map(([id,names])=>[id,[...names]]);
    const important=scope==='host' && action!=='enable' && current.important?.length;
-   if((impact.length||important) && (!confirmed||JSON.stringify(confirmed.impact)!==JSON.stringify(impact)||
+   const worlds=scope==='host' && action!=='enable' && current.enabled
+    ?await affectedWorlds(current,installed,(await domainRead<{worlds:World[]}>(api,'describe')).worlds,
+      digest=>domainRead<Info>(api,'inspect',{digest}),scopeId=>domainRead<Selection[]>(api,'selections',{scopeId}))
+    :[];
+   if((impact.length||important||worlds.length) && (!confirmed||JSON.stringify(confirmed.impact)!==JSON.stringify(impact)||
+     JSON.stringify(confirmed.worlds)!==JSON.stringify(worlds)||
      JSON.stringify(confirmed.selection.important)!==JSON.stringify(current.important))){
-    setWarning({selection:current,action,impact});return false;
+    setWarning({selection:current,action,impact,worlds});return false;
    }
    return true;
   };
@@ -303,12 +308,15 @@ function Packages({hubView}:{hubView:boolean}){
   if(action==='delete')void mutate('remove',args,t('{name} removed from {scope}. Its data and archive are kept.',{name:selection.name,scope:scopeTitle}),check);
   else void mutate('set-enabled',{...args,enabled:action==='enable'},t(action==='enable'?'{name} enabled.':'{name} disabled.',{name:selection.name}),check);
  };
+ const warningBlocked=warning?.action==='switch'?busy||unknown||!ready:changesBlocked;
  const acceptWarning=()=>{
-  if(!warning||changesBlocked)return;
+  if(!warning||warningBlocked)return;
   setWarning(null);
-  changeActivation(warning.selection,warning.action,warning);
+  if(warning.action==='switch')
+   void review([warning.choice],'host',warning.providers,warning.fromHub?'hub':undefined,warning.worlds);
+  else changeActivation(warning.selection,warning.action,warning);
  };
- const review=async(choices:Choice[],target=scope,approved?:Provider[],source?:Source)=>{
+ const review=async(choices:Choice[],target=scope,approved?:Provider[],source?:Source,confirmed?:WorldImpact[])=>{
   const sync=source==='sync',fromHub=source==='hub';
   if((!choices.length && !sync && !approved?.length) || !ready || worldCopy)return;
   await read(async()=>{
@@ -335,8 +343,16 @@ function Packages({hubView}:{hubView:boolean}){
     if(replacing?.digest===artifact.digest){setNotice(t('This build is already installed.'));return;}
     choices=[{...choices[0],replacing}];
    }
-   if(choices.some(({artifact,replacing})=>replacing?!currentSelection(replacing,selected):
-     selected.some(s=>s.subject===artifact.subject&&(fromHub||s.slot===null))))throw Error(t(stale));
+   choices=choices.map(choice=>{
+    if(choice.replacing){
+     const replacing=currentSelection(choice.replacing,selected);
+     if(!replacing)throw Error(t(stale));
+     // Live roles can change without changing the selected build.
+     return {...choice,replacing};
+    }
+    if(selected.some(s=>s.subject===choice.artifact.subject&&(fromHub||s.slot===null)))throw Error(t(stale));
+    return choice;
+   });
    // Shell accepts replacements only in a coordinated multi-scope update.
    const separate=source==='kit' && target==='host' && worlds.length>0;
    if(choices.length>64)throw Error(t('Too many extensions for one installation.'));
@@ -354,6 +370,19 @@ function Packages({hubView}:{hubView:boolean}){
     if(!infos.has(digest))infos.set(digest,await domainRead<Info>(api,'inspect',{digest}));
     return infos.get(digest)!;
    };
+   const align=target==='host' && (sync || source==='kit');
+   // Manual switches have a single root. Keep the exact provider choices on
+   // confirmation, then recheck the General selection and affected copies.
+   const choice=choices[0];
+   if(target==='host' && !align && choice?.replacing && choice.replacing.digest!==choice.artifact.digest){
+    const affected=await affectedWorlds(choice.replacing,selected,worlds,inspectBuild,
+      scopeId=>domainRead<Selection[]>(api,'selections',{scopeId}));
+    if(affected.length && JSON.stringify(affected)!==JSON.stringify(confirmed)){
+     setWarning({selection:choice.replacing,action:'switch',choice,fromHub,impact:[],worlds:affected,
+      providers:(approved??[]).map(provider=>({...provider,cached:true}))});
+     return;
+    }
+   }
    const group=async(target:string,choices:Choice[])=>{
     const rights=await domainRead<Grant[]>(api,'runtime-grants',{scopeId:target});
     const items=[];
@@ -369,7 +398,6 @@ function Packages({hubView}:{hubView:boolean}){
    };
    const groups=[];
    if(choices.length)groups.push(await group(target,choices));
-   const align=target==='host' && (sync || source==='kit');
    if(align && worlds.length){
     const general=selected;
     const local=await readLocalBuilds(undefined,general)??{};
@@ -377,7 +405,7 @@ function Packages({hubView}:{hubView:boolean}){
     const shared=[];
     for(const candidate of candidates){
      const info=await inspectBuild(candidate.digest);
-     if(info.components.some(c=>c.requested.includes('published-preference-read')||c.requested.includes('shared-credential-read')))shared.push(candidate);
+     if(readsSharedSettings(info))shared.push(candidate);
     }
     if(shared.length)for(const world of worlds){
      const scopeId='world:'+world.worldId;
@@ -620,7 +648,7 @@ function Packages({hubView}:{hubView:boolean}){
     <footer><Button onClick={()=>setDeleting(null)}>{t('Cancel')}</Button>
      <Button className="danger" disabled={busy||!ready} onClick={()=>void deleteArchive(deleting)}>{t('Remove from library')}</Button></footer></>}
   </Dialog>
-  {warning&&<ActivationWarning warning={warning} blocked={changesBlocked} close={()=>setWarning(null)} accept={acceptWarning}/>}
+  {warning&&<ActivationWarning warning={warning} blocked={warningBlocked} close={()=>setWarning(null)} accept={acceptWarning}/>}
   <Dialog open={!!missing.length} title={t('Required Host components')} onClose={()=>setMissing([])}>
    <p>{t('This template requires an exact build in General. Switch to it or enable it before creating the World.')}</p>
    {missing.map(r=>{

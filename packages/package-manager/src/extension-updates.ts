@@ -1,4 +1,4 @@
-import type { Selection } from './scope';
+import type { Selection, World } from './scope';
 import type { Artifact } from './inventory';
 
 type Build = { digest:string; version:string; bytes:number };
@@ -22,6 +22,34 @@ export function extensionChanges(kit:Kit | null, installed:Selection[], library:
   });
   const missing = new Map(rows.filter(row => !row.cached).map(row => [row.build.digest,row.build.bytes]));
   return { rows, digests:[...missing.keys()], bytes:[...missing.values()].reduce((a,b) => a+b,0) };
+}
+
+type Permissions = {components:{requested:string[]}[]};
+export function readsSharedSettings(info:Permissions) {
+  return info.components.some(c=>c.requested.includes('published-preference-read') || c.requested.includes('shared-credential-read'));
+}
+
+export type WorldImpact = Pick<World,'worldId'|'title'|'active'|'pendingActive'> & {
+  copies:Pick<Selection,'instanceId'|'slot'>[];
+};
+
+// The active publisher must be unique for this exact build. Declarations
+// tell us which Worlds could use it, not which calls they have actually made.
+export async function affectedWorlds(owner:Selection, general:Selection[], worlds:World[],
+  inspect:(digest:string)=>Promise<Permissions>, read:(scopeId:string)=>Promise<Selection[]>):Promise<WorldImpact[]> {
+  if(owner.scopeId!=='host' || !owner.enabled || !worlds.length ||
+    general.some(s=>s.enabled && s.digest===owner.digest && s.instanceId!==owner.instanceId))return [];
+  const info=await inspect(owner.digest);
+  if(!readsSharedSettings(info) && !info.components.some(c=>c.requested.includes('published-preference-write')))return [];
+  const affected:WorldImpact[]=[];
+  for(const {worldId,title,active,pendingActive} of worlds){
+    const scopeId='world:'+worldId;
+    const copies=(await read(scopeId))
+      .filter(s=>s.scopeId===scopeId && s.enabled && s.subject===owner.subject && s.digest===owner.digest)
+      .map(({instanceId,slot})=>({instanceId,slot}));
+    if(copies.length)affected.push({worldId,title,active,pendingActive,copies});
+  }
+  return affected;
 }
 
 // Only one enabled General provider can own shared settings. Keep each World
