@@ -81,6 +81,7 @@ button.shell-progress{pointer-events:auto}
 
 .rtw-dialog:has(.update-consent) {width:min(570px,94vw)}
 .update-consent {overflow-wrap:anywhere}
+.rtw-dialog .update-check-error{background:var(--rtw-error-surface);color:var(--rtw-error)}
 .selection-group>strong{display:block;margin:6px 0 10px;color:var(--rtw-accent)}
 .selection-group>section{background:var(--orbit-soft);border-radius:9px;margin-top:4px;padding:14px 18px}
 .selection-group>section:first-of-type{border-start-start-radius:24px;border-start-end-radius:24px}

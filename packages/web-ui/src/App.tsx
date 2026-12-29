@@ -564,10 +564,16 @@ export function App({ bridge, disconnected, reconnecting, onReconnect }: { bridg
       try {
         const review=await inspectUpdate(bridge,source,args);
         const {promise,resolve}=Promise.withResolvers<boolean>();
-        const cancel=()=>{if(!applyingUpdate.current)resolve(false)};
+        // A read-only check can finish after the dialog timed out or disconnected.
+        let cancelled=false;
+        const cancel=()=>{if(!applyingUpdate.current){cancelled=true;resolve(false)}};
         const timer=setTimeout(cancel,100000);
         const unsubscribe=bridge.onDisconnect(cancel);
-        setUpdateReview({...review,begin:()=>{applyingUpdate.current=true},decide:resolve});
+        setUpdateReview({
+          ...review,decide:resolve,
+          onCheckFailed:()=>clearTimeout(timer),
+          begin:()=>{if(cancelled)return false;applyingUpdate.current=true;return true},
+        });
         try {return await promise;}
         finally {clearTimeout(timer);unsubscribe();}
       } finally {applyingUpdate.current=false;setUpdateReview(null);consentPending.current=false;}

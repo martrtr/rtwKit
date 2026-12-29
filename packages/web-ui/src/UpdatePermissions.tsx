@@ -1,7 +1,7 @@
 import { profileRequests, grantInstalled, grants } from './profile';
 import { useState } from 'react';
 import { BridgeError, type Caller, type RootBridge, type View } from '@rintawa/bridge';
-import { Button, Dialog, Status } from '@rintawa/ui';
+import { Button, Dialog, Icon, Status } from '@rintawa/ui';
 import { t, useLocale } from './i18n';
 import { permissionLabels, type Snapshot } from './Permissions';
 
@@ -18,7 +18,7 @@ type ReviewItem = Item & {choices:Choice[]; transfers:Transfer[]};
 type Group = {scopeId:string; title:string; items:ReviewItem[]};
 type World = {worldId:string;title:string;active:boolean;pendingActive:boolean|null};
 type Launcher = {selected:string;approved:[string,string][]};
-export type UpdateReview = {groups:Group[]; restart:boolean; launcher:string|null; skipped:string[]; begin:()=>void; decide:(value:boolean)=>void};
+export type UpdateReview = {groups:Group[]; restart:boolean; launcher:string|null; skipped:string[]; onCheckFailed:()=>void; begin:()=>boolean; decide:(value:boolean)=>void};
 const digest = /^sha256:[0-9a-f]{64}$/;
 const identifier = /^[a-zA-Z0-9._-]{1,160}$/;
 const id = (v:unknown):v is string=>typeof v==='string' && identifier.test(v);
@@ -164,6 +164,7 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
   const items=groups.flatMap(g=>g.items);
   const [keep,setKeep]=useState(!restart);
   const [saving,setSaving]=useState(false);
+  const [checkFailed,setCheckFailed]=useState(false);
   const extras=items.flatMap(item=>item.choices);
   const [selected,setSelected]=useState(()=>new Set(extras.filter(c=>c.checked).map(c=>c.id)));
   const saveLocal=async({scopeId,items}:Group)=>{
@@ -178,12 +179,24 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
     choice.permission==='native-action' && !selected.has(choice.id) &&
     item.transfers.some(transfer=>transfer.componentId===choice.componentId)));
   const action=restart?(launcher?'Apply and restart':'Switch version'):install?'Install':repair?'Allow selected':'Switch version';
+  const selectionsFor=({items}:Group)=>items.map(({subject,slot,previous,artifact,choices})=>({
+    subject,slot,previous,artifact,
+    grants:choices.filter(c=>!c.local&&selected.has(c.id)).map(({componentId,permission})=>({componentId,permission})),
+  }));
+  const submit=async(scopeId:string,selections:ReturnType<typeof selectionsFor>,checkOnly=false)=>{
+    const handle=await bridge.client.request('runtime-policy.begin-selection',{change:{scopeId,selections,
+      ...(restart && scopeId==='host'?{updateRequirements:true}:{}),
+      ...(checkOnly?{checkOnly:true}:{}),
+    }});
+    const deadline=Date.now()+60000;
+    while(!await bridge.client.request('runtime-policy.poll-selection',{handle})){
+      if(Date.now()>=deadline)throw Error('selection timeout');
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+  };
   const applyGroup=async(group:Group)=>{
     const {scopeId,items}=group;
-    const selections=items.map(({subject,slot,previous,artifact,choices})=>({
-      subject,slot,previous,artifact,
-      grants:choices.filter(c=>!c.local&&selected.has(c.id)).map(({componentId,permission})=>({componentId,permission})),
-    }));
+    const selections=selectionsFor(group);
     if(repair && selections.every(s=>!s.grants.length))return saveLocal(group);
     if(repair && scopeId==='host' && items.length===1){
       const {previous,artifact,grants}=selections[0];
@@ -202,14 +215,7 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
       }
     }
     try {
-      const handle=await bridge.client.request('runtime-policy.begin-selection',{change:{scopeId,selections,
-        ...(restart && scopeId==='host'?{updateRequirements:true}:{}),
-      }});
-      const deadline=Date.now()+60000;
-      while(!await bridge.client.request('runtime-policy.poll-selection',{handle})){
-        if(Date.now()>=deadline)throw Error('selection timeout');
-        await new Promise(resolve=>setTimeout(resolve,100));
-      }
+      await submit(scopeId,selections);
     } catch(error) {
       // A new shell or runtime can retire the caller before it receives the
       // receipt. Never replay a selection. Verify its exact saved instances.
@@ -228,7 +234,14 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
   const confirm=async()=>{
     if(saving || missingTask || missingNative)return;
     setSaving(true);
-    review.begin();
+    // Check the complete Host group before any stop, World save or native
+    // transfer. A missing receipt here can never be treated as a saved group.
+    const host=groups.find(g=>g.scopeId==='host');
+    if(host && (restart || groups.length>1)){
+      try{await submit(host.scopeId,selectionsFor(host),true);}
+      catch{review.onCheckFailed();setCheckFailed(true);setSaving(false);return;}
+    }
+    if(!review.begin())return;
     let destination:string|undefined;
     try{
       if(restart)await stopWorlds(bridge);
@@ -253,6 +266,12 @@ export function UpdatePermissions({bridge,review,failed,current}:{bridge:RootBri
     }catch{failed(restart?destination:undefined);decide(false);}
   };
   const cancel=()=>{if(!saving)decide(false);};
+  if(checkFailed)return <Dialog open title={t('Review updates')} onClose={cancel}>
+    <div className="orbit-row update-check-error" role="alert">
+      <Icon name="info"/><span>{t('Could not verify the General updates. Nothing was changed.')}</span>
+    </div>
+    <footer><Button className="primary" onClick={cancel}>{t('Close')}</Button></footer>
+  </Dialog>;
   return <Dialog open title={t(restart?'Review updates':install?'Install extension':repair?'Allow access':'Switch version')} onClose={cancel}>
     <div className="update-consent manage-stack">
       {restart && <Status>{t(launcher?'Restarting or quitting stops all running worlds.':'All worlds will stop. Restart Rintawa manually after applying updates.')}</Status>}

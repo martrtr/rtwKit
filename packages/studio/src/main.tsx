@@ -38,6 +38,7 @@ function hostRejected(work: Row['work']) {
 }
 type Project = { path: string; recipe: boolean };
 type World = { scope: string; title: string };
+type AutoReview = { target: number | string };
 type Snapshot = {
   projects: Row[];
   available: boolean;
@@ -65,7 +66,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
   useEffect(() => {
     void selectedDomain(client, 'rintawa.packages', 'rintawa/packages/v1').then(setPackages).catch(() => {});
   }, [client]);
-  const [state, set] = useState<Snapshot>();
+  const [state, set] = useState<Snapshot & { review: AutoReview | null }>();
   const [worlds, setWorlds] = useState<World[]>([]);
   const [selected, select] = useState('');
   const [offline, disconnected] = useState(false);
@@ -78,20 +79,24 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
   const [destinations, choose] = useState(['host']);
   const [slots, show] = useState<{ scope: string; values: (string | null)[] }>();
   const rail = useRef<HTMLElement>(null);
-  const pendingReview = useRef<number | string | null>(null);
+  const pendingReview = useRef<AutoReview | null>(null);
   const [hub, edit] = useState(false);
   const row = state?.projects.find((p) => p.config.path === selected) ?? state?.projects[0];
   const config = row?.config,
     work = row?.work;
   const path = config?.path;
   const blocked = offline || busy || !!state?.busy;
-  const refresh = async () => set(await api.request<Snapshot>('status', { path }));
+  const readStatus = async () => {
+    // A poll started before the build acknowledgement can finish after it.
+    const review = pendingReview.current;
+    return { ...await api.request<Snapshot>('status', { path }), review };
+  };
   useEffect(() => {
     let stopped = false,
       lastWorlds = 0;
     async function poll() {
       try {
-        const data = await api.request<Snapshot>('status', { path });
+        const data = await readStatus();
         if (stopped) return;
         set(data);
         disconnected(false);
@@ -115,7 +120,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     fail('');
     try {
       await fn();
-      await refresh();
+      set(await readStatus());
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       fail(message.includes('incomplete-build') ? t(
@@ -195,8 +200,8 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
     if (ok === null) throw Error(t('Update Web UI first.', 'Сначала обновите Web UI.'));
   }
   useEffect(() => {
-    const request = pendingReview.current;
-    if (request === null || !state || state.busy || busy || offline) return;
+    if (!state?.review || state.review !== pendingReview.current || state.busy || busy || offline) return;
+    const request = state.review.target;
     pendingReview.current = null;
     if (typeof request === 'string') {
       const result = state.projects.find(p => p.config.path === request)?.work;
@@ -298,7 +303,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
         {row && state && <div className="studio-actions">
           {connect}
           <Button className="primary rebuild-all" disabled={blocked || !state.available || !!pending}
-            onClick={() => run(async () => { pendingReview.current = await api.request<number>('build-all'); })}>
+            onClick={() => run(async () => { pendingReview.current = { target: await api.request<number>('build-all') }; })}>
             <Icon name="refresh" size={17}/>
             {state.batch && pending ? t('Building', 'Сборка') + ' · ' + (state.projects.length - pending) + '/' + state.projects.length :
               t('Rebuild all and restart', 'Пересобрать всё и перезапустить')}
@@ -392,7 +397,7 @@ function Studio({ api, client }: { api: DomainClient; client: Client }) {
                 disabled={blocked || !state?.available}
                 onClick={() => run(async () => {
                   await api.request('build', { path });
-                  pendingReview.current = config.path;
+                  pendingReview.current = { target: config.path };
                 })}
               >
                 <Icon name="refresh" size={17} />

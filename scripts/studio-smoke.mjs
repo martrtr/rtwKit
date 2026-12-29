@@ -13,6 +13,8 @@ import { eventually, redact } from './browser-driver.mjs';
 const root = await mkdtemp(join(tmpdir(), 'rtw-studio-test-'));
 const { core, home, cli, install, runtime, manager } = await installDesktop(root);
 install('settings-ui',{settings:['background-task'],appearance:['background-task']});
+const worldUI = install('world-ui', { workspace: ['background-task', 'asset-read'] });
+cli('world-default', worldUI);
 const worlds = Array.from({ length: 2 }, () => /^world = (.+)$/m.exec(cli('world-create'))[1]);
 const checkWorlds = async (digest) => {
   for (const id of worlds)
@@ -68,6 +70,14 @@ await writeFile(
 );
 const entry = join(project, 'web/index.html');
 await writeFile(entry, '<div class="probe">first</div><script type="module" src="./main.js"></script>');
+const hostProject = join(root, 'host-preflight');
+const hostManifest = 'id="example.host-preflight"\nname="Host Preflight"\nsdk="^0.0"\nversion="0.1.0"\n';
+await mkdir(hostProject);
+await writeFile(join(hostProject, 'rtw.toml'), await readFile(join(project, 'rtw.toml')));
+await writeFile(join(hostProject, 'manifest.toml'), hostManifest);
+const hostArchive = join(root, 'host-preflight.rtw');
+execFileSync(process.env.RTW_BINARY, ['build', hostProject, '--out', hostArchive]);
+const hostBefore = /^digest = (sha256:[0-9a-f]{64})$/m.exec(cli('install', hostArchive))[1];
 const start = () =>
   spawn(core, ['--home', home, 'run'], {
     env: { ...process.env, RUST_LOG: 'info' },
@@ -86,6 +96,7 @@ try {
     60000,
   );
   ({ chrome, cdp } = await openBrowser(root));
+  await cdp.call('Network.enable');
   await cdp.call('Emulation.setDeviceMetricsOverride', {
     width: 1360,
     height: 860,
@@ -257,6 +268,90 @@ try {
   await cdp.waitText('Review builds', panel);
   assert.equal(await selected(), first);
   await checkWorlds(first);
+  // A valid World update must not stop or save before an incompatible General update is detected.
+  const missingImport = 'studio-batch-missing-host-function';
+  await writeFile(join(hostProject, 'backend.wasm'), `(component (import "${missingImport}" (func)))`);
+  await writeFile(join(hostProject, 'manifest.toml'), hostManifest +
+    '[[components]]\nid="backend"\nkind="runtime"\ntarget="rintawa.runtime.wasm-component@1"\nentry="backend.wasm"\n');
+  await click('Add project');
+  await cdp.setInput('.folder', hostProject, panel);
+  await click('Find packages');
+  await cdp.click('Trust and build', panel);
+  await eventually(() => cdp.evaluate(`document.querySelector('.studio main h2')?.textContent === 'Host Preflight' &&
+    document.querySelector('.studio main section header strong')?.textContent === 'Ready for review'`, panel),
+    'Host-only project built and selected');
+  const activeWorld = worlds[0];
+  const worldState = () => cdp.worldCalls.findLast(call => call.ok && call.method === 'world-sessions.list-worlds')
+    ?.value.find(world => world.worldId === activeWorld);
+  const openWorld = async () => {
+    await cdp.click('Worlds');
+    const node = `button[data-id="${activeWorld}"]`;
+    const frame = await eventually(async () => (await cdp.panelContexts(node))[0], 'fixture World in Home');
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(node)}).click()`, frame, true);
+  };
+  await openWorld();
+  await eventually(() => worldState()?.active && worldState()?.pendingActive === null, 'fixture World running');
+  await cdp.click('Worlds');
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio with a running World');
+  await click('Rebuild all and restart');
+  await cdp.waitText('Review updates');
+  const selectedDigests = scope => cdp.evaluate(`
+    [...document.querySelector('.selection-group > strong[title="${scope}"]').parentElement.querySelectorAll('.permission-artifact code')]
+      .map(code => code.title)`);
+  const worldBuilds = await selectedDigests('world:' + activeWorld);
+  assert.equal(worldBuilds.length, 2);
+  assert.equal(worldBuilds[0], first);
+  assert.notEqual(worldBuilds[1], first);
+  const hostBuilds = await selectedDigests('host');
+  assert.equal(hostBuilds.length, 4);
+  assert.ok(hostBuilds.includes(hostBefore));
+  assert.ok(hostBuilds.includes(worldBuilds[1]));
+  const rejectedDigest = hostBuilds[hostBuilds.indexOf(hostBefore) + 1];
+  assert.match(rejectedDigest, /^sha256:[0-9a-f]{64}$/);
+  assert.notEqual(rejectedDigest, hostBefore);
+  const files = [profile, ...worlds.map(id => join(home, 'worlds', id, 'composition.toml'))];
+  const snapshot = () => Promise.all(files.map(path => readFile(path)));
+  const before = await snapshot();
+  const commands = cdp.worldCommands.length;
+  const logStart = log.length;
+  await cdp.evaluate('document.querySelector("dialog:modal footer .primary:enabled").click()', undefined, true);
+  const failedVerification = 'Could not verify the General updates. Nothing was changed.';
+  await cdp.waitText(failedVerification);
+  assert.equal(await cdp.evaluate(`[...document.querySelectorAll('dialog:modal [role="alert"]')]
+    .filter(alert => alert.textContent.trim() === ${JSON.stringify(failedVerification)}).length`), 1);
+  if (process.env.HUB_SCREENSHOTS)
+    await writeFile(join(process.env.HUB_SCREENSHOTS, 'studio-preflight.png'),
+      Buffer.from((await cdp.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await eventually(
+    () => log.slice(logStart).split('\n').some(line => line.includes(rejectedDigest) && line.includes(missingImport)),
+    'Host preflight rejected the staged import',
+  );
+  assert.deepEqual(await snapshot(), before);
+  await cdp.click('Close');
+  const reads = cdp.worldCalls.length;
+  await eventually(() => cdp.worldCalls.slice(reads).some(call => call.ok && call.method === 'world-sessions.list-worlds'),
+    'fresh World lifecycle after failed verification');
+  assert.equal(worldState()?.active, true);
+  assert.equal(worldState()?.pendingActive, null);
+  assert.equal(cdp.worldCommands.slice(commands).some(call => call.method === 'world-sessions.set-active'), false);
+  assert.equal(host.exitCode, null);
+  console.log('Studio batch rejected an incompatible General build before changing profiles or stopping an active World');
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after failed verification');
+  const hostProjectButton = JSON.stringify(`.studio .project[title=${JSON.stringify(hostProject)}]`);
+  await cdp.evaluate(`document.querySelector(${hostProjectButton}).click()`, panel, true);
+  await eventually(() => cdp.evaluate('document.querySelector(".studio main h2")?.textContent === "Host Preflight"', panel),
+    'selected Host-only project');
+  await click('Disconnect folder');
+  await eventually(() => cdp.evaluate(`!document.querySelector(${hostProjectButton})`, panel), 'Host-only project disconnected');
+  await openWorld();
+  await cdp.waitText('Stop World');
+  await cdp.click('Stop World');
+  await eventually(() => worldState()?.active === false && worldState()?.pendingActive === null, 'fixture World stopped');
+  await cdp.click('Worlds');
+  await cdp.manageSection('Studio');
+  panel = await eventually(async () => (await cdp.panelContexts('.studio'))[0], 'Studio after fixture cleanup');
   // A manual build needing consent opens review without a second click.
   // Declining leaves the old build active and review remains available.
   await writeFile(join(project, 'manifest.toml'),
