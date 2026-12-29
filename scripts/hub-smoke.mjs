@@ -230,6 +230,7 @@ print(json.dumps([a for a in tomllib.load(sys.stdin.buffer)['activations'] if a[
     assert.ok(runtimeRow?.includes(worldTitle)&&runtimeRow.includes(requiredTitle),runtimeRow);
     assert.ok(!runtimeRow.includes('Remove from library'));
     await capture('storage-usage');
+    await browseCached();
   }
   console.log(offline?'Scoped installation, provider warnings, shared build recheck and Host prerequisite review OK':
     'Signed Hub catalog, preview, library, likes before download, archive deletion, cancellation and scoped installation OK');
@@ -248,11 +249,48 @@ print(json.dumps([a for a in tomllib.load(sys.stdin.buffer)['activations'] if a[
   host.kill('SIGINT');
 }
 
+async function openHub(){
+  await cdp.click('Hub');
+  pm=await eventually(async()=>(await cdp.panelContexts('.package-hub'))[0],'Hub');
+}
+
+async function browseCached(){
+  // Seed display-only rows via the shell cache in this disposable browser.
+  const {build}=await import('vite');
+  const bundle=await build({configFile:false,logLevel:'silent',build:{write:false,target:'esnext',
+    lib:{entry:'packages/web-ui/src/cache.ts',formats:['iife'],name:'CacheFixture'}}});
+  const row=(id,platform,contracts)=>({id:'fixture/'+id,subject:'fixture.'+id,platform,contracts,
+    content:'rintawa.extension@1',file:{digest:'sha256:'+id[0].repeat(64),bytes:1},previews:[],
+    card:{name:id,version:'1',license:'MIT',summary:'',tags:[],changes:[]}});
+  const snapshot={platform:'linux-x86_64',rows:[
+    row('actor','windows-x86_64',{provides:['actor@1']}),row('book','any',{requires:['actor@1']}),
+  ]};
+  await cdp.evaluate(`(async()=>{${(Array.isArray(bundle)?bundle[0]:bundle).output[0].code}
+    await CacheFixture.cached({worldId:null,instanceId:${JSON.stringify(manager)},componentId:'hub'},
+      'hub/catalog-v1',new Blob([${JSON.stringify(JSON.stringify(snapshot))}],{type:'application/json'}));
+  })()`);
+  await openHub();
+  await cdp.waitText('Connect to WebSocket servers');
+  await cdp.click('Cancel');
+  const check=expr=>cdp.evaluate(expr,pm);
+  await cdp.waitText('Unavailable',pm);
+  assert.equal(await check('!!document.querySelector(".hub-search-modes").getClientRects().length'),false);
+  await cdp.click('Search filters',pm);
+  await cdp.waitViewportDialog(pm,1360,860);
+  await cdp.click('Provided contracts',pm);
+  await eventually(()=>check('document.activeElement.matches("input[type=search]")'),'contract input focus');
+  await cdp.setInput('.package-hub input[type=search]','actor@1',pm);
+  await cdp.click('Unavailable · actor',pm);
+  await cdp.waitViewportDialog(pm,1360,860);
+  assert.match(await check('document.querySelector(".hub-detail .hub-platform").innerText'),/Windows x64.*Linux x64/);
+  assert.equal(await check('!!document.querySelector(".hub-detail .primary")'),false);
+  await cdp.click('Find consumers of actor@1',pm);
+  await eventually(()=>check('document.activeElement.matches(".hub-active-filter") && document.querySelector("[data-hub-id]")?.dataset.hubId==="fixture/book"'),'matching consumer');
+  await cdp.click('Remove filter · Required contracts',pm);
+  await eventually(()=>check('!document.querySelector(".hub-active-filter") && document.querySelectorAll("[data-hub-id]").length===2'),'package search restored');
+}
+
 async function browse(){
-  async function openHub(){
-    await cdp.click('Hub');
-    pm=await eventually(async()=>(await cdp.panelContexts('.package-hub'))[0],'Hub');
-  }
   await openHub();
   await cdp.waitText('Connect to WebSocket servers');
   await cdp.waitText('Create and read private keys for this component');

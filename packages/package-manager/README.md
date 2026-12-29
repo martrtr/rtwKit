@@ -24,9 +24,12 @@ is authenticated with a pinned Ed25519 key. Packages checks the signed
 sequence, page hashes, file sizes and SHA-256 before trusting a download.
 If a refresh fails, the last verified catalog stays visible for this session.
 
-Cards for other platforms show both the required and current platform.
-You can inspect these cards, but their download and install actions are unavailable.
-Choose **Provides** or **Requires** and enter an exact
+For a build marked **Unavailable**, hover over the button or focus it to
+see the required platform. Select it to see why the build cannot be installed
+on your system.
+
+Open **Search filters** in the search bar, choose **Provided contracts**
+or **Required contracts** and enter an exact
 identifier such as `rintawa.character@2`. Select a contract on a card to find
 its consumers or providers. These links reflect declarations in the catalog.
 An extension without published metadata may still implement a contract.

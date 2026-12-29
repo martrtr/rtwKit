@@ -28,7 +28,7 @@ function withReaction(score:Metrics['rows'][string],liked:boolean){
 }
 const pageSize=12;
 const contractLabels={provides:'Provided contracts',requires:'Required contracts'} as const;
-const searchModes=[['','Packages'],['provides','Provides'],['requires','Requires']] as const;
+const searchModes=[['','Packages','package'],['provides',contractLabels.provides,'branch'],['requires',contractLabels.requires,'network']] as const;
 function kind(type:string){
   switch(type){
     case 'rintawa.extension@1':return t('Extensions');
@@ -131,9 +131,21 @@ function DeclaredContracts({row,find}: {row:Listing;find:(direction:ContractDire
   </section>;
 }
 
-function PlatformNotice({platforms}:{platforms:NonNullable<Entry['platformMismatch']>}){
-  return <p className="hub-incompatible"><Icon name="info" size={16}/>
-    <span>{t('Requires {required}. Current platform is {current}.',platforms)}</span>
+const platformNames=new Map([
+  ['windows-x86_64','Windows x64'],['windows-aarch64','Windows ARM64'],
+  ['linux-x86_64','Linux x64'],['linux-aarch64','Linux ARM64'],
+  ['macos-x86_64','macOS x64'],['macos-aarch64','macOS ARM64'],
+]);
+type PlatformMismatch=NonNullable<Entry['platformMismatch']>;
+function platformMessage({required,current}:PlatformMismatch){
+  return t('This build for {required} can’t be installed on {current}.',{
+    required:platformNames.get(required)??required,current:platformNames.get(current)??current,
+  });
+}
+
+function PlatformNotice({platforms}:{platforms:PlatformMismatch}){
+  return <p className="hub-platform">
+    <span className="hub-alert" aria-hidden="true">!</span>{platformMessage(platforms)}
   </p>;
 }
 
@@ -208,13 +220,15 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const busy=disabled || hub.busy;
   const scroll=useRef<HTMLElement>(null);
   const searchInput=useRef<HTMLInputElement>(null);
-  const activeSearchMode=useRef<HTMLButtonElement>(null);
-  const focusSearchMode=useRef(false);
+  const [filtersOpen,setFiltersOpen]=useState(false);
+  const activeFilter=useRef<HTMLButtonElement>(null);
+  const focusSearch=useRef<'input'|'filter'|null>(null);
   useEffect(()=>{
-    if(detail||!focusSearchMode.current)return;
-    focusSearchMode.current=false;
-    activeSearchMode.current?.focus({preventScroll:true});
-  },[detail]);
+    if(detail||filtersOpen||!focusSearch.current)return;
+    if(focusSearch.current==='filter')activeFilter.current?.focus({preventScroll:true});
+    else searchInput.current?.focus({preventScroll:true});
+    focusSearch.current=null;
+  },[detail,filtersOpen]);
   useEffect(()=>{
     if((!query&&!searchDirection)||detail||destination)return;
     const clear=(event:Event)=>{
@@ -229,7 +243,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const [refreshing,refresh]=useState(false);
   const reload=useRef(()=>run());
   reload.current=()=>run();
-  const canPull=!busy&&!refreshing&&!detail&&!destination&&error!=='permission';
+  const canPull=!busy&&!refreshing&&!detail&&!destination&&!filtersOpen&&error!=='permission';
   useEffect(()=>{
     const el=scroll.current;
     if(!el||!canPull)return;
@@ -280,8 +294,12 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     el.scrollTo({left:next*el.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
   }
   const selected=items.find(item=>item.row.id===detail);
+  function openListing(row:Listing,slide=0){
+    setPosition(slide);
+    setDetail(row.id);
+  }
   function findContract(direction:ContractDirection,id:string){
-    focusSearchMode.current=true;
+    focusSearch.current='filter';
     setSearchDirection(direction);
     setQuery(id);
     setFilter('');
@@ -335,7 +353,16 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   function action(item:Entry,expanded=false){
     const {row,cached,active,update,platformMismatch}=item;
-    if(platformMismatch)return <PlatformNotice platforms={platformMismatch}/>;
+    if(platformMismatch){
+      const required=platformMismatch.required;
+      return <Button className="hub-platform-button" aria-haspopup="dialog"
+        aria-label={t('Unavailable')+' · '+row.card.name}
+        aria-description={platformMessage(platformMismatch)}
+        onClick={()=>openListing(row)}>
+        <span aria-hidden="true"><span className="hub-alert">!</span>{t('Unavailable')}</span>
+        <span aria-hidden="true">{t('For {platform}',{platform:platformNames.get(required)??required})}</span>
+      </Button>;
+    }
 
     if(!cached){
       const transfer=state?.transfer;
@@ -357,7 +384,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         <Button className="danger" disabled={busy} onClick={()=>{setDetail(null);remove(cached);}}>
           <Icon name="trash" size={15}/>{t('Remove from library')}
         </Button>
-      </> : <Button onClick={()=>{setPosition(0);setDetail(row.id);}}>
+      </> : <Button onClick={()=>openListing(row)}>
         {active && <Icon name="check" size={15}/>}{t('Manage')}
       </Button>}
     </div>;
@@ -370,22 +397,19 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     </div>}
     <div className="hub-body">
       <div className="hub-filters"><h1>{t('Hub')}</h1>
-        <div className="hub-search-controls" role="search">
-          <div className="package-search" data-active={!!searchDirection}><Icon name="search" size={18}/>
-            <input ref={searchInput} type="search" placeholder={searchDirection?'contract@major':t('Search packages…')}
-              onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setSearchDirection('');setPage(0)}}}
-              aria-label={t(searchDirection?'Contract ID and major version':'Search packages')} value={query} title={query||undefined}
-              spellCheck={!searchDirection} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
-            {query&&<button type="button" className="icon-button hub-search-clear" aria-label={t('Clear search')} onClick={()=>{
-              setQuery('');setPage(0);searchInput.current?.focus();
-            }}><Icon name="close" size={18}/></button>}
-          </div>
-          <div className="hub-search-modes" role="group" aria-label={t('Search by')}>
-            {searchModes.map(([direction,label])=><button type="button" key={direction}
-              ref={searchDirection===direction?activeSearchMode:undefined}
-              aria-pressed={searchDirection===direction}
-              onClick={()=>{setPage(0);setSearchDirection(direction);}}>{t(label)}</button>)}
-          </div>
+        <div className="package-search" role="search" data-active={!!searchDirection}>
+          <Icon name="search" size={18}/>
+          <input ref={searchInput} type="search" placeholder={searchDirection?'contract@major':t('Search packages…')}
+            onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setQuery('');setSearchDirection('');setPage(0)}}}
+            aria-label={t(searchDirection?'Contract ID and major version':'Search packages')} value={query} title={query||undefined}
+            spellCheck={!searchDirection} onChange={e=>{setPage(0);setQuery(e.target.value);}}/>
+          {query&&<button type="button" className="icon-button hub-search-clear" aria-label={t('Clear search')} onClick={()=>{
+            setQuery('');setPage(0);searchInput.current?.focus();
+          }}><Icon name="close" size={18}/></button>}
+          <button className="icon-button hub-filter-toggle" type="button" aria-haspopup="dialog"
+            title={t('Search filters')} aria-label={t('Search filters')} onClick={()=>setFiltersOpen(true)}>
+            <Icon name="slidersHorizontal" size={20}/>
+          </button>
         </div>
         <div className="hub-controls">
           <Button aria-pressed={compact} aria-label={t('List view')} title={t('List view')} onClick={()=>setCompact(!compact)}>
@@ -401,13 +425,18 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         </Button>}
       </div>
       <nav className="hub-types">
+        {searchDirection&&<button className="hub-active-filter" ref={activeFilter} type="button"
+          aria-label={t('Remove filter')+' · '+t(contractLabels[searchDirection])}
+          onClick={()=>{setSearchDirection('');setQuery('');setPage(0);searchInput.current?.focus();}}>
+          {t(searchDirection==='provides'?'Provides':'Requires')}<Icon name="close" size={16}/>
+        </button>}
         {['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
           <button key={type} aria-pressed={type===filter} onClick={()=>{setPage(0);setFilter(type);}}>
             {type==='updates'?t('Update available'):type?kind(type):t('All types')}
             <span>{type==='updates'?count:type?items.filter(i=>i.row.content===type).length:items.length}</span>
           </button>)}
       </nav>
-      {!selected && problem}
+      {problem}
       {busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
       {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3>
         <p>{t(searchDirection?'Use the exact contract ID and major version.':'Try a different name, version or type.')}</p></div>}
@@ -435,7 +464,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
                 </div>
                 <div className="hub-feature-info">
                   {stats(item,true)}
-                  <button className="hub-open" onClick={()=>{setPosition(current);setDetail(item.row.id)}}>
+                  <button className="hub-open" onClick={()=>openListing(item.row,current)}>
                     <Avatar item={item} client={client} api={api}/>
                     <span className="hub-byline">{kind(item.row.content)} · {item.row.id.split('/')[0]}</span>
                     <span className="hub-title">{item.row.card.name}</span>
@@ -460,7 +489,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           const {row}=item;
           return <article key={row.id} data-hub-id={row.id}>
             {!compact&&row.previews.length>0&&<Preview client={client} api={api} row={row} position={Math.max(0,row.previews.findIndex(p=>!/[.](mp4|webm)$/.test(p.file)))} key={row.previews[0].digest}/>}
-            <button className="hub-open" onClick={()=>{setPosition(0);setDetail(row.id);}}>
+            <button className="hub-open" onClick={()=>openListing(row)}>
               <Avatar item={item} client={client} api={api}/>
               <div className="hub-description">
                 <h2>{row.card.name}<small>{row.card.version}</small></h2>
@@ -479,6 +508,22 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         <Button disabled={offset+pageSize>=filtered.length} onClick={()=>setPage(offset/pageSize+1)} aria-label={t('Next')}>→</Button>
       </div>}
     </div>
+    <Dialog open={filtersOpen} title={t('Search filters')} onClose={()=>setFiltersOpen(false)}>
+      <div className="orbit-group hub-search-modes" role="group" aria-label={t('Search by')}>
+        {searchModes.map(([direction,label,icon])=><button type="button" key={direction} className="orbit-row"
+          aria-pressed={searchDirection===direction} onClick={()=>{
+            focusSearch.current='input';
+            setFiltersOpen(false);
+            if(query && direction!==searchDirection && (!direction || !searchDirection) &&
+              !items.some(item=>matches(item,query,direction)))setQuery('');
+            setSearchDirection(direction);
+            setPage(0);
+          }}>
+          <Icon name={icon}/><span>{t(label)}</span>
+          {searchDirection===direction&&<Icon name="check"/>}
+        </button>)}
+      </div>
+    </Dialog>
     <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>setDetail(null)}>
       {selected && !destination && <div className="hub-detail">
         <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
@@ -503,7 +548,6 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
               {build.hubId??'RTW'} · {build.version} · {build.digest.slice(7,19)}
             </Button>)}
         </div>}
-        {problem}
         <footer>{stats(selected)}{selected.compatible&&action(selected,true)}</footer>
       </div>}
     </Dialog>
