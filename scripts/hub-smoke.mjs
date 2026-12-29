@@ -330,6 +330,12 @@ async function browseCached(){
   await cdp.waitText('Connect to WebSocket servers');
   await cdp.click('Cancel');
   const check=expr=>cdp.evaluate(expr,pm);
+  async function expandContracts(){
+    await eventually(()=>check('!!document.querySelector("dialog:modal .hub-metadata .hub-contracts")'),'extension metadata');
+    assert.equal(await check('document.querySelector(".hub-metadata").open'),false);
+    assert.equal(await check('document.querySelector(".hub-contracts").checkVisibility()'),false);
+    await check('document.querySelector(".hub-metadata summary").click()');
+  }
   const expectRows=(...ids)=>eventually(()=>check(`[...document.querySelectorAll('[data-hub-id]')]
     .map(card=>card.dataset.hubId).sort().join(',')===${JSON.stringify(ids.sort().join(','))}`),'Hub rows '+ids.join(', '));
   await cdp.waitText('Unavailable',pm);
@@ -345,6 +351,8 @@ async function browseCached(){
   assert.equal(await check('!!document.querySelector(".hub-detail .primary")'),false);
   assert.equal(await check('!!document.querySelector(".hub-release-history")'),false);
   assert.equal(await check('!!document.querySelector(".hub-release-check")'),false);
+  await capture('hub-contracts-collapsed');
+  await expandContracts();
   await capture('hub-provider-connections');
   await cdp.click('Compare providers for actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
@@ -353,15 +361,18 @@ async function browseCached(){
   assert.equal(await check('!!document.querySelector(\'[data-hub-id="fixture/cast"] .hub-platform-button\')'),false);
   await capture('hub-provider-alternatives');
   await cdp.click('Unavailable · actor',pm);
+  await expandContracts();
   await cdp.click('Find consumers of actor@1',pm);
   await expectRows('fixture/book');
   await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'consumer search focus');
   await check('document.querySelector(\'[data-hub-id="fixture/book"] .hub-open\').click()');
+  await expandContracts();
   await cdp.click('Find providers of actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
   await cdp.click('Remove filter · Provided contracts',pm);
   await expectRows('fixture/actor','fixture/book','fixture/cast','fixture/director','fixture/epic');
   await check('document.querySelector(\'[data-hub-id="fixture/director"] .hub-open\').click()');
+  await expandContracts();
   await cdp.waitText('actor@2',pm);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-compare-providers")'),false);
   assert.equal(await check('!!document.querySelector(".hub-release-history")'),false);
@@ -392,6 +403,7 @@ async function browseCached(){
   await check('document.querySelector(\'[data-hub-id="fixture/epic"] .hub-open\').click()');
   await cdp.waitViewportDialog(pm,1360,860);
   assert.equal(await check('!!document.querySelector(".hub-detail .hub-contracts")'),false);
+  assert.equal(await check('document.querySelectorAll(".hub-metadata").length'),1);
   assert.equal(await check('!!document.querySelector(".hub-release-check")'),false);
   assert.equal(await check('document.querySelector(".hub-release-history")?.open'),false);
   await check('document.querySelector(".hub-release-history summary").click()');

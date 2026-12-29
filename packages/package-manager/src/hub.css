@@ -18,7 +18,11 @@
 }
 .hub-search-modes svg{flex:none}
 .hub-search-modes button[aria-pressed=true]{background:var(--rtw-selected);color:var(--rtw-selected-text)}
-.hub-contracts{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-block:18px}
+.hub-metadata{margin-block-start:10px}
+.hub-metadata summary{width:fit-content;max-width:100%;min-height:44px;padding:6px 12px;color:var(--orbit-secondary)}
+.hub-metadata summary:hover,.hub-metadata[open] summary{background:var(--rtw-hover)}
+.hub-metadata>p,.hub-metadata>code{color:var(--rtw-muted);font-size:13px;margin-block:4px}
+.hub-contracts{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-block:12px}
 .hub-contract-links{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;margin-top:5px}
 .hub-contract-link{display:flex;align-items:center;flex-wrap:wrap;gap:2px;min-width:0;max-width:100%}
 .hub-contract-links .rtw-button{
@@ -134,11 +138,14 @@
 .hub-local-builds{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-block:12px}
 .hub-local-builds strong{flex-basis:100%;overflow-wrap:anywhere}
 .hub-release-history{margin-block:12px}
-.hub-release-history summary,.hub-release-history li{display:flex;align-items:center;gap:10px;background:var(--rtw-hover);border-radius:22px}
-.hub-release-history summary{padding:12px 16px;cursor:pointer;font-weight:600;list-style:none}
-.hub-release-history summary::-webkit-details-marker{display:none}
-.hub-release-history summary svg:last-child{margin-inline-start:auto}
-.hub-release-history[open] summary svg:last-child{rotate:180deg}
+.hub-detail summary,.hub-release-history li{display:flex;align-items:center;gap:10px;border-radius:22px}
+.hub-detail summary{cursor:pointer;font-weight:600;list-style:none}
+.hub-detail summary::-webkit-details-marker{display:none}
+.hub-detail summary svg{flex:none}
+.hub-detail summary svg:last-child{margin-inline-start:auto}
+.hub-detail details[open] summary svg:last-child{rotate:180deg}
+.hub-release-history summary,.hub-release-history li{background:var(--rtw-hover)}
+.hub-release-history summary{padding:12px 16px}
 .hub-release-history[open] summary{border-end-start-radius:6px;border-end-end-radius:6px}
 .hub-release-history ul{list-style:none;margin:3px 0 0;padding:0;display:grid;gap:3px}
 .hub-release-history li{justify-content:space-between;flex-wrap:wrap;padding:7px 9px 7px 16px;border-radius:6px}

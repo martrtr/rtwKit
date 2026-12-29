@@ -141,8 +141,7 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
 function DeclaredContracts({entry,items,find}: {entry:Entry;items:Entry[];find:(direction:ContractDirection,id:string)=>void}){
   const declaration=entry.declared;
   const alternatives=alternativeContracts(entry,items);
-  return <section className="hub-contracts">
-    <h3>{t('Declared contracts')}</h3>
+  return <div className="hub-contracts">
     {!declaration?<p className="muted">{t('Contract metadata unavailable')}</p>:([
       ['provides','requires','Find consumers','Find consumers of {contract}'],
       ['requires','provides','Find providers','Find providers of {contract}'],
@@ -160,7 +159,7 @@ function DeclaredContracts({entry,items,find}: {entry:Entry;items:Entry[];find:(
         </div>):<small>{t('None declared')}</small>}
       </div>
     </div>)}
-  </section>;
+  </div>;
 }
 
 const platformNames=new Map([
@@ -440,7 +439,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   function releaseHistory({row,history}:Entry){
     if(!history.length)return null;
-    return <details className="hub-release-history" key={row.id} ref={previousDetails}>
+    return <details className="hub-release-history" ref={previousDetails}>
       <summary><Icon name="archive" size={19}/>{t('Previous releases')}<Icon name="chevron" size={18}/></summary>
       <ul>{history.map(({version,file,cached,contracts})=>{
         const progress=downloadProgress(row.id,file);
@@ -636,7 +635,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </div>
     </Dialog>
     <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>{setDetail(null);setHistoryRequest(null);setCheckTarget(null);}}>
-      {selected && !destination && <div className="hub-detail">
+      {selected && !destination && <div className="hub-detail" key={selected.row.id}>
         <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
           <small>{selected.row.id} · {selected.row.card.version} · {selected.row.card.license} · {selected.row.file.bytes.toLocaleString(locale)} B</small>
         </div>
@@ -648,10 +647,15 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
           </Button>)}</div>}
         <p>{selected.row.card.summary}</p>
-        {selected.row.subject && <DeclaredContracts entry={selected} items={items} find={findContract}/>}
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
-        <details><summary>{t('Metadata')}</summary><p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code></details>
+        <details className="hub-metadata">
+          <summary><Icon name={selected.row.subject?'network':'package'} size={18}/>
+            {t(selected.row.subject?'Contracts and metadata':'Metadata')}<Icon name="chevron" size={18}/>
+          </summary>
+          {selected.row.subject && <DeclaredContracts entry={selected} items={items} find={findContract}/>}
+          <p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code>
+        </details>
         {checkRow&&<section className="hub-release-check">
           <div className="hub-release-check-controls">
             <label>{t('Check in')}<select className="rtw-input" value={checkScope}
