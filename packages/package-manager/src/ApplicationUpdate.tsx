@@ -1,7 +1,7 @@
 import { domainRead } from './read';
 import { useEffect, useState } from 'react';
 import type { DomainClient } from '@rintawa/domain';
-import { Button, Dialog, Status } from '@rintawa/ui';
+import { Button, Dialog, Icon } from '@rintawa/ui';
 import type { Artifact } from './inventory';
 import { updateError } from './update-error';
 import { t } from './i18n';
@@ -39,13 +39,13 @@ export function ApplicationUpdate({ domain, artifact, disabled }: Props) {
     catch { setFailure(unknown); setPending(false); }
   };
   return <>
-    <Button className="primary" disabled={disabled || pending} onClick={() => setConfirm(true)}>{t('Update Rintawa')}</Button>
+    <Button className="primary" disabled={disabled || pending} onClick={() => { setFailure(''); setConfirm(true); }}>{t('Update Rintawa')}</Button>
     <Dialog title={t('Update Rintawa')} open={confirm} onClose={() => { if (!pending) setConfirm(false); }}>
       <p>{t('Verify and update Core and the launcher, then restart Rintawa? All running worlds will stop.')}</p>
       <p>{artifact.name} · {artifact.version}</p>
       <code>{artifact.digest}</code>
       {ticket && <p role="status">{t('Verifying build…')}</p>}
-      {failure && <Status error>{failure}</Status>}
+      {failure && <div className="packages-error" role="alert"><Icon name="info"/><span>{failure}</span></div>}
       <footer>
         <Button disabled={pending} onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
         <Button className="primary" disabled={pending || disabled} onClick={() => void update()}>{t(pending ? 'Working…' : 'Verify and restart')}</Button>

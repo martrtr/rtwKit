@@ -30,6 +30,42 @@ function checkBuild(number) {
     assert.equal(spawnSync('cmp', ['-s', core + suffix, expected]).status, 0, expected);
   }
 }
+const installedPair = () => Promise.all(['', '-launcher'].map(async suffix =>
+  createHash('sha256').update(await readFile(core + suffix)).digest('hex')));
+
+function openArchive(cdp, panel, digest) {
+  return eventually(() => cdp.evaluate(`(() => {
+    if (document.querySelector('dialog:modal, .packages-status .working')) return false;
+    const row = document.querySelector('button[data-archive-digests~="${digest}"]');
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`, panel, true), 'archive ' + digest);
+}
+
+async function openSystem(cdp) {
+  await cdp.manageSection('System');
+  return eventually(async()=> (await cdp.panelContexts('.system-page select'))[0], 'System update settings');
+}
+
+function changeBranch(cdp, panel, channel) {
+  return cdp.evaluate(`(() => {
+    const select = document.querySelector('.system-page select');
+    select.value = ${JSON.stringify(channel)};
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`,panel,true);
+}
+
+async function changeTheme(cdp, mode) {
+  await cdp.manageSection('Appearance');
+  const appearance=await eventually(async()=> (await cdp.panelContexts('#settings-theme:enabled'))[0], 'Appearance theme');
+  await cdp.evaluate(`(() => {
+    const select = document.querySelector('#settings-theme');
+    select.value = ${JSON.stringify(mode)};
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`,appearance,true);
+  await eventually(()=>cdp.evaluate(`document.documentElement.style.colorScheme===${JSON.stringify(mode)}`), mode+' theme');
+}
 install('settings-ui',{settings:['background-task'],appearance:['background-task']});
 if (release) {
   cli('grant-runtime',manager,'backend','http-request');
@@ -145,9 +181,7 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2],'w',zipfil
   const before=binding();
   await cdp.manageSection('Packages');
   const panel=await eventually(async()=>(await cdp.panelContexts('.packages'))[0],'Packages');
-  await cdp.waitText('Local library',panel);
-  await cdp.evaluate(`[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()`,panel,true);
-  await eventually(()=>cdp.evaluate(`(()=>{const row=document.querySelector('tr[data-archive-digests~="${digest}"]');if(!row)return false;row.click();return true;})()`,panel,true),'both builds');
+  await openArchive(cdp,panel,digest);
   await cdp.evaluate(`(()=>{const picker=document.querySelector('.version-picker select');picker.value='${digest}';picker.dispatchEvent(new Event('change',{bubbles:true}));})()`,panel,true);
   await cdp.click('Switch version',panel);
   await cdp.waitText('Keep permissions');
@@ -202,14 +236,13 @@ try {
     await cdp.call('Page.navigate', { url });
     await cdp.waitShell();
     if (!release && index <= 1) {
-      await cdp.openSettingsSection('Package Manager','general');
+      await cdp.manageSection('System');
       const settings=await eventually(async()=>(await cdp.panelContexts('#hub-statistics'))[0],'Hub settings');
       assert.equal(await cdp.evaluate('document.querySelector("#hub-statistics").checked',settings),index===0);
       if (index===0) {
         await cdp.evaluate('document.querySelector("#hub-statistics").click()',settings,true);
         await eventually(()=>cdp.evaluate('document.querySelector("#hub-statistics:not(:checked):enabled")!==null',settings),'disabled Hub statistics');
       }
-      await cdp.click('Close dialog');
     }
     if (release && index===0) {
       await cdp.click('Rintawa update');
@@ -239,30 +272,17 @@ try {
       if (index === 1) {
         await eventually(()=>cdp.evaluate("document.querySelector('.update-indicator')?.textContent==='27'"),'commit count after restart');
       } else if (index === 2) {
-        await cdp.openSettingsSection('Package Manager','general');
-        const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'updated settings');
+        const settings=await openSystem(cdp);
         await cdp.waitText('Up to date',settings);
-        await cdp.click('Close dialog');
       }
       await cdp.manageSection('Packages');
       const panel = await eventually(async () => (await cdp.panelContexts('.packages'))[0], 'package manager');
-      await cdp.waitText('Local library', panel);
-      await cdp.evaluate("[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.startsWith('Local library')).click()",panel,true);
-      await cdp.evaluate(`(() => {
-        const type=document.querySelector('.package-filters select');
-        type.value='Application';
-        type.dispatchEvent(new Event('change',{bubbles:true}));
-      })()`,panel,true);
       checkBuild(index + 1);
       const builds = [['invalid','equal','foreign','mixed','valid'],['equal'],['valid']][index];
       for (const build of builds) {
         const id=releases.get(build);
         console.log("Checking release", build, "on Core",index+1);
-        await eventually(() => cdp.evaluate(`(() => {
-          const row=document.querySelector('[data-archive-digests*="${id}"]');
-          if (!row) return false;
-          row.click();return true;
-        })()`,panel,true), 'application package row');
+        await openArchive(cdp,panel,id);
         if (index===0 && build==='valid') {
           const lock=spawn('flock',[join(root,'.rintawa-update.lock'),'sh','-c','echo locked; cat']);
           try {
@@ -288,7 +308,25 @@ try {
           await cdp.waitText(({invalid:'Invalid signature', foreign:'Incompatible platform', mixed:'Mismatched build'})[build] ?? 'Not a newer build',panel);
           await cdp.click('Cancel',panel);
           checkBuild(index + 1);
+          if (index!==2) await cdp.click('Close dialog',panel);
         }
+      }
+      if (index===2) {
+        const previousArchive=join(home,'artifacts','sha256',releases.get('valid').slice(7)+'.rtw');
+        const otherArchive=join(home,'artifacts','sha256',releases.get('equal').slice(7)+'.rtw');
+        assert.ok((await stat(previousArchive)).isFile());
+        const before=await installedPair();
+        await cdp.click('Remove from library',panel);
+        await eventually(()=>cdp.evaluate(`
+          [...document.querySelectorAll('dialog:modal')].at(-1)?.getAttribute('aria-label')==='Remove from library'`,panel),
+          'application archive removal confirmation');
+        await cdp.click('Remove from library',panel);
+        await eventually(()=>cdp.evaluate(`!document.querySelector('dialog:modal, button[data-archive-digests~="${releases.get('valid')}"]')`,panel),
+          'removed application archive disappeared from the library');
+        await assert.rejects(stat(previousArchive),{code:'ENOENT'});
+        assert.ok((await stat(otherArchive)).isFile());
+        assert.deepEqual(await installedPair(),before);
+        console.log('PASS explicit archive removal preserved both installed executables');
       }
       if (index === 1) {
         const capture = async name => {
@@ -309,26 +347,19 @@ try {
           return frame;
         };
         await capture('badge');
+        await changeTheme(cdp,'dark');
         const dark=await open('dark');
         await size(390,720);
         await eventually(()=>cdp.evaluate('innerWidth<390 && document.body.scrollWidth<=innerWidth && document.querySelector(".release-panel footer").getBoundingClientRect().bottom<=innerHeight+1',dark),'narrow display');
         await capture('mobile');
         await size(1160,900);
         await cdp.click('Close dialog');
-        await cdp.openSettingsSection('Package Manager','general');
-        const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'feed settings');
-        const branch=async channel=>cdp.evaluate(`(()=>{const e=document.querySelector('select[aria-label=Branch]');e.value='${channel}';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,settings);
-        await branch('dev');
-        await cdp.waitText('No release for this platform on the selected branch.',settings);
-        await branch('main');
+        const settings=await openSystem(cdp);
+        await changeBranch(cdp,settings,'dev');
+        await cdp.waitText('No release for this platform on the selected branch.');
+        await changeBranch(cdp,settings,'main');
         await cdp.waitText('View update',settings);
-        await cdp.click('Close dialog');
-        await cdp.openSettingsSection('Appearance','general');
-        const appearance=await eventually(async()=>(await cdp.panelContexts('#settings-theme'))[0],'appearance');
-        await eventually(()=>cdp.evaluate('!document.querySelector("#settings-theme").disabled',appearance),'theme ready');
-        await cdp.evaluate(`(()=>{const e=document.querySelector('#settings-theme');e.value='light';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,appearance);
-        await eventually(()=>cdp.evaluate('document.documentElement.style.colorScheme==="light"'),'light theme');
-        await cdp.click('Close dialog');
+        await changeTheme(cdp,'light');
         const update=await open('light');
         console.log('PASS commit dismissal, channel error/retry, dark, light and narrow layouts');
         await cdp.click('Update Now',update);
@@ -341,9 +372,8 @@ try {
       if(index<2)continue;
       assert.equal(await cdp.evaluate("document.querySelector('.update-indicator')"), null);
       console.log('PASS 1 -> 2 -> 3 and refusal of 3 -> 2 on one supervisor');
-      await cdp.openSettingsSection('Package Manager','general');
-      const settings=await eventually(async()=>(await cdp.panelContexts('select[aria-label=Branch]'))[0],'switch settings');
-      await cdp.evaluate(`(()=>{const e=document.querySelector('select[aria-label=Branch]');e.value='dev';e.dispatchEvent(new Event('change',{bubbles:true}));})()`,settings);
+      const settings=await openSystem(cdp);
+      await changeBranch(cdp,settings,'dev');
       await cdp.waitText('View update',settings);
       await cdp.click('View update',settings);
       await cdp.waitText('main #3 → dev #2',settings);
