@@ -339,6 +339,10 @@
  .hub-grid footer .rtw-button{font-size:14px;padding:0 10px}
 }
 @container(max-width:480px){
+ .hub-contract-index summary{padding-inline:12px;gap:6px}
+ .hub-contract-index .orbit-row{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:2px}
+ .hub-contract-index .orbit-row>svg{grid-area:1/2/3}
+ .hub-contract-index .orbit-row b{font-size:15px}
  .hub-grid footer{gap:4px}
  .hub-grid footer .rtw-button{gap:4px;padding-inline:8px}
  .hub-grid footer .hub-platform-button{font-size:13px;padding-inline:6px}
