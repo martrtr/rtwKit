@@ -1,7 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readInventory, readTemplateUsage, readUsage, olderBuilds } from '../src/inventory.ts';
+import { readInventory, readTemplateUsage, readUsage, olderBuilds, templateSetup } from '../src/inventory.ts';
 const build = n => ({digest: 'sha256:'+String(n).padStart(64,'0'), name: 'Package', content:'rintawa.extension@1', subject:'example.package', version:'1.0.0'});
+
+test('template setup groups exact local builds and requires one enabled copy per digest',()=>{
+  const first=build(1),second={...build(2),subject:'other.package'};
+  const library=new Map([first,second].map(item=>[item.digest,item]));
+  const required=[first,first,second].map(({digest},index)=>({artifact:digest,target:'target'+index,componentId:'backend'}));
+  const setup=(...host)=>templateSetup(required,host,library);
+  const copy={...first,enabled:true,slot:'named',instanceId:'one'};
+  assert.deepEqual(setup().install,[first,second]);
+  assert.deepEqual(setup(copy,{...copy,enabled:false,instanceId:'two'}).install,[second]);
+  assert.deepEqual(setup(copy,{...second,enabled:true}).pending,[]);
+  const duplicate=setup(copy,{...copy,instanceId:'two'});
+  assert.deepEqual(duplicate.install,[]);
+  assert.deepEqual(duplicate.pending[0].copies.map(s=>s.instanceId),['one','two']);
+  assert.equal(setup({...copy,enabled:false}).pending[0].copies[0].slot,'named');
+  assert.deepEqual(setup({...copy,enabled:false}).install,[]);
+  assert.deepEqual(setup({...copy,digest:build(3).digest}).install,[],'same version, different build');
+});
+
+test('template setup never guesses between occupied slots or substitutes a missing archive',()=>{
+  const required=[1,2].map(n=>({artifact:build(n).digest}));
+  const library=new Map([1,2].map(n=>[build(n).digest,build(n)]));
+  assert.deepEqual(templateSetup(required,[],library).install,[],'two builds for one default slot');
+  library.delete(build(2).digest);
+  const {pending,install}=templateSetup(required,[],library);
+  assert.equal(pending[1].artifact,null);
+  assert.deepEqual(install,[]);
+  library.set(build(1).digest,{...build(1),error:'invalid'});
+  assert.equal(templateSetup(required,[],library).pending[0].artifact,null);
+});
 test('all exact builds are loaded newest-first, including same-version and boundary duplicates', async () => {
   const calls = [];
   const expected = Array.from({length:33}, (_,i)=>build(33-i));

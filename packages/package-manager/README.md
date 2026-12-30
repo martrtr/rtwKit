@@ -90,8 +90,11 @@ controls and **Remove from library**. The Host refuses
 to delete builds still referenced by a World, template or profile. **Install** opens the destination picker. Choose **General** or a saved World before reviewing permissions. Stop a running World before installing there.
 If several named copies exist, select the exact copy in **Packages** and
 choose the downloaded version there. **Create World** checks the template's
-exact Host requirements. If a required build is inactive, use **Show in library**
-to enable it or switch to it in General before creating the World.
+exact Host requirements. If the required extensions are new to General,
+**Install in General** lets you review them together. After approval, you
+return to World creation. Cancelling World creation keeps the extensions.
+For an existing extension, open its library entry to switch builds or enable
+exactly one copy of the required build, then retry **Create World**.
 Other content stays in the library until a compatible tool uses it. A theme
 download does not change your appearance. **Update available** filters the
 catalog to newer builds from listings you downloaded. Changes to the selected build require confirmation.

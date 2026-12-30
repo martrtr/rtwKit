@@ -4,6 +4,28 @@ import type {ExecutionRequirement} from './extension-updates';
 export type Artifact = { hubId?: string | null; digest: string; content: string | null; name: string; version: string | null; subject: string | null; error?: string | null };
 type Page = { items: Artifact[]; next: string | null };
 
+// Core imports a template's embedded archives into the library. Several targets
+// may use the same archive, but each needs exactly one enabled General copy.
+export function templateSetup(required:ExecutionRequirement[],host:Selection[],library:Map<string,Artifact>){
+  const pending=[];
+  const install:Artifact[]=[];
+  const subjects=new Set(host.map(item=>item.subject));
+  for(const digest of new Set(required.map(r=>r.artifact))){
+    const copies=host.filter(item=>item.digest===digest);
+    const enabled=copies.filter(item=>item.enabled);
+    if(enabled.length===1)continue;
+    const local=library.get(digest);
+    const artifact=local?.content==='rintawa.extension@1' && local.subject && !local.error?local:null;
+    pending.push({digest,artifact,copies:enabled.length?enabled:copies});
+    // Never use a template to choose an instance to replace or enable.
+    if(artifact?.subject && !subjects.has(artifact.subject)){
+      subjects.add(artifact.subject);
+      install.push(artifact);
+    }
+  }
+  return {pending,install:install.length===pending.length?install:[]};
+}
+
 /** Follow the Host's opaque newest-first cursor, retaining exact builds in order. */
 export async function readInventory(read: (after: string | null) => Promise<Page>, signal?: AbortSignal): Promise<Artifact[]> {
   const items = new Map<string, Artifact>(), cursors = new Set<string>();

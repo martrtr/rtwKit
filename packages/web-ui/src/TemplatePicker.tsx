@@ -89,7 +89,9 @@ export function TemplatePicker({bridge,sources,templates,disabled,update,choose}
       disabled={disabled||!!pending||retrying||!!row.invalidReason} onClick={row.download??(()=>choose(row.digest,templates))}>
       <span className="orbit-tile"><Icon name="bookOpenText"/></span>
       <span><b>{row.name}{duplicates.has(row.name)&&' · '+row.digest.slice(7,15)}</b>
-        {pending===row.digest?<progress aria-label={t('Download .rtw')}/>:<small>{row.invalidReason||row.description||t('Template')}</small>}
+        {pending===row.digest?<progress aria-label={t('Download .rtw')}/>:<small>{row.invalidReason==='Required exact Host runtime is not installed or enabled'
+          ?t('Open this template in Packages to check the required extensions.')
+          :row.invalidReason||row.description||t('Template')}</small>}
       </span><Icon name={row.download?'download':'chevronRight'} size={20}/>
     </button>)}
     {!error&&sources.some(source=>!catalogs.has(source.id))&&<progress className="template-loading" aria-label={t('From a template')}/>}

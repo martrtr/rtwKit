@@ -17,8 +17,10 @@ const subject=offline?'rintawa.rtwkit.narrator':'rintawa.rtwkit.memory';
 const worldArgs=[];
 const namedTemplate='Named copy',archiveTemplate='Archived Translator';
 const archiveRecipe=join(root,'archived-translator.rtw');
+const setupTemplate='Host setup smoke';
+const setupRecipe=join(root,'host-setup.rtw');
 const fixtureDigest=async name=>'sha256:'+createHash('sha256').update(await readFile(join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'))).digest('hex');
-let archivedTranslator,namedDigest;
+let archivedTranslator,namedDigest,setupDigest;
 if(offline){
   for(const name of group)cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,name+'.rtw'));
   // Import the equal-version copy first so it is older without ever being selected.
@@ -32,28 +34,32 @@ if(offline){
   const recipe=join(root,'named.rtw');
   execFileSync('python3',['-c',`
 import hashlib,json,pathlib,sys,zipfile
-kit,recipe,name,archive_recipe,archive_name,archived_digest=sys.argv[1:]
+kit,recipe,name,archive_recipe,archive_name,archived_digest,setup_recipe,setup_name=sys.argv[1:]
 def digest(name):
     return 'sha256:'+hashlib.sha256((pathlib.Path(kit)/(name+'.rtw')).read_bytes()).hexdigest()
-def write_template(path,name,components):
+def write_template(path,name,components,*extra):
     runtime=dict(artifact=digest('web-runtime'),componentId='runtime',target='rintawa.runtime.web-bundle@2')
     with zipfile.ZipFile(path,'w') as archive:
         archive.writestr('rtw.toml','format = 1\\ncontent = "rintawa.world-template@1"\\nentry = "template.json"\\n')
-        archive.writestr('template.json',json.dumps(dict(format=1,name=name,components=components,composition={},hostRequirements=[runtime])))
+        archive.writestr('template.json',json.dumps(dict(format=1,name=name,components=components,composition={},hostRequirements=[runtime,*extra])))
 components=[
     dict(slot='translator',artifact=digest('translator'),enabled=True),
     dict(slot='reserve',artifact=digest('character'),enabled=False,defaultSlot=False)]
 write_template(recipe,name,components)
 write_template(archive_recipe,archive_name,[dict(slot='reserve',artifact=archived_digest,enabled=False,defaultSlot=False)])
+write_template(setup_recipe,setup_name,[],
+    dict(artifact=digest('character'),componentId='backend',target='rintawa.runtime.wasm-component@1'),
+    dict(artifact=digest('scenes'),componentId='backend',target='rintawa.runtime.wasm-component@1'))
 with zipfile.ZipFile(pathlib.Path(kit)/'ai-provider.rtw') as source, zipfile.ZipFile(pathlib.Path(recipe).with_name('missing.rtw'),'w') as dest:
     for item in source.infolist():
         data=source.read(item)
         if item.filename=='manifest.toml': data=data.replace(b'rintawa.rtwkit.ai-provider',b'fixture.missing')
         if item.filename=='contracts.json': data=json.dumps(dict(requires=['missing@1']))
         dest.writestr(item,data)
-`,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe,namedTemplate,archiveRecipe,archiveTemplate,archivedTranslator]);
+`,process.env.RTWKIT_SMOKE_ARTIFACTS,recipe,namedTemplate,archiveRecipe,archiveTemplate,archivedTranslator,setupRecipe,setupTemplate]);
   cli('package-install',join(root,'missing.rtw'));
   namedDigest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',recipe))[1];
+  setupDigest=/^digest = (sha256:[a-f0-9]{64})$/m.exec(cli('package-install',setupRecipe))[1];
   worldArgs.push('--template',namedDigest,'--title','Named-slot smoke World','--approve-runtime-permissions');
 }else {
   cli('package-install',join(process.env.RTWKIT_SMOKE_ARTIFACTS,'chat.rtw'));
@@ -158,10 +164,11 @@ try{
   assert.ok(!(await readFile(profile,'utf8')).includes(subject));
   if(offline){
     const installed=await composition();
-    const characters=input=>JSON.parse(execFileSync('python3',['-c',`
+    const activations=input=>JSON.parse(execFileSync('python3',['-c',`
 import json,sys,tomllib
-print(json.dumps([a for a in tomllib.load(sys.stdin.buffer)['activations'] if a['subject']=='rintawa.rtwkit.character']))
+print(json.dumps(tomllib.load(sys.stdin.buffer)['activations']))
 `],{input,encoding:'utf8'}));
+    const characters=input=>activations(input).filter(a=>a.subject==='rintawa.rtwkit.character');
     const [reserve]=characters(original),copies=characters(installed);
     assert.equal(reserve.enabled,false);
     assert.equal(copies.length,2);
@@ -312,6 +319,48 @@ print(json.dumps([a for a in tomllib.load(sys.stdin.buffer)['activations'] if a[
     assert.ok(!archivedRow.includes('Remove from library'),archivedRow);
     const selectedRow=await archiveRow(await fixtureDigest('translator'));
     assert.ok(selectedRow.includes(namedTemplate)&&!selectedRow.includes(archiveTemplate),selectedRow);
+    await cdp.manageSection('Packages');
+    pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages for Host setup');
+    await cdp.setInput('.library-actions input',setupTemplate,pm);
+    const openSetup=async()=>{
+      await eventually(()=>cdp.evaluate(`!!document.querySelector('button[data-template="${setupDigest}"]:enabled')`,pm),'local Host setup template');
+      await cdp.evaluate(`document.querySelector('button[data-template="${setupDigest}"]').click()`,pm,true);
+      await eventually(()=>cdp.evaluate('!!document.querySelector("dialog:modal .template-setup")',pm),'Host setup dialog');
+    };
+    const setupGeneral=await readFile(profile);
+    const setupWorlds=(await readdir(join(home,'worlds'))).sort();
+    await openSetup();
+    assert.match(await cdp.evaluate('document.querySelector(".template-setup").innerText',pm),/Scenes/);
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".template-setup .orbit-row").length',pm),2);
+    for(const [width,height,name] of [[1360,860,'template-setup'],[360,680,'template-setup-mobile']]){
+      await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      await cdp.waitViewportDialog(pm,width,height);
+      await pause(250);
+      assert.equal(await cdp.evaluate(`[...document.querySelectorAll('.template-setup .package-icon')]
+        .filter(icon=>icon.offsetWidth===icon.offsetHeight && icon.offsetHeight>0).length`,pm),2);
+      await capture(name);
+    }
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1360,height:860,deviceScaleFactor:1,mobile:false});
+    await cdp.click('Install in General',pm);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'General Host setup review');
+    assert.equal(await cdp.evaluate('document.querySelector(".update-target strong").title'),'host');
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".update-target li").length'),2);
+    await cdp.click('Cancel');
+    assert.deepEqual(await readFile(profile),setupGeneral);
+    assert.deepEqual((await readdir(join(home,'worlds'))).sort(),setupWorlds);
+    await openSetup();
+    await cdp.click('Install in General',pm);
+    await eventually(()=>cdp.evaluate('!!document.querySelector(".update-consent")'),'General Host setup confirmation');
+    await cdp.evaluate('document.querySelector(".update-consent > label input").click()');
+    await cdp.click('Install');
+    await eventually(()=>cdp.evaluate('document.querySelector("dialog:modal .world-create")?.dataset.template').then(id=>id===setupDigest),'World creation after General setup');
+    const activatedGeneral=activations(await readFile(profile));
+    for(const name of ['character','scenes']){
+      const digest=await fixtureDigest(name);
+      assert.equal(activatedGeneral.filter(a=>a.enabled&&a.subject==='rintawa.rtwkit.'+name&&a.artifact===digest).length,1);
+    }
+    assert.deepEqual((await readdir(join(home,'worlds'))).sort(),setupWorlds);
+    await cdp.click('Cancel');
     await browseCached();
   }
   console.log(offline?'Scoped installation, provider warnings, Host prerequisites, template usage and cleanup recheck OK':

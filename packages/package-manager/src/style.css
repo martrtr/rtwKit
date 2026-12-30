@@ -83,7 +83,7 @@
 .packages .manage-scope .orbit-tile,.scope-panel .orbit-tile{overflow:hidden}
 .scope-panel .orbit-tile img{width:100%;height:100%;object-fit:cover}
 .library-line{background:var(--rtw-surface);border-radius:16px;gap:4px;padding-right:10px}
-.library-line .orbit-row>.package-icon{flex:none}
+.orbit-row>.package-icon{flex:none}
 .library-line .orbit-row svg:last-child{flex:none}
 .library-line .orbit-row:hover{border-radius:16px}
 .package-details{padding:0;overflow:visible;background:transparent}

@@ -16,7 +16,7 @@ import { NotificationProvider, Notice, AssetImage, Button, Dialog, Icon, Status,
 import { Markdown, type Components } from '@rintawa/ui/markdown';
 
 import { PackageIcon } from '@rintawa/ui/package-icon';
-import { readInventory, type Artifact } from './inventory';
+import { readInventory, templateSetup, type Artifact } from './inventory';
 import { readScope, type Selection, type World, type BaselineStatus } from './scope';
 import { domainRead, packageClient } from './read';
 import { templateMetadata, uploadPackage } from '@rintawa/ui/packages';
@@ -25,7 +25,7 @@ import './style.css';
 
 type Row = {key:string;artifact:Artifact;versions:Artifact[];selection?:Selection};
 
-type Source='hub'|'sync'|'kit';
+type Source='hub'|'sync'|'kit'|{template:Artifact};
 const stale='The saved configuration changed. Select the package again.';
 function describeMissing(missing:Plan['missing']){
  return [...missing].map(([id,names])=>id+' ('+[...names].join(', ')+')').join(', ');
@@ -106,7 +106,8 @@ function Packages({hubView}:{hubView:boolean}){
  const rowElements=useRef(new Map<string,HTMLButtonElement>());
  const [picker,setPicker]=useState(false),[detail,setDetail]=useState(false);
  const [worlds,setWorlds]=useState<World[]>([]),[scope,setScope]=useState('host'),[artifacts,setArtifacts]=useState<Artifact[]>([]),[selections,setSelections]=useState<Selection[]>([]);
- const [worldCopy,setWorldCopy]=useState<boolean|null>(null),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(''),[readError,setReadError]=useState(''),[notice,setNotice]=useState(''),[unknown,setUnknown]=useState(false),[missing,setMissing]=useState<ExecutionRequirement[]>([]);
+ const [worldCopy,setWorldCopy]=useState<boolean|null>(null),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(''),[readError,setReadError]=useState(''),[notice,setNotice]=useState(''),[unknown,setUnknown]=useState(false);
+ const [setup,setSetup]=useState<{template:Artifact;required:ExecutionRequirement[];host:Selection[]}|null>(null);
  const [scopePending,setScopePending]=useState(true),[libraryReady,setLibraryReady]=useState(false),[libraryError,setLibraryError]=useState(''),[warning,setWarning]=useState<Warning|null>(null);
  const [channel,setChannel]=useState('dev');
  const [applicationUpdate,setApplicationUpdate]=useState(false);
@@ -321,6 +322,7 @@ function Packages({hubView}:{hubView:boolean}){
   await read(async()=>{
    const api=domain.current!;
    const metadata=readContracts(api);
+   const roots=choices.length;
    if(approved){
     for(const {listing,cached} of approved){
      if(!cached && (!listing || !await hub.run(listing)))throw Error(t('Download failed'));
@@ -334,6 +336,7 @@ function Packages({hubView}:{hubView:boolean}){
    if(target!=='host' && (!world || world.active || world.pendingActive!==null))
     throw Error(t('Stop this World before changing its extensions.'));
    const selected=await domainRead<Selection[]>(api,'selections',{scopeId:target});
+   const template=typeof source==='object'?source.template:null;
    if(fromHub&&!approved){
     const artifact=choices[0].artifact;
     const {installed:replacing,ambiguous}=hubTarget(artifact.subject,selected);
@@ -350,15 +353,15 @@ function Packages({hubView}:{hubView:boolean}){
     }
     // Only the explicit Hub root can target an existing named copy. Added
     // providers always need a free default slot, including after approval.
-    const hubRoot=fromHub && index===0;
-    if(selected.some(s=>s.subject===choice.artifact.subject&&(hubRoot||s.slot===null)))throw Error(t(stale));
+    const needsFreeSubject=(template && index<roots) || (fromHub && index===0);
+    if(selected.some(s=>s.subject===choice.artifact.subject&&(needsFreeSubject||s.slot===null)))throw Error(t(stale));
     return choice;
    });
    // Shell accepts replacements only in a coordinated multi-scope update.
    const separate=source==='kit' && target==='host' && worlds.length>0;
    if(choices.length>64)throw Error(t('Too many extensions for one installation.'));
    if(!approved&&!sync){
-    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':source?'install':'local');
+    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':source&&!template?'install':'local');
     if(value){
      if(!value.automatic){setPlan({scope:target,value,source});return;}
      // The library has exactly one complete set. Review it with the root in the shell.
@@ -442,6 +445,7 @@ function Packages({hubView}:{hubView:boolean}){
     // Self-updates can replace this panel before the reply reaches it.
     if(mounted.current){setReady(false);await reconcile();}
    }
+   if(template && mounted.current)await openTemplate(template);
   });
  };
  const deleteArchive=async(item:Artifact)=>{
@@ -487,13 +491,15 @@ function Packages({hubView}:{hubView:boolean}){
    });
   } catch (failure) { setError(message(failure)); }
  };
- const createWorld=(artifact:Artifact)=>read(async()=>{
+ const createWorld=(artifact:Artifact)=>read(()=>openTemplate(artifact));
+ const openTemplate=async(artifact:Artifact)=>{
   setPicker(false);setDetail(false);
   const api=domain.current!;
   const {hostRequirements}=await templateMetadata<{hostRequirements:ExecutionRequirement[]}>(packageClient(api),{digest:artifact.digest});
   const host=await domainRead<Selection[]>(api,'selections',{scopeId:'host'});
-  const required=hostRequirements.filter(r=>!host.some(a=>a.enabled && a.digest===r.artifact));
-  if(required.length){setMissing(required);return;}
+  if(templateSetup(hostRequirements,host,catalog.byDigest).pending.length){
+   setSetup({template:artifact,required:hostRequirements,host});return;
+  }
   const deadline=Date.now()+3000;
   for(;;){
    try{await bridge.current!.request('ui.create-world',{template:artifact.digest});return;}
@@ -502,7 +508,8 @@ function Packages({hubView}:{hubView:boolean}){
     await new Promise(resolve=>setTimeout(resolve,100));
    }
   }
- });
+ };
+ const setupPlan=setup&&templateSetup(setup.required,setup.host,catalog.byDigest);
  const openSibling=async(componentId:'hub'|'ui',state:ViewState)=>{
   const client=bridge.current;
   if(!client)return;
@@ -511,8 +518,8 @@ function Packages({hubView}:{hubView:boolean}){
    await client.openView({instanceId:principal.instanceId,componentId},{state});
   }catch(failure){if(mounted.current)setError(message(failure));}
  };
- const showInLibrary=(item:Artifact,target=isExtension(item)?scope:'host')=>{
-  const libraryKey=isExtension(item)&&item.subject?'package:'+item.subject:item.digest;
+ const showInLibrary=(item:Artifact,target=isExtension(item)?scope:'host',copy?:Selection)=>{
+  const libraryKey=copy?.slot?copy.instanceId:isExtension(item)&&item.subject?'package:'+item.subject:item.digest;
   if(hubView){
    void openSibling('ui',{scopeId:target,libraryKey,archive:item.digest});
    return;
@@ -665,17 +672,33 @@ function Packages({hubView}:{hubView:boolean}){
      <Button className="danger" disabled={busy||!ready} onClick={()=>void deleteArchive(deleting)}>{t('Remove from library')}</Button></footer></>}
   </Dialog>
   {warning&&<ActivationWarning warning={warning} blocked={warningBlocked} close={()=>setWarning(null)} accept={acceptWarning}/>}
-  <Dialog open={!!missing.length} title={t('Required Host components')} onClose={()=>setMissing([])}>
-   <p>{t('This template requires an exact build in General. Switch to it or enable it before creating the World.')}</p>
-   {missing.map(r=>{
-    const local=catalog.byDigest.get(r.artifact);
-    return <p key={r.target+'/'+r.componentId+'/'+r.artifact}>
-     <strong>{local?.name??r.target}</strong> · {r.componentId} · <code title={r.artifact}>{fingerprint(r.artifact)}</code>{' '}
-     {local && !local.error && <Button onClick={()=>{setMissing([]);showInLibrary(local,'host');}}>{t('Show in library')}</Button>}
-    </p>;
-   })}
-   <footer><Button onClick={()=>setMissing([])}>{t('Close')}</Button></footer>
-  </Dialog>
+  {setup && setupPlan && <Dialog open title={t('Required extensions')} onClose={()=>setSetup(null)}>
+   <section className="dependency-review template-setup">
+    <p>{t('To create a World from {name}, these builds must be active in General.',{name:setup.template.name})}</p>
+    <div className="orbit-group">{setupPlan.pending.map(({digest,artifact,copies})=>{
+     if(!artifact)return <div className="orbit-row dependency-issue" key={digest}>
+      <Icon name="info"/><div>{t('This build is no longer in the local library.')}<code>{digest}</code></div>
+     </div>;
+     const icon=<PackageIcon digest={digest} size={46} client={bridge.current} domain={previewFor(artifact)}/>;
+     if(setupPlan.install.length)return <div className="orbit-row" key={digest}>
+      {icon}<div><strong>{artifact.name}</strong> <small title={digest}>{artifact.version}</small></div>
+     </div>;
+     return (copies.length?copies:[undefined]).map(copy=><button key={copy?.instanceId??digest} className="orbit-row"
+       disabled={busy||!ready} onClick={()=>{setSetup(null);showInLibrary(artifact,'host',copy)}}>
+       {icon}<div><strong>{artifact.name}{copy?.slot&&' · '+copy.slot}</strong>
+        <small title={digest}> {artifact.version} · {fingerprint(digest)}</small>
+        <small>{t(copies.length>1?'Enable exactly one copy of this build.':copy?'Enable':'Show in library')}</small>
+       </div><Icon name="chevronRight"/>
+      </button>);
+    })}</div>
+   </section>
+   <footer><Button onClick={()=>setSetup(null)}>{t('Cancel')}</Button>
+    {!!setupPlan.install.length&&<Button className="primary" disabled={busy||unknown||!ready} onClick={()=>{
+     setSetup(null);
+     void review(setupPlan.install.map(artifact=>({artifact})),'host',undefined,{template:setup.template});
+    }}>{t('Install in General')}</Button>}
+   </footer>
+  </Dialog>}
  </main>;
 }
 const root=document.getElementById('root')!;
