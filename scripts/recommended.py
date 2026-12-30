@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -19,6 +20,46 @@ DESKTOP_TARGETS = {
     "windows-x86_64": "x86_64-pc-windows-gnu",
 }
 ANDROID_PLATFORMS = ("android-aarch64", "android-x86_64")
+CONTRACT_LIMIT = 8192
+CONTRACT_ID = re.compile(r"[A-Za-z0-9._-]{1,128}@([1-9][0-9]{0,9})")
+
+
+def parse_contracts(data, name):
+    """Apply the Hub declaration limits before checking provider coverage."""
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate field")
+        return result
+
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
+        if not isinstance(value, dict) or set(value) - {"provides", "requires"}:
+            raise ValueError("expected an object with only provides and requires")
+        if not all(isinstance(entries, list) for entries in value.values()):
+            raise ValueError("contract declarations must be arrays")
+        tokens = value.get("provides", []) + value.get("requires", [])
+        if len(tokens) > 64:
+            raise ValueError("too many contracts")
+        seen = set()
+        for token in tokens:
+            match = CONTRACT_ID.fullmatch(token) if isinstance(token, str) else None
+            if not match or int(match[1]) > 4294967295 or token in seen:
+                raise ValueError(f"invalid contract {token!r}")
+            seen.add(token)
+        return value
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"Invalid contracts.json in {name}: {error}") from error
+
+
+def read_contracts(archive, name):
+    try:
+        info = archive.getinfo("contracts.json")
+    except KeyError:
+        return None
+    if info.file_size > CONTRACT_LIMIT:
+        raise ValueError(f"contracts.json in {name} exceeds {CONTRACT_LIMIT} bytes")
+    return archive.read(info)
 
 
 def revision(directory):
@@ -39,16 +80,15 @@ def package_index(artifacts):
             manifest = local["package_manifest"](path)
             entry.update(id=manifest["id"], version=manifest["version"])
             source = ROOT / "packages" / path.stem / "contracts.json"
+            if source.is_file() and source.stat().st_size > CONTRACT_LIMIT:
+                raise ValueError(f"contracts.json in {name} exceeds {CONTRACT_LIMIT} bytes")
             expected = source.read_bytes() if source.is_file() else None
             with zipfile.ZipFile(path) as archive:
-                try:
-                    declaration = archive.read("contracts.json")
-                except KeyError:
-                    declaration = None
+                declaration = read_contracts(archive, name)
             if declaration != expected:
                 raise ValueError(f"contracts.json in {name} differs from its package source")
             if declaration is not None:
-                declarations[digest] = json.loads(declaration)
+                declarations[digest] = parse_contracts(declaration, name)
             if path.stem in grants:
                 entry["runtime"] = grants.pop(path.stem)
                 if name == "web-runtime.rtw":

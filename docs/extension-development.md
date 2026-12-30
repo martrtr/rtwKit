@@ -27,6 +27,33 @@ rintawa_guest_sdk::domain::export!(Component with_types_in rintawa_guest_sdk::do
 
 For custom authoring worlds or other languages, use the [engine WIT](../wit/engine.wit). Rust custom bindings can reuse SDK imports through wit-bindgen's `with` mapping, as in the [web runtime](../packages/web-runtime/src/wasm.rs).
 
+## Declaring package dependencies
+
+To make your extension discoverable in Hub, include an optional `contracts.json`
+at the RTW root. For example, a story tool that needs a character provider
+could ship this declaration.
+
+```json
+{"provides":["example.story@1"],"requires":["rintawa.character@2"]}
+```
+
+List contracts that the build actually offers in `provides`. Reserve
+`requires` for dependencies the extension needs in the same scope. Leave
+optional integrations out. Packages can suggest any provider of the exact
+identifier and major version. The declaration grants no permissions.
+Keep runtime registration, discovery and compatibility checks in place.
+
+Use a UTF-8 JSON object of at most 8192 bytes. Both arrays are optional.
+Across them, list at most 64 distinct IDs, each once. Names are case-sensitive
+and contain 1–128 ASCII letters, digits, dots, underscores or hyphens. Append
+`@` and a decimal major version from 1 to 4294967295 without leading zeros.
+An empty object declares no contracts. An absent file leaves them unknown.
+Run `rtw hub check` on the listing before submission.
+
+Describe the purpose, request and response formats, failure cases and required
+permissions in your extension's documentation. Test a second implementation
+against the same consumers before treating it as interchangeable.
+
 ## Evolving a contract
 
 Keep a point and its major version when adding **optional, inert metadata**.

@@ -19,6 +19,41 @@ spec.loader.exec_module(template)
 
 
 class RoleplayTemplateTest(unittest.TestCase):
+    def test_recommended_contract_declaration_boundaries(self):
+        name = "provider.rtw"
+        self.assertEqual(recommended.parse_contracts(b"{}", name), {})
+        longest = "a" * 128 + "@4294967295"
+        valid = json.dumps({"provides": [longest], "requires": [f"c{i}@1" for i in range(63)]}).encode()
+        self.assertEqual(len(recommended.parse_contracts(valid, name)["requires"]), 63)
+        invalid = [
+            b"\xff", b"[]", b'{"other":[]}', b'{"provides":[],"provides":[]}',
+            b'{"provides":"actor@1"}', b'{"requires":[1]}',
+            b'{"provides":["actor@1"],"requires":["actor@1"]}',
+            json.dumps({"provides": [f"c{i}@1" for i in range(65)]}).encode(),
+            json.dumps({"provides": ["a" * 129 + "@1"]}).encode(),
+            b'{"provides":["actor@0"]}', b'{"provides":["actor@01"]}',
+            b'{"provides":["actor@4294967296"]}', b'{"provides":["actor@1.0"]}',
+            b'{"provides":["\xc3\xa9@1"]}',
+        ]
+        for data in invalid:
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, r"Invalid contracts\.json in provider\.rtw"):
+                recommended.parse_contracts(data, name)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / name
+            for size in (8192, 8193):
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("contracts.json", b"{}" + b" " * (size - 2))
+                with zipfile.ZipFile(path) as archive:
+                    if size == 8192:
+                        self.assertEqual(len(recommended.read_contracts(archive, name)), size)
+                    else:
+                        with self.assertRaisesRegex(ValueError, r"provider\.rtw exceeds 8192 bytes"):
+                            recommended.read_contracts(archive, name)
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("rtw.toml", "")
+            with zipfile.ZipFile(path) as archive:
+                self.assertIsNone(recommended.read_contracts(archive, name))
+
     def test_atlas_does_not_add_automatic_introductions(self):
         for slots in (set(), {"world-atlas"}):
             data = {key: value for _, _, key, value in execution_properties(slots)}
@@ -76,13 +111,10 @@ class RoleplayTemplateTest(unittest.TestCase):
             root = Path(directory)
             baseline = {"reader": {}, "provider": {}}
             artifacts = {}
-            for slug, declaration in (
-                ("reader", {"requires": ["example@2"]}),
-                ("provider", {"provides": ["example@2"]}),
-                ("older", {"provides": ["example@1"]}),
-            ):
+
+            def write_extension(slug, declaration):
                 path = root / "packages" / slug / "contracts.json"
-                path.parent.mkdir(parents=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(declaration))
                 package = root / f"{slug}.rtw"
                 with zipfile.ZipFile(package, "w") as archive:
@@ -104,6 +136,9 @@ class RoleplayTemplateTest(unittest.TestCase):
                 indexed = artifacts | {path.name: recommended.local["digest"](path)}
                 (root / "sources.json").write_text(json.dumps(dict(artifacts=indexed)))
 
+            write_extension("reader", {"requires": ["example@2"]})
+            write_extension("provider", {"provides": ["example@2"]})
+            write_extension("older", {"provides": ["example@1"]})
             with patch.object(recommended, "ROOT", root), patch.dict(recommended.local, {"BASELINE": baseline}):
                 write_template(True)
                 self.assertEqual(len(recommended.package_index(root)), 4)
@@ -116,6 +151,11 @@ class RoleplayTemplateTest(unittest.TestCase):
                     recommended.package_index(root)
                 (root / "packages/provider/contracts.json").write_text('{"provides": ["example@3"]}')
                 with self.assertRaisesRegex(ValueError, r"contracts\.json in provider\.rtw differs"):
+                    recommended.package_index(root)
+                write_extension("provider", {"provides": ["example@02"]})
+                baseline["provider"] = {}
+                write_template(True)
+                with self.assertRaisesRegex(ValueError, r"Invalid contracts\.json in provider\.rtw"):
                     recommended.package_index(root)
 
     def test_native_composition_and_seed(self):
