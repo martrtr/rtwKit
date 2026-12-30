@@ -155,5 +155,6 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
       selected.length!==latest.length || selected.some(item=>!currentSelection(item,latest)))throw Error('stale-release');
     return results;
   }
-  return {detail,setDetail,items,count,error,busy,state,run,providers,compare};
+  const authenticated=verified.current?.snapshot===snapshot && verified.current.sequence===state?.sequence;
+  return {detail,setDetail,items,count,error,busy,state,authenticated,run,providers,compare};
 }

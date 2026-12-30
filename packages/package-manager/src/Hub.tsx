@@ -4,7 +4,7 @@ import {observeResource,type DomainClient} from '@rintawa/domain';
 import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
 import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
-import {alternativeContracts,contractIndex,matches,matchingWorlds,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
+import {alternativeContracts,contractExamples,contractIndex,matches,matchingWorlds,standardCandidate,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
 import {offerHubAccess} from './hub-access';
 import type {Artifact} from './inventory';
 import type {World} from './scope';
@@ -139,8 +139,9 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
 }
 
 type WorldSearch={name:string;subject:string};
-function WorldLinks({entry,items,open,find,matched}:{
+function WorldLinks({entry,items,open,find,matched,contract}:{
   entry:Entry;items:Entry[];open:(row:Listing)=>void;find:(direction:'worlds',value:WorldSearch)=>void;matched?:Entry['members'];
+  contract?:string;
 }){
   const {row,members}=entry;
   const subject=row.subject;
@@ -161,11 +162,14 @@ function WorldLinks({entry,items,open,find,matched}:{
         const {subject,digest,listing,exact}=build;
         const label=listing?.card.name??subject;
         const duplicate=members.some(other=>other!==build&&(other.listing?.card.name??other.subject)===label);
+        const role=contract&&hits.has(build)
+          ?t(listing?.contracts?.provides?.includes(contract)?'Provides {contract}':'Requires {contract}',{contract})
+          :null;
         const props={className:'orbit-row',title:subject+' · '+digest,'data-match':hits.has(build)||undefined};
         const description=<>
           <span className="orbit-tile"><Icon name={exact?'check':'package'} size={20}/></span>
           <span><b>{label}</b>
-            <small>{listing&&t(exact?'Current Hub build':'Different build')}
+            <small>{role??(listing&&t(exact?'Current Hub build':'Different build'))}
               {(duplicate||!listing)&&<code> {digest.slice(7,19)}</code>}</small>
           </span>
         </>;
@@ -181,13 +185,16 @@ function WorldLinks({entry,items,open,find,matched}:{
   </details>;
 }
 
-function ContractIndex({rows,expanded,choose}:{rows:[string,number][];expanded:boolean;choose:(id:string)=>void}){
+function ContractIndex({rows,candidates,expanded,choose}:{
+  rows:[string,number][];candidates:Set<string>;expanded:boolean;choose:(id:string)=>void;
+}){
   const [limit,setLimit]=useState(pageSize);
   return <details className="hub-members hub-contract-index" open={expanded}>
     <summary><Icon name="grid" size={19}/>{t('Contract catalog')}<span>{rows.length}</span><Icon name="chevron" size={18}/></summary>
     <div className="orbit-group">
       {rows.slice(0,limit).map(([id,count])=><button className="orbit-row" key={id} onClick={()=>choose(id)}>
-        <span><b>{id}</b></span><small>{t('Packages')} · {count}</small><Icon name="chevronRight" size={18}/>
+        <span><b>{id}</b>{candidates.has(id)&&<small>{t('Standard candidate')}</small>}</span>
+        <small>{t('Packages')} · {count}</small><Icon name="chevronRight" size={18}/>
       </button>)}
       {rows.length>limit&&<button className="orbit-row" onClick={()=>setLimit(limit+pageSize)}>{t('Show more')}</button>}
     </div>
@@ -278,10 +285,14 @@ export function CatalogSource({client,hub}:{client:Client;hub:Props['hub']}){
 
 export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,library,remove}:Props){
   const locale=useLocale();
-  const [search,setQuery]=useState<string|WorldSearch>('');
+  const [search,setSearch]=useState<string|WorldSearch>('');
   const query=typeof search==='string'?search:search.name;
   const [searchDirection,setSearchDirection]=useState<keyof typeof filterLabels|''>('');
   const [filter,setFilter]=useState('');
+  function setQuery(value:string|WorldSearch){
+    setFilter(current=>current==='examples'?'':current);
+    setSearch(value);
+  }
   const [compact,setCompact]=useState(false);
   const [page,setPage]=useState(0);
   const [feature,selectFeature]=useState('');
@@ -372,10 +383,31 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const worldResults=byWorld?matchingWorlds(items,typeof search==='string'?query:search.subject):null;
   const results=byWorld?[...worldResults!.keys()]:items.filter(item=>matches(item,query,searchDirection));
   const direction=byWorld?'':searchDirection;
-  const contracts=useMemo(()=>direction?contractIndex(hub.items,direction):[],[hub.items,direction]);
+  const {contracts,examples,candidates}=useMemo(()=>{
+    const contracts=direction?contractIndex(hub.items,direction):[];
+    const examples=contractExamples(contracts.length?hub.items:[]);
+    const candidates=new Set<string>();
+    if(hub.authenticated){
+      for(const [id,example] of examples)if(standardCandidate(example))candidates.add(id);
+      contracts.sort(([a],[b])=>Number(candidates.has(b))-Number(candidates.has(a)));
+    }
+    return {contracts,examples,candidates};
+  },[hub.items,direction,hub.authenticated]);
+  const example=examples.get(query.trim());
   const part=query.trim().toLowerCase();
   const suggestions=!part?contracts:results.length?[]:contracts.filter(([id])=>id.toLowerCase().includes(part));
-  const filtered=filter?results.filter(item=>filter==='updates'?item.update:item.row.content===filter):results;
+  const filters=[{id:'',label:t(direction?'Packages':'All types'),rows:results}];
+  if(!direction&&!byWorld){
+    for(const type of types)filters.push({id:type,label:kind(type),rows:results.filter(item=>item.row.content===type)});
+  }
+  if(example)filters.push({id:'examples',label:t('Templates'),rows:items.filter(item=>example.worlds.has(item))});
+  if(count||filter==='updates'){
+    const updates=results.filter(item=>item.update);
+    if(!direction||updates.length||filter==='updates')filters.push({id:'updates',label:t('Update available'),rows:updates});
+  }
+  const activeType=filters.find(option=>option.id===filter)??filters[0];
+  const filtered=activeType.rows;
+  const showingExamples=activeType.id==='examples';
   const offset=Math.min(page,Math.max(0,Math.ceil(filtered.length/pageSize)-1))*pageSize;
   const visible=filtered.slice(offset,offset+pageSize);
   const rail=useRef<HTMLDivElement>(null);
@@ -598,23 +630,27 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           <Icon name="unlock"/>{t('Allow access')}
         </Button>}
       </div>
-      <nav className="hub-types">
+      <nav className="hub-types" data-contract={!!direction||undefined}>
         {searchDirection&&<button className="hub-active-filter" ref={activeFilter} type="button"
           aria-label={t('Remove filter')+' · '+t(filterLabels[searchDirection])}
           onClick={()=>{setSearchDirection('');setQuery('');setPage(0);searchInput.current?.focus();}}>
           {byWorld&&<Icon name="bookOpenText" size={18}/>}
           {t(byWorld?'Worlds by extension':searchDirection==='provides'?'Provides':'Requires')}{byWorld&&<span>{results.length}</span>}<Icon name="close" size={16}/>
         </button>}
-        {!byWorld&&!(part&&suggestions.length)&&['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
-          <button key={type} aria-pressed={type===filter} onClick={()=>{setPage(0);setFilter(type);}}>
-            {type==='updates'?t('Update available'):type?kind(type):t('All types')}
-            <span>{type?results.filter(i=>type==='updates'?i.update:i.row.content===type).length:results.length}</span>
+        {!byWorld&&!(part&&suggestions.length)&&<div className="hub-type-options">
+          {filters.map(option=><button key={option.id} aria-pressed={activeType===option} onClick={()=>{setPage(0);setFilter(option.id);}}>
+            {option.label}<span>{option.rows.length}</span>
           </button>)}
+        </div>}
       </nav>
       {problem}
       {hub.busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
-      {direction && !!suggestions.length && <ContractIndex key={direction+part} rows={suggestions} expanded={!!part}
+      {direction && !!suggestions.length && <ContractIndex key={direction+part} rows={suggestions} candidates={candidates} expanded={!!part}
         choose={id=>findRelated(direction,id)}/>}
+      {candidates.has(query.trim())&&<p className="hub-contract-note muted">
+        <strong>{t('Standard candidate')}</strong> · {t('Multiple publishers offer implementations and include them in templates with consumers.')}
+      </p>}
+      {showingExamples&&!candidates.has(query.trim())&&<p className="hub-contract-note muted">{t('These templates include both a provider and a consumer of this contract.')}</p>}
       {!visible.length && !suggestions.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3>
         <p>{t(byWorld?'Only templates with known extensions appear here.':searchDirection?'Use the exact contract ID and major version.':'Try a different name, version or type.')}</p></div>}
       {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
@@ -691,7 +727,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           aria-pressed={searchDirection===direction} onClick={()=>{
             focusSearch.current='input';
             setFiltersOpen(false);
-            if(direction==='worlds')setFilter('');
+            if(direction!==searchDirection)setFilter('');
             if(query && direction!==searchDirection && (byWorld||direction==='worlds'||!direction||!searchDirection)){
               const keep=direction==='worlds'?matchingWorlds(items,query).size:direction
                 ?items.some(item=>item.declared?.[direction].some(id=>id.toLowerCase().includes(part)))
@@ -719,8 +755,8 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
           </Button>)}</div>}
         <p>{selected.row.card.summary}</p>
-        <WorldLinks entry={selected} items={items} open={openListing} find={findRelated}
-          matched={query.trim()?worldResults?.get(selected):undefined}/>
+        <WorldLinks entry={selected} items={items} open={openListing} find={findRelated} contract={showingExamples?query.trim():undefined}
+          matched={showingExamples?example?.worlds.get(selected):query.trim()?worldResults?.get(selected):undefined}/>
         {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
           <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
         <details className="hub-metadata">

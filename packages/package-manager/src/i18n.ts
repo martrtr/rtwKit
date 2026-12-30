@@ -2,6 +2,12 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Templates","Шаблоны","Vorlagen","Modèles","Plantillas","Modelos","模板","テンプレート"],
+  ["Provides {contract}","Предоставляет {contract}","Stellt {contract} bereit","Fournit {contract}","Proporciona {contract}","Fornece {contract}","提供 {contract}","{contract} を提供"],
+  ["Requires {contract}","Требует {contract}","Benötigt {contract}","Nécessite {contract}","Requiere {contract}","Requer {contract}","需要 {contract}","{contract} が必要"],
+  ["Standard candidate","Кандидат в стандарт","Standardkandidat","Candidat à la normalisation","Candidato a estándar","Candidato a padrão","候选标准","標準候補"],
+  ["Multiple publishers offer implementations and include them in templates with consumers.","У разных издателей есть реализации этого контракта и шаблоны с расширениями, которым он нужен.","Mehrere Herausgeber bieten Implementierungen und Vorlagen mit passenden Verbrauchern an.","Plusieurs éditeurs proposent des implémentations et des modèles avec des extensions qui les utilisent.","Varios editores ofrecen implementaciones y las incluyen en plantillas con extensiones que las necesitan.","Vários editores oferecem implementações e as incluem em modelos com extensões que precisam delas.","多个发布者提供了实现，并在模板中加入需要此契约的扩展。","複数の公開者が実装を提供し、この契約を必要とする拡張機能と一緒にテンプレートに含めています。"],
+  ["These templates include both a provider and a consumer of this contract.","В этих шаблонах одно расширение предоставляет контракт, а другому он нужен.","Diese Vorlagen enthalten Anbieter und Verbraucher dieses Vertrags.","Ces modèles contiennent une extension qui fournit ce contrat et une autre qui en a besoin.","Estas plantillas incluyen una extensión que ofrece el contrato y otra que lo necesita.","Estes modelos incluem uma extensão que fornece o contrato e outra que precisa dele.","这些模板同时包含提供此契约和需要此契约的扩展。","これらのテンプレートには、この契約を提供する拡張機能と必要とする拡張機能が含まれます。"],
   ["Contract catalog","Каталог контрактов","Vertragskatalog","Catalogue des contrats","Catálogo de contratos","Catálogo de contratos","契约目录","契約カタログ"],
   ["Show more","Показать ещё","Mehr anzeigen","Afficher plus","Mostrar más","Mostrar mais","显示更多","さらに表示"],
   ["Recommended extensions", "Рекомендуемые расширения", "Empfohlene Erweiterungen", "Extensions recommandées", "Extensiones recomendadas", "Extensões recomendadas", "推荐扩展", "おすすめの拡張機能"],

@@ -53,7 +53,23 @@ or **Required contracts**. Open **Contract catalog** or type part of a
 name to find a versioned identifier such as `rintawa.character@2`.
 The count shows current listings declaring that exact contract in the
 selected direction, including other platforms. Choose an identifier to
-see those packages. In an extension's details, expand
+see those packages.
+
+If **Templates** appears, open it to see examples that include a provider
+and a different extension requiring the same contract. Expand **Extensions
+in this template** to see their roles. Only enabled builds matching the
+current Hub listings by extension ID and digest count. A template shows
+which builds ship together. It cannot tell you which provider ran or how
+many people installed it.
+
+The contract catalog lists **Standard candidate** entries first. This hint
+requires a verified catalog, at least two distinct template builds from
+different publisher namespaces and at least two provider extension IDs
+from different publisher namespaces in those examples. Each major version
+is considered separately. The hint describes adoption in published templates.
+It does not certify compatibility, choose a provider or change any World.
+
+In an extension's details, expand
 **Contracts and metadata** and select a contract to find its consumers or
 providers. When another extension declares the same contract
 and major version, **Compare providers** shows the matching listings and their

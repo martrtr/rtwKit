@@ -45,6 +45,8 @@
 .hub-contract-index{max-width:580px}
 .hub-contract-index b{overflow-wrap:anywhere}
 .hub-contract-index small,.hub-contract-index .icon{flex:none}
+.hub-contract-note{margin:-8px 0 18px;font-size:14px;line-height:1.45;max-width:66ch}
+.hub-contract-note strong,.hub-contract-index b+small{color:var(--rtw-accent)}
 .hub-metadata{margin-block-start:10px}
 .hub-metadata summary{width:fit-content;max-width:100%;min-height:44px;padding:6px 12px;color:var(--orbit-secondary)}
 .hub-metadata summary:hover,.hub-metadata[open] summary{background:var(--rtw-hover)}
@@ -94,6 +96,10 @@
 .hub-list .hub-description p{font-weight:460;color:var(--orbit-secondary)}
 
 .hub-types{flex-wrap:wrap;margin:16px 0 22px;gap:6px}
+.hub-type-options{display:contents}
+.hub-types[data-contract] .hub-type-options{display:flex;flex-wrap:wrap;gap:4px}
+.hub-types[data-contract] button[aria-pressed]:has(+button){border-end-end-radius:9px;border-start-end-radius:9px}
+.hub-types[data-contract] button[aria-pressed]+button{border-start-start-radius:9px;border-end-start-radius:9px}
 .hub-types button,.hub-tags button,.hub-stats button,.hub-open{background:none;cursor:pointer;color:inherit}
 .hub-types button,.hub-tags button{display:flex;align-items:center;gap:8px;border-radius:30px;font-size:14px;padding:6px 12px;background:var(--rtw-surface);color:var(--orbit-secondary)}
 .hub-types button:hover,.hub-tags button:hover{background:var(--rtw-hover);color:var(--rtw-text)}
@@ -339,6 +345,12 @@
  .hub-grid footer .rtw-button{font-size:14px;padding:0 10px}
 }
 @container(max-width:480px){
+ .package-search[data-active=true] .hub-query:has(.hub-search-clear)>svg{display:none}
+ .package-search[data-active=true] .hub-query:has(.hub-search-clear) input{padding-inline:18px 4px}
+ .hub-types[data-contract]{flex-wrap:wrap;gap:4px}
+ .hub-types[data-contract] button{font-size:14px;gap:5px;padding-inline:11px;min-height:42px}
+ .hub-types[data-contract]~.hub-grid:not(.hub-list)>article:only-child{grid-column:1/-1}
+ .hub-types[data-contract]~.hub-grid:not(.hub-list)>article:only-child .hub-open{flex-direction:row;gap:12px}
  .hub-contract-index summary{padding-inline:12px;gap:6px}
  .hub-contract-index .orbit-row{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:2px}
  .hub-contract-index .orbit-row>svg{grid-area:1/2/3}

@@ -400,7 +400,8 @@ async function browseCached(){
     row('book','any',{requires:['actor@1']}),
     row('cast','any',{provides:['actor@1']}),row('director','any',{provides:['actor@2']}),
     {...row('epic','any'),subject:null,content:'rintawa.world-template@1',history:[release(missingDigest),release(namedDigest)],
-      worldExtensions:[{subject:'fixture.book',digest:row('book','any').file.digest},{subject:'fixture.cast',digest:missingDigest}]},
+      worldExtensions:[{subject:'fixture.book',digest:row('book','any').file.digest},{subject:'fixture.cast',digest:missingDigest},
+        {subject:'fixture.actor',digest:row('actor','windows-x86_64').file.digest}]},
   ]};
   await cdp.evaluate(`(async()=>{${(Array.isArray(bundle)?bundle[0]:bundle).output[0].code}
     await CacheFixture.cached({worldId:null,instanceId:${JSON.stringify(manager)},componentId:'hub'},
@@ -451,8 +452,19 @@ async function browseCached(){
   await capture('hub-provider-connections');
   await cdp.click('Compare providers for actor@1',pm);
   await expectRows('fixture/actor','fixture/cast');
-  assert.deepEqual(await check('[...document.querySelectorAll(".hub-types button span")].map(s=>s.textContent)'),['2','2','0','0']);
+  assert.deepEqual(await check('[...document.querySelectorAll(".hub-types button span")].map(s=>s.textContent)'),['2','1']);
   await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'comparison focus');
+  await check('document.querySelector(".hub-type-options button:last-child").click()');
+  await expectRows('fixture/epic');
+  await check('document.querySelector(".hub-grid .hub-open").click()');
+  await cdp.waitViewportDialog(pm,1360,860);
+  await check('document.querySelector(".hub-members summary").click()');
+  assert.deepEqual(await check('[...document.querySelectorAll(".hub-members [data-match] b")].map(b=>b.textContent).sort()'),['actor','book']);
+  assert.deepEqual(await check('[...document.querySelectorAll(".hub-members [data-match] small")].map(s=>s.textContent).sort()'),
+    ['Provides actor@1','Requires actor@1']);
+  await cdp.click('Close dialog',pm);
+  await check('document.querySelector(".hub-type-options button:first-child").click()');
+  await expectRows('fixture/actor','fixture/cast');
   assert.equal(await check('!!document.querySelector(\'[data-hub-id="fixture/cast"] .hub-platform-button\')'),false);
   await capture('hub-provider-alternatives');
   await cdp.click('Unavailable · actor',pm);

@@ -111,6 +111,50 @@ export function contractIndex(items:Entry[],direction:ContractDirection){
   return [...counts].sort(([a],[b])=>order.compare(a,b));
 }
 
+type Members=NonNullable<Entry['members']>;
+type Examples={worlds:Map<Entry,Members>;providers:Set<Listing>};
+
+// A template shows a published combination, never which provider ran.
+// Resolve declarations only through exact current builds, never by name.
+export function contractExamples(items:Entry[]){
+  const declarations=new Map(items.map(item=>[item.row,item.declared]));
+  const examples=new Map<string,Examples>();
+  for(const world of items){
+    if(!world.members?.length)continue;
+    const pairs=new Map<string,Record<ContractDirection,Members>>();
+    for(const member of world.members){
+      if(!member.exact||!member.listing)continue;
+      const declaration=declarations.get(member.listing);
+      if(!declaration)continue;
+      for(const role of ['provides','requires'] as const){
+        for(const id of declaration[role]){
+          const pair=pairs.get(id)??{provides:[],requires:[]};
+          pair[role].push(member);
+          pairs.set(id,pair);
+        }
+      }
+    }
+    for(const [id,{requires:needs,provides}] of pairs){
+      const offers=provides.filter(p=>needs.some(c=>p.subject!==c.subject));
+      if(!offers.length)continue;
+      const example=examples.get(id)??{worlds:new Map<Entry,Members>(),providers:new Set<Listing>()};
+      example.worlds.set(world,[...offers,...needs.filter(c=>offers.some(p=>p.subject!==c.subject))]);
+      for(const provider of offers)example.providers.add(provider.listing!);
+      examples.set(id,example);
+    }
+  }
+  return examples;
+}
+
+// Namespaces describe publishing breadth, not verified people or conformance.
+export function standardCandidate({worlds,providers}:Examples){
+  if(worlds.size<2||providers.size<2)return false;
+  const templates=[...worlds.keys()].map(item=>item.row);
+  const publishers=(rows:Listing[])=>new Set(rows.map(row=>row.id.split('/')[0])).size;
+  return publishers(templates)>1 && new Set(templates.map(row=>row.file.digest)).size>1 &&
+    publishers([...providers])>1 && new Set([...providers].map(row=>row.subject)).size>1;
+}
+
 function worldMembers(row:Listing,listings:Map<string,Listing|null>,byDigest:Map<string,Listing|null>){
   const builds=row.worldExtensions;
   if(row.content!=='rintawa.world-template@1'||!Array.isArray(builds)||builds.length>128)return;

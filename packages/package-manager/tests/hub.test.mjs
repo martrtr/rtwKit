@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {alternativeContracts,compareReleases,contractIndex,entries,readCatalog,matches,matchingWorlds} from '../src/hub.ts';
+import {alternativeContracts,compareReleases,contractExamples,contractIndex,entries,readCatalog,matches,matchingWorlds,standardCandidate} from '../src/hub.ts';
 
 import {contracts,prepare,resolve} from '../src/dependencies.ts';
 
@@ -344,6 +344,38 @@ test('contract catalog counts only current valid extension declarations and sort
   const result=entries({...snapshot,rows},new Map(),[]);
   assert.deepEqual(contractIndex(result,'provides'),[['actor@2',2],['actor@10',1]]);
   assert.deepEqual(contractIndex(result,'requires'),[]);
+});
+
+test('contract examples require two distinct exact current builds in the same template',()=>{
+  const extension=(id,letter,provides,requires=[])=>({...provider(id,0,provides,requires),file:release(letter).file});
+  const actor=extension('one/actor','a',['actor@2']);
+  const cast=extension('two/cast','b',['actor@2']);
+  const reader=extension('one/reader','c',[],['actor@2']);
+  const other=extension('one/next','d',['actor@3']);
+  const template=(id,letter,...builds)=>({...row,id,content:'rintawa.world-template@1',subject:null,
+    file:release(letter).file,worldExtensions:builds.map(({subject,file})=>({subject,digest:file.digest}))});
+  const first=template('one/world','1',actor,reader,other);
+  const second=template('two/world','2',cast,reader);
+  const examples=(...rows)=>contractExamples(entries({...snapshot,rows},new Map(),[])).get('actor@2');
+  const list=(...worlds)=>examples(actor,reader,cast,other,...worlds);
+  assert.equal(list(template('one/world','1',actor),template('two/world','2',reader,other)),undefined);
+  const stale={...actor,file:release('e').file,history:[{...release('a'),contracts:actor.contracts}]};
+  assert.equal(examples(stale,reader,first),undefined);
+  assert.equal(examples(actor,reader,{...first,worldExtensions:[...first.worldExtensions,null]}),undefined);
+  assert.equal(examples(actor,{...reader,contracts:{requires:['actor@2','broken']}},first),undefined);
+  assert.equal(examples(actor,reader,{...actor,id:'mirror/actor'},first),undefined);
+  const alias={...cast,subject:reader.subject};
+  assert.equal(examples(alias,reader,template('two/world','2',alias,reader)),undefined);
+  const example=list(first,second);
+  assert.deepEqual([...example.worlds.values()].map(group=>group.map(m=>m.subject)),
+    [[actor.subject,reader.subject],[cast.subject,reader.subject]]);
+  assert.equal(standardCandidate(example),true);
+  assert.equal(standardCandidate(list(first)),false);
+  assert.equal(standardCandidate(list(first,{...second,id:'one/other'})),false);
+  assert.equal(standardCandidate(list(first,{...second,file:first.file})),false);
+  assert.equal(standardCandidate(examples(actor,reader,{...cast,id:'one/cast'},first,second)),false);
+  const port={...cast,subject:actor.subject,platform:'windows-x86_64'};
+  assert.equal(standardCandidate(examples(actor,reader,port,first,template('two/port','3',port,reader))),false);
 });
 
 test('comparison requires another extension with a valid exact declaration',()=>{
