@@ -46,7 +46,7 @@ impl Extensions {
         Ok(())
     }
 
-    pub fn download(&mut self, scope: &str, digests: &[String]) -> Result<()> {
+    pub fn download(&mut self, scope: &str, digests: &[String], recommended: bool) -> Result<()> {
         if !self.idle() {
             return Err("busy");
         }
@@ -55,21 +55,11 @@ impl Extensions {
         }
         let kit = self.kit.as_ref().ok_or("invalid")?;
         let selected = scoped_composition::list_activations(scope).map_err(|_| "unavailable")?;
-        let queue: VecDeque<_> = kit
-            .packages
+        let selections = selected
             .iter()
-            .filter(|(id, p)| {
-                digests.contains(&p.digest)
-                    && selected
-                        .iter()
-                        .any(|a| &a.subject == *id && a.digest != p.digest)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        if queue.is_empty() || queue.len() != digests.len() {
-            return Err("identity");
-        }
-        self.queue = queue;
+            .map(|a| (a.subject.as_str(), a.digest.as_str()))
+            .collect::<Vec<_>>();
+        self.queue = kit.download_queue(&selections, digests, recommended)?;
         self.error = None;
         Ok(())
     }

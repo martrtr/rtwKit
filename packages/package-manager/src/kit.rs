@@ -4,7 +4,7 @@ use crate::feed::hex;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const SOURCE: &str = "https://github.com/martrtr/rtwKit/releases/download/recommended-";
 const KEY: &str = "dVd3R0RZkT/g6we0mbSqZIeY0aymxN9e368sM3RhZow=";
@@ -22,6 +22,9 @@ struct Manifest {
 struct Entry {
     id: Option<String>,
     hub: Option<String>,
+    // The publisher adds this map only to recommended General packages.
+    // Its grants are never copied into the user composition.
+    runtime: Option<BTreeMap<String, Vec<String>>>,
     #[serde(default)]
     requires: BTreeMap<String, String>,
     version: Option<String>,
@@ -34,6 +37,7 @@ pub struct Package {
     pub digest: String,
     pub version: String,
     pub bytes: u64,
+    pub recommended: bool,
 }
 
 pub struct Template {
@@ -59,6 +63,40 @@ pub struct Kit {
 }
 
 impl Kit {
+    // Admission uses the signed digest and live selections. A recommended
+    // addition may not overwrite any General copy, including disabled slots.
+    pub fn download_queue(
+        &self,
+        selected: &[(&str, &str)],
+        digests: &[String],
+        recommended: bool,
+    ) -> Result<VecDeque<String>, &'static str> {
+        let requested: BTreeSet<_> = digests.iter().collect();
+        if requested.is_empty() || requested.len() != digests.len() {
+            return Err("identity");
+        }
+        let queue: VecDeque<_> = self
+            .packages
+            .iter()
+            .filter(|(id, package)| {
+                requested.contains(&package.digest)
+                    && if recommended {
+                        package.recommended
+                            && selected.iter().all(|(subject, _)| *subject != id.as_str())
+                    } else {
+                        selected.iter().any(|(subject, digest)| {
+                            *subject == id.as_str() && *digest != package.digest
+                        })
+                    }
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if queue.len() != requested.len() {
+            return Err("identity");
+        }
+        Ok(queue)
+    }
+
     pub fn parse(bytes: &[u8], platform: &str, channel: &str) -> Result<Self, &'static str> {
         let key = crate::feed::public_key(KEY)?;
         Self::verify(bytes, platform, channel, &key)
@@ -132,6 +170,7 @@ impl Kit {
                     digest: entry.digest,
                     version,
                     bytes: entry.bytes,
+                    recommended: entry.runtime.is_some(),
                 },
             );
         }
@@ -178,6 +217,46 @@ mod tests {
         let verify = |data: &[u8]| Kit::verify(data, platform, "dev", &key.verifying_key());
         let data = signed(&doc);
         assert_eq!(verify(&data).unwrap().packages.len(), 1);
+        assert!(!verify(&data).unwrap().packages["example"].recommended);
+        let mut recommended = doc.clone();
+        recommended["packages"][0]["runtime"] = json!({"backend":["background-task"]});
+        recommended["packages"][0]["recommended"] = json!(false);
+        let kit = verify(&signed(&recommended)).unwrap();
+        assert!(kit.packages["example"].recommended);
+        assert_eq!(json!(kit)["packages"]["example"]["recommended"], true);
+        let digest = &kit.packages["example"].digest;
+        let request = std::slice::from_ref(digest);
+        let offered = VecDeque::from(["example".to_owned()]);
+        assert_eq!(kit.download_queue(&[], request, true).unwrap(), offered);
+        let existing = [("example", "old")];
+        assert_eq!(
+            kit.download_queue(&existing, request, false).unwrap(),
+            offered
+        );
+        for selected in [existing, [("example", digest.as_str())]] {
+            assert!(kit.download_queue(&selected, request, true).is_err());
+        }
+        assert!(kit.download_queue(&[], request, false).is_err());
+        for invalid in [
+            vec![],
+            vec![digest.clone(), digest.clone()],
+            vec![digest.clone(), "stale".into()],
+        ] {
+            assert!(kit.download_queue(&[], &invalid, true).is_err());
+        }
+        recommended["packages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("runtime");
+        recommended["packages"][0]["recommended"] = json!(true);
+        let optional = verify(&signed(&recommended)).unwrap();
+        assert!(!optional.packages["example"].recommended);
+        assert_eq!(
+            optional.download_queue(&[], request, true).unwrap_err(),
+            "identity"
+        );
+        recommended["packages"][0]["runtime"] = json!("background-task");
+        assert!(matches!(verify(&signed(&recommended)), Err("invalid")));
         assert!(matches!(
             Kit::parse(&data, platform, "dev"),
             Err("signature")

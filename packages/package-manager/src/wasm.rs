@@ -95,6 +95,9 @@ enum Call {
         scope_id: String,
         digests: Vec<String>,
     },
+    DownloadRecommended {
+        digests: Vec<String>,
+    },
     ApplicationBadge {
         #[serde(default)]
         builtin_actions: Vec<String>,
@@ -612,7 +615,12 @@ impl State {
             }
             Call::DownloadExtensions { scope_id, digests } => {
                 check_scope(&scope_id, false)?;
-                self.extensions.download(&scope_id, &digests)?;
+                self.extensions.download(&scope_id, &digests, false)?;
+                Ok(self.extensions.status())
+            }
+            Call::DownloadRecommended { digests } => {
+                check_scope("host", false)?;
+                self.extensions.download("host", &digests, true)?;
                 Ok(self.extensions.status())
             }
             Call::ApplicationBadge { builtin_actions } => {

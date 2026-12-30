@@ -25,7 +25,7 @@ import './style.css';
 
 type Row = {key:string;artifact:Artifact;versions:Artifact[];selection?:Selection};
 
-type Source='hub'|'sync'|'kit'|{template:Artifact};
+type Source='hub'|'sync'|'kit'|{template:Artifact}|{recommended:string};
 const stale='The saved configuration changed. Select the package again.';
 function describeMissing(missing:Plan['missing']){
  return [...missing].map(([id,names])=>id+' ('+[...names].join(', ')+')').join(', ');
@@ -331,12 +331,14 @@ function Packages({hubView}:{hubView:boolean}){
    }
    for(const {artifact,declared} of choices)if(declared&&
     JSON.stringify(contracts(declared))!==JSON.stringify(await metadata(artifact.digest)))throw Error(t('Mismatched build'));
-   const {worlds}=await domainRead<{worlds:World[]}>(api,'describe');
+   const {worlds,channel:currentChannel}=await domainRead<{worlds:World[];channel:string}>(api,'describe');
+   const additions=typeof source==='object' && 'recommended' in source;
+   if(additions && (target!=='host'||source.recommended!==currentChannel))throw Error(t(stale));
    const world=worlds.find(item=>'world:'+item.worldId===target);
    if(target!=='host' && (!world || world.active || world.pendingActive!==null))
     throw Error(t('Stop this World before changing its extensions.'));
    const selected=await domainRead<Selection[]>(api,'selections',{scopeId:target});
-   const template=typeof source==='object'?source.template:null;
+   const template=typeof source==='object' && 'template' in source?source.template:null;
    if(fromHub&&!approved){
     const artifact=choices[0].artifact;
     const {installed:replacing,ambiguous}=hubTarget(artifact.subject,selected);
@@ -353,7 +355,7 @@ function Packages({hubView}:{hubView:boolean}){
     }
     // Only the explicit Hub root can target an existing named copy. Added
     // providers always need a free default slot, including after approval.
-    const needsFreeSubject=(template && index<roots) || (fromHub && index===0);
+    const needsFreeSubject=((template || additions) && index<roots) || (fromHub && index===0);
     if(selected.some(s=>s.subject===choice.artifact.subject&&(needsFreeSubject||s.slot===null)))throw Error(t(stale));
     return choice;
    });
@@ -361,7 +363,7 @@ function Packages({hubView}:{hubView:boolean}){
    const separate=source==='kit' && target==='host' && worlds.length>0;
    if(choices.length>64)throw Error(t('Too many extensions for one installation.'));
    if(!approved&&!sync){
-    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':source&&!template?'install':'local');
+    const value=await prepare(choices,selected,catalog.byDigest,metadata,hub.providers,separate?'separate':fromHub||source==='kit'?'install':'local');
     if(value){
      if(!value.automatic){setPlan({scope:target,value,source});return;}
      // The library has exactly one complete set. Review it with the root in the shell.
@@ -541,6 +543,7 @@ function Packages({hubView}:{hubView:boolean}){
   client:bridge.current, api:!hubView&&worldCopy===false?domain.current:null, channel,
   scope, title:scopeTitle, installed:selections, library:catalog.byDigest, locked,
   disabled:busy||unknown||!ready,refresh:async()=>inventoryWatch.current?.refresh(),review:(choices,target)=>review(choices,target,undefined,'kit'),
+  add:artifacts=>review(artifacts.map(artifact=>({artifact})),'host',undefined,{recommended:channel}),
  });
  const destination=<><span className="orbit-tile">
    {selectedWorld&&bridge.current?<AssetImage client={bridge.current} reference={selectedWorld.cover} alt="" viewable={false} fallback={<Icon name="world"/>}/>:<Icon name={scope==='host'?'globe':'world'}/>}

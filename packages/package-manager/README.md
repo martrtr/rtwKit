@@ -163,6 +163,17 @@ permission inspection verify exact bytes. Unknown content remains inert. Templat
 
 ## Updating extensions
 
+In **Packages → General**, use the package icon to review **Recommended
+extensions** missing from the official rtwKit set. If updates are available,
+the same option is inside **Extension updates**. Packages uses the selected
+channel’s signed list for your platform. It reuses exact archives from your
+library and shows the size of any downloads before you continue.
+
+Review the new extensions and their permissions together. Existing copies
+count as installed, including disabled, named and local builds. Adding the
+missing extensions leaves those copies and your Worlds unchanged. Cancelling
+the review keeps verified downloads in the library.
+
 Packages checks the signed rtwKit release for the selected branch and platform
 when you open the panel and after an extension installation or version switch.
 Select **General** or a saved World. The download arrow counts

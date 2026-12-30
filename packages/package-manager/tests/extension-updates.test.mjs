@@ -1,10 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { affectedWorlds, extensionChanges, hasInstallation, sharedReplacements } from '../src/extension-updates.ts';
+import { affectedWorlds, extensionChanges, hasInstallation, recommendedExtensions, sharedReplacements } from '../src/extension-updates.ts';
 
 const build = {version:'0.1.0', digest:'new', bytes:123};
 const kit = {commit:'dev', packages:{example:build}};
 const installed = {subject:'example', version:'0.1.0', digest:'old', enabled:false, slot:'copy'};
+
+test('General offers only missing recommended subjects, independently of version updates',()=>{
+  const official={...build,recommended:true};
+  const release={...kit,packages:{example:official,other:{...official,digest:'next'},optional:{...build,digest:'optional'}}};
+  const offered=(scope,selected=[])=>recommendedExtensions(release,scope,selected,new Map()).map(row=>row.subject);
+  assert.deepEqual(offered('world:one'),[]);
+  assert.deepEqual(offered('host'),['example','other']);
+  for(const copy of [installed,{...installed,enabled:true,slot:null},{...installed,local:true}]){
+    assert.deepEqual(offered('host',[copy]),['other']);
+  }
+  assert.deepEqual(recommendedExtensions(null,'host',[],new Map()),[]);
+  assert.deepEqual(extensionChanges(release,[],new Map()).rows,[]);
+});
+
+test('recommendations reuse only the exact readable release from the library',()=>{
+  const release={...kit,packages:{example:{...build,recommended:true}}};
+  const cached={...build,name:'Example',subject:'example',content:'rintawa.extension@1'};
+  const lookup=item=>recommendedExtensions(release,'host',[],new Map([['new',item]]))[0].cached;
+  assert.equal(lookup(cached),cached);
+  for(const wrong of [{error:'unreadable'},{digest:'different'},{subject:'other'},{version:'2'},{content:'data'}]){
+    assert.equal(lookup({...cached,...wrong}),null);
+  }
+});
 
 const owner={...installed,scopeId:'host',instanceId:'publisher',enabled:true,slot:null};
 const worlds=['one','two','other'].map((worldId,i)=>({worldId,title:'Same title',active:i===0,pendingActive:null}));

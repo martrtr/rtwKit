@@ -1,7 +1,7 @@
 import type { Selection, World } from './scope';
 import type { Artifact } from './inventory';
 
-type Build = { digest:string; version:string; bytes:number };
+type Build = { digest:string; version:string; bytes:number; recommended:boolean };
 export type Kit = { commit:string; packages:Record<string,Build> };
 
 export function hasInstallation(previous:Selection[] | undefined, installed:Selection[]) {
@@ -10,15 +10,25 @@ export function hasInstallation(previous:Selection[] | undefined, installed:Sele
   return installed.some(item=>before.get(item.instanceId)!==item.digest);
 }
 
+function cachedBuild(library:Map<string,Artifact>,subject:string,build:Build){
+  const item=library.get(build.digest);
+  return item && !item.error && item.content==='rintawa.extension@1' &&
+    item.digest===build.digest && item.subject===subject && item.version===build.version ? item : null;
+}
+
+export function recommendedExtensions(kit:Kit|null,scope:string,installed:Selection[],library:Map<string,Artifact>){
+  if(!kit || scope!=='host')return [];
+  const present=new Set(installed.map(selection=>selection.subject));
+  return Object.entries(kit.packages).flatMap(([subject,build])=>
+    build.recommended && !present.has(subject) ? [{subject,build,cached:cachedBuild(library,subject,build)}] : []);
+}
+
 export function extensionChanges(kit:Kit | null, installed:Selection[], library:Map<string,Artifact>) {
   const rows = installed.flatMap(selection => {
     if (selection.local || !kit || !Object.hasOwn(kit.packages,selection.subject)) return [];
     const build = kit.packages[selection.subject];
     if (build.digest === selection.digest) return [];
-    const item = library.get(build.digest);
-    const cached = item && !item.error && item.content === 'rintawa.extension@1'
-      && item.subject === selection.subject && item.version === build.version ? item : null;
-    return [{ selection, build, cached }];
+    return [{ selection, build, cached:cachedBuild(library,selection.subject,build) }];
   });
   const missing = new Map(rows.filter(row => !row.cached).map(row => [row.build.digest,row.build.bytes]));
   return { rows, digests:[...missing.keys()], bytes:[...missing.values()].reduce((a,b) => a+b,0) };
