@@ -3,6 +3,7 @@ import {spawn,spawnSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {CDP,eventually,pause,redact} from './browser-driver.mjs';
 const core=process.env.RINTAWA_BINARY,artifacts=process.env.RTWKIT_SMOKE_ARTIFACTS;
@@ -24,6 +25,39 @@ async function connect(){
  return async(channel,method,args={})=>{const id=++sequence;await cdp.evaluate(`void window.__rpc(${JSON.stringify(channel)},${JSON.stringify(method)},${JSON.stringify(args)}).then(value=>window.__fixtureReplies.set(${id},{ok:true,value}),error=>window.__fixtureReplies.set(${id},{ok:false,code:error.message}))`);const reply=await eventually(()=>cdp.evaluate(`window.__fixtureReplies.get(${id})??null`),method,method==='world-sessions.set-active'?125000:35000);await cdp.evaluate(`window.__fixtureReplies.delete(${id})`);if(!reply.ok)throw Error(reply.code);return reply.value;};
 }
 
+// Check each copy, including non-default providers. The selected role alone
+// cannot tell whether another build actually implements its advertised major.
+async function checkContracts(channel,builds){
+ const selected=new Map();
+ let offers=0;
+ for(const {subject,instanceId,digest,components,contracts} of builds){
+  if(!contracts)continue;
+  for(const role of ['provides','requires'])for(const token of contracts[role]??[]){
+   const [id,major]=token.split('@'),key={id,version:Number(major)};
+   const label=`${subject} ${instanceId} ${digest} ${role} ${token}`;
+   try{
+    if(role==='requires'){
+     if(!selected.has(token))selected.set(token,await rpc(channel,'runtime-context.selected-providers',key));
+     assert.ok(selected.get(token).length,'no provider selected in this World');
+     continue;
+    }
+    let owner;
+    for(const componentId of components){
+     owner=await rpc(channel,'runtime-context.resolve-provider',{...key,instanceId,componentId});
+     if(owner){
+      assert.equal(owner.instanceId,instanceId);
+      assert.equal(owner.componentId,componentId);
+      break;
+     }
+    }
+    assert.ok(owner,'no live component provides this contract');
+    offers++;
+   }catch(error){throw Error(label+': '+error.message,{cause:error});}
+  }
+ }
+ pass(`${offers} exact provider registrations, ${selected.size} required contracts selected in this World`);
+}
+
 async function peer(channel,target,point,body){
  const h=await rpc(channel,'transport.begin-query-peer',{point,expected:target,payload:Buffer.from(JSON.stringify(body)).toString('base64')});
  try{const rows=await eventually(()=>rpc(channel,'transport.poll-query-sourced',{handle:h}),body.method,30000);assert.equal(rows.length,1,JSON.stringify(rows));assert.deepEqual(rows[0].provider,target);const value=JSON.parse(Buffer.from(rows[0].payload,'base64').toString());if(!value.ok)throw Error(value.error.code);return value.value;}finally{await rpc(channel,'transport.close-query',{handle:h}).catch(()=>{});}
@@ -37,7 +71,16 @@ async function finish(channel,target,first){if(first.status!=='pending')return f
 try{
  install('web-runtime',{runtime:['background-task','loopback-listen']});install('web-ui',{settings:['background-task'],shell:['background-task','world-session-read','world-session-write','runtime-policy-write'],home:['background-task','world-session-read']});install('settings-ui',{settings:['background-task'],appearance:['background-task']});install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  const digest=/^digest = (sha256:[0-9a-f]+)$/m.exec(cli('package-install',join(artifacts,process.env.RTWKIT_TEMPLATE_FILE??'MultipleAi.rtw')))[1];world=/^world = (.+)$/m.exec(cli('world-create','--template',digest,'--approve-runtime-permissions'))[1];
- const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');const aiRows=composition.split('[[activations]]').filter(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"'));assert.equal(aiRows.length,2);const ids=aiRows.map(row=>/instance-id = "([^"]+)"/.exec(row)[1]);const secondary=aiRows.findIndex(row=>row.includes('slot = "ai-secondary"'));assert.notEqual(secondary,-1);const A=ids[1-secondary],B=ids[secondary];for(const id of ids)cli('grant-http-origin',id,'backend',origin,'--scope','world:'+world);
+ const inspect=spawnSync('python3',[fileURLToPath(new URL('./smoke_contracts.py',import.meta.url)),home,world],{encoding:'utf8'});
+ assert.equal(inspect.status,0,inspect.stderr);
+ const builds=JSON.parse(inspect.stdout);
+ const aiRows=builds.filter(row=>row.subject==='rintawa.rtwkit.ai-provider');
+ assert.equal(aiRows.length,2);
+ const ids=aiRows.map(row=>row.instanceId);
+ const secondary=aiRows.findIndex(row=>row.slot==='ai-secondary');
+ assert.notEqual(secondary,-1);
+ const A=ids[1-secondary],B=ids[secondary];
+ for(const id of ids)cli('grant-http-origin',id,'backend',origin,'--scope','world:'+world);
  host=spawn(core,['--home',home,'run'],{env:{...process.env,RUST_LOG:'info'},stdio:['ignore','pipe','pipe']});host.stdout.on('data',b=>hostLog+=b);host.stderr.on('data',b=>hostLog+=b);
  const launch=await eventually(()=>{if(host.exitCode!==null)throw Error(hostLog);return /Rintawa browser ready: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(hostLog)?.[1];},'Host launch',60000);
  const profile=await mkdtemp(join(tmpdir(),'rtw-multiple-ai-chrome-'));chrome=spawn(process.env.CHROMIUM_BINARY??'chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{env:{...process.env,TMPDIR:'/tmp'},stdio:['ignore','ignore','pipe']});chrome.stderr.on('data',b=>chromeLog+=b);
@@ -48,14 +91,17 @@ try{
  await admin('world-sessions.set-active',{worldId:world,active:true});
  await eventually(async()=>{const summary=(await admin('world-sessions.list-worlds')).find(row=>row.worldId===world);if(summary?.lastError&&!summary.pendingActive)throw Error('World activation: '+summary.lastError);return summary?.active;},'World activation',120000);
  const settingsA=await mount(world,A,'settings'),settingsB=await mount(world,B,'settings');const chatView=(await views()).find(v=>v.worldId===world&&v.restoreKey.componentId==='ui'&&v.title==='Chat');assert.ok(chatView);const chat=(await admin('ui.mount',{id:chatView.id})).channel;
+ assert.ok(aiRows.every(row=>row.contracts?.provides?.includes('rintawa.inference.text@2')),'stock provider declarations');
+ await checkContracts(chat,builds);
  const resolve=instanceId=>rpc(chat,'runtime-context.resolve-provider',{id:'rintawa.inference.text',version:2,instanceId,componentId:'backend'});const [a,b]=await Promise.all([resolve(A),resolve(B)]);assert.ok(a&&b);assert.notDeepEqual(a,b);const selected=await rpc(chat,'runtime-context.selected-providers',{id:'rintawa.inference.text',version:2});assert.deepEqual(selected,[a]);pass('two same-artifact AI instances start, one selected role, both exactly resolve');
  const current=await rpc(chat,'runtime-context.current');const subject={instanceId:current.principal.instanceId,componentId:current.principal.componentId};
  const denied=await invoke(chat,b);assert.equal(denied.error.code,'access-denied');assert.equal(requests.length,0);pass('B denies A-only admission before HTTP');
  const external=process.env.RTWKIT_EXTERNAL_INFERENCE==='1';
  let probeId,probe,probeResult;
  if(external){
-  const row=composition.split('[[activations]]').find(row=>row.includes('subject = "example.external-inference-sdk"'));
-  probeId=/instance-id = "([^"]+)"/.exec(row)[1];
+  const row=builds.find(row=>row.subject==='example.external-inference-sdk');
+  assert.ok(row?.contracts?.provides?.includes('rintawa.inference.text@2'),'external provider declaration');
+  probeId=row.instanceId;
   probe=async body=>{const handle=await rpc(chat,'transport.begin-query',{point:'example/inference-sdk/v1',payload:Buffer.from(JSON.stringify(body)).toString('base64')});try{const rows=await eventually(()=>rpc(chat,'transport.poll-query-sourced',{handle}),'external probe');if(!rows.length)throw Error('probe-unavailable');assert.equal(rows.length,1);assert.equal(rows[0].provider.instanceId,probeId);return JSON.parse(Buffer.from(rows[0].payload,'base64')).value;}finally{await rpc(chat,'transport.close-query',{handle}).catch(()=>{});}};
   await eventually(()=>probe({method:'status'}).catch(()=>false),'external probe readiness');
   probeResult=async()=>{let result;await eventually(async()=>{result=await probe({method:'status'});return result.status!=='pending';},'external inference result',60000);return result;};

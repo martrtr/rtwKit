@@ -139,6 +139,39 @@ A missing `presetRevision` leaves the choice open. An explicit null pins the
 absence of a preset. The [independent provider](../scripts/fixtures/external-inference/src/alternate.rs)
 demonstrates immediate and deferred results using the public SDK.
 
+### Checking a provider in a running World
+
+The [multiple-provider smoke test](../scripts/multiple-ai-instances-smoke.mjs)
+starts a disposable World with two copies of AI Provider and an independent
+implementation of `rintawa.inference.text@2`. It reads each enabled instance's
+exact RTW and resolves every declared offer against that instance's live
+components. It also checks that this World has a selected provider for every
+declared requirement. This checks availability in the World. It cannot tell
+whether a particular consumer registered or called the provider. Missing
+declarations remain unknown.
+
+On Linux, with a matching Core checkout at `../rintawa`, Chromium, the
+`sqlite3` CLI and the repository build dependencies installed, run from the
+rtwKit root. The SDK packages come from the current Git commit.
+
+```sh
+npm run build:kit
+export RINTAWA_BINARY="$PWD/../rintawa/target/app-dev/rintawa"
+export RTWKIT_SMOKE_ARTIFACTS="$PWD/target/local-kit"
+trial=$(mktemp -d "$RTWKIT_SMOKE_ARTIFACTS/trial-XXXXXX")
+python3 scripts/build-external-sdk-fixture.py "file://$PWD" "$(git rev-parse HEAD)" "$trial/External.rtw"
+python3 scripts/build-multiple-ai-fixture.py "$RTWKIT_SMOKE_ARTIFACTS/TextRoleplay.rtw" \
+  "$trial/MultipleAi.rtw" --external-probe "$trial/External.rtw"
+RTWKIT_TEMPLATE_FILE="$(basename "$trial")/MultipleAi.rtw" RTWKIT_EXTERNAL_INFERENCE=1 \
+  node scripts/multiple-ai-instances-smoke.mjs
+```
+
+Registration alone says nothing about response formats or authorization.
+The test separately exercises interactive generation through the SDK,
+including immediate and deferred replies and rejection of an operation
+token that changes mid-stream. It uses a local HTTP fixture. A passing run
+does not certify other operations, builds or World configurations.
+
 ### Per-component inference choices
 
 Use the controlled `InferencePicker` from `@rintawa/ui` with `client`, `value` and `onChange`. Store the returned `{connectionId, model}` in the consumer’s settings. A null choice follows the provider default. Pass the choice to `Inference::with_model_choice` on a newly prepared request or set `modelChoice` in the generation input. A deleted connection fails explicitly. Only the caller’s requests use the override.

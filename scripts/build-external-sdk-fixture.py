@@ -37,6 +37,7 @@ serde_json = "1"
         alternate_wasm = project / 'alternate.wasm'
         subprocess.run([ROOT / 'target/debug/rtwkit-componentize', project / 'target/wasm32-unknown-unknown/release/external_inference_sdk_alternate.wasm', alternate_wasm], check=True)
         with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as package:
+            package.writestr('contracts.json', json.dumps({'provides': ['rintawa.inference.text@2']}))
             package.writestr('rtw.toml', 'format = 1\ncontent = "rintawa.extension@1"\nentry = "manifest.toml"\n')
             package.writestr('manifest.toml', '''id = "example.external-inference-sdk"
 name = "External inference SDK fixture"

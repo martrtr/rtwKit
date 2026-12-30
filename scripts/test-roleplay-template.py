@@ -11,6 +11,7 @@ from unittest.mock import patch
 import zipfile
 
 from roleplay_seed import ROOT, execution_properties
+from smoke_contracts import world_builds
 
 source = Path(__file__).with_name("build-roleplay-template.py")
 spec = importlib.util.spec_from_file_location("build_roleplay_template", source)
@@ -19,6 +20,34 @@ spec.loader.exec_module(template)
 
 
 class RoleplayTemplateTest(unittest.TestCase):
+    def test_world_smoke_reads_only_exact_enabled_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "worlds/test/composition.toml"
+            profile.parent.mkdir(parents=True)
+            store = home / "artifacts/sha256"
+            store.mkdir(parents=True)
+            rows = ['[[activations]]\nenabled = false']
+            for major in (1, 2, None):
+                path = home / "build.rtw"
+                with zipfile.ZipFile(path, "w") as package:
+                    package.writestr("rtw.toml", 'content="rintawa.extension@1"\nentry="manifest.toml"')
+                    package.writestr("manifest.toml", 'id="garden"\n[[components]]\nid="soil"')
+                    if major:
+                        package.writestr("contracts.json", json.dumps({"provides": [f"garden.soil@{major}"]}))
+                digest = recommended.local["digest"](path)
+                stored = path.rename(store / (digest[7:] + ".rtw"))
+                rows.append(f'[[activations]]\nenabled=true\nsubject="garden"\n'
+                            f'instance-id="copy-{major}"\nartifact="{digest}"')
+            profile.write_text("\n".join(rows))
+            builds = list(world_builds(home, "test"))
+            self.assertEqual([b["contracts"] for b in builds], [
+                {"provides": ["garden.soil@1"]}, {"provides": ["garden.soil@2"]}, None])
+            self.assertEqual(builds[1]["components"], ["soil"])
+            stored.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Wrong stored build"):
+                list(world_builds(home, "test"))
+
     def test_recommended_contract_declaration_boundaries(self):
         name = "provider.rtw"
         self.assertEqual(recommended.parse_contracts(b"{}", name), {})
