@@ -412,8 +412,8 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const [pendingLikes,setPendingLikes]=useState<Record<string,boolean>>({});
   const reactionRevision=useRef(0);
   const [failure,setFailure]=useState('');
-  const [historyRequest,setHistoryRequest]=useState<{id:string;digest:string}|null>(null);
-  const historyNotice=useRef<HTMLParagraphElement>(null);
+  const [downloadRequest,setDownloadRequest]=useState<{id:string;digest:string}|null>(null);
+  const downloadNotice=useRef<HTMLParagraphElement>(null);
   const previousDetails=useRef<HTMLDetailsElement>(null);
   const [checkTarget,setCheckTarget]=useState<{id:string;scope:string}|null>(null);
   const [dependencyCheck,setDependencyCheck]=useState<DependencyCheck|null>(null);
@@ -558,17 +558,17 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   }
   const localBuilds=selected?.compatible?selected.builds.filter(build=>
     build.digest!==selected.row.file.digest&&!selected.history.some(release=>release.file.digest===build.digest)):[];
-  const historyError=selected&&historyRequest?.id===selected.row.id?error:'';
+  const downloadError=selected&&downloadRequest?.id===selected.row.id?error:'';
   useEffect(()=>{
-    if(historyError&&!selected?.history.some(release=>release.file.digest===historyRequest?.digest)&&
-      document.activeElement===document.body)historyNotice.current?.focus();
-  },[historyError,historyRequest,selected]);
+    if(downloadError&&!selected?.history.some(release=>release.file.digest===downloadRequest?.digest)&&
+      document.activeElement===document.body)downloadNotice.current?.focus();
+  },[downloadError,downloadRequest,selected]);
   const [origin,setOrigin]=useState<TemplatePosition>();
   const parent=origin&&items.find(item=>item.row.id===origin.row.id&&item.row.file.digest===origin.row.file.digest);
   function openListing(row:Listing,slide=0,from?:TemplatePosition){
     setOrigin(from);
     setPosition(slide);
-    setHistoryRequest(null);
+    setDownloadRequest(null);
     setCheckTarget(null);
     setDetail(row.id);
   }
@@ -618,7 +618,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     </div>;
   }
   async function download({row,compatible}:Entry,target:string){
-    setHistoryRequest(null);
+    setDownloadRequest({id:row.id,digest:row.file.digest});
     if(compatible && await run(row)){
       const artifact={digest:row.file.digest,subject:row.subject,content:row.content,
         version:row.card.version,name:row.card.name,hubId:row.id};
@@ -637,7 +637,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       <summary><Icon name="archive" size={19}/>{t('Previous releases')}<Icon name="chevron" size={18}/></summary>
       <ul>{history.map(({version,file,cached,contracts})=>{
         const progress=downloadProgress(row.id,file);
-        const pending=busy&&historyRequest?.id===row.id&&historyRequest.digest===file.digest;
+        const pending=busy&&downloadRequest?.id===row.id&&downloadRequest.digest===file.digest;
         const label=t(cached?'Open {version} in library':'Download {version} to library',{version});
         return <li key={file.digest}>
           <span><b>{version}</b><code title={file.digest}>{file.digest.slice(7,19)}</code>
@@ -645,7 +645,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           <Button aria-label={`${label} · ${file.digest.slice(7,19)}`} aria-disabled={(!cached&&busy)||undefined} onClick={()=>{
             if(cached){library(cached,check?.phase==='done'?check.scope:undefined);return;}
             if(busy)return;
-            setHistoryRequest({id:row.id,digest:file.digest});
+            setDownloadRequest({id:row.id,digest:file.digest});
             void run({id:row.id,file},'history');
           }}>
             <Icon name={cached?'package':'download'} size={16}/>
@@ -655,6 +655,9 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       })}</ul>
     </details>;
   }
+  const allowAccess=error==='permission'&&<Button disabled={busy} title={t('Network permission required')} onClick={()=>void run(undefined,'allow')}>
+    <Icon name="unlock"/>{t('Allow access')}
+  </Button>;
   function action(item:Entry,expanded=false){
     const {row,cached,active,update,platformMismatch}=item;
     const target=expanded&&check?.phase==='done'&&check.row===row?check.scope:scope;
@@ -670,6 +673,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     }
 
     if(!cached){
+      if(expanded&&allowAccess)return allowAccess;
       const progress=downloadProgress(row.id,row.file);
       return <Button className="primary" disabled={busy} aria-label={t('Download {name}',{name:row.card.name})}
         onClick={()=>void download(item,target)}><Icon name="download" size={15}/>
@@ -693,7 +697,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </Button>}
     </div>;
   }
-  const problem=(failure || (error && error!=='permission' && !historyError)) && <Status error>{failure?t(failure):updateError(error)}</Status>;
+  const problem=(failure || (error && error!=='permission' && !downloadError)) && <Status error>{failure?t(failure):updateError(error)}</Status>;
   const ready=!!state&&state.sequence!=='0';
   return <LiveCatalog.Provider value={ready}><section className="package-hub" ref={scroll} aria-label="RTW Hub">
     {(pull>0||refreshing)&&<div className="hub-pull" role="status" aria-label={t('Checking for updates…')}>
@@ -726,9 +730,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             <Icon name="refresh" size={20}/>
           </Button>}
         </div>
-        {error==='permission'&&<Button disabled={busy} title={t('Network permission required')} onClick={()=>void run(undefined,'allow')}>
-          <Icon name="unlock"/>{t('Allow access')}
-        </Button>}
+        {allowAccess}
       </div>
       <nav className="hub-types" data-contract={!!direction||undefined}>
         {searchDirection&&<button className="hub-active-filter" ref={activeFilter} type="button"
@@ -847,7 +849,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         <Avatar item={selected} client={client} api={api}/>
         <span>{selected.row.card.name}<small>{selected.row.id.split('/')[0]} · {selected.row.card.version}</small></span>
       </span>}
-      onClose={()=>{setDetail(null);setHistoryRequest(null);setCheckTarget(null);}}>
+      onClose={()=>{setDetail(null);setDownloadRequest(null);setCheckTarget(null);}}>
       {selected && !destination && <div className="hub-detail" key={selected.row.id}>
         {parent&&parent!==selected&&<button className="hub-return" type="button"
           onClick={()=>openListing(parent.row,0,origin)}>{t('Back to {name}',{name:parent.row.card.name})}</button>}
@@ -895,15 +897,15 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
               <time dateTime={check.time.toISOString()}>{t('Checked at {time}',{time:check.time.toLocaleTimeString(locale,{timeStyle:'short'})})}</time>
             </div>}
           </div>
-          {check?.phase==='failed'&&<p className="hub-history-error" role="alert">
+          {check?.phase==='failed'&&<p className="hub-release-error" role="alert">
             <span className="hub-alert" aria-hidden="true">!</span>
             {t('Could not verify release dependencies in the current Hub catalog.')}
           </p>}
         </section>}
         {releaseHistory(selected)}
-        {historyError && <p className="hub-history-error" role="alert" tabIndex={-1} ref={historyNotice}>
+        {downloadError && <p className="hub-release-error" role="alert" tabIndex={-1} ref={downloadNotice}>
           <span className="hub-alert" aria-hidden="true">!</span>
-          {historyError==='stale-release'?t('This release could not be verified in the current Hub catalog.'):updateError(historyError)}
+          {downloadError==='stale-release'?t('This release could not be verified in the current Hub catalog.'):updateError(downloadError)}
         </p>}
         {!!localBuilds.length && <div className="hub-local-builds">
           <strong>{t('Local library')} · {selected.row.subject??selected.row.id}</strong>

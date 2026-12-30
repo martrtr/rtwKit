@@ -392,7 +392,7 @@ async function browseCached(){
     lib:{entry:'packages/web-ui/src/cache.ts',formats:['iife'],name:'CacheFixture'}}});
   const row=(id,platform,contracts)=>({id:'fixture/'+id,subject:'fixture.'+id,platform,contracts,
     content:'rintawa.extension@1',file:{digest:'sha256:'+id[0].repeat(64),bytes:1},previews:[],
-    card:{name:id,version:'1',license:'MIT',summary:'',tags:[],changes:[]}});
+    card:{name:id,version:'1',license:'MIT',summary:'Example description for '+id,tags:['example'],changes:[]}});
   const missingDigest='sha256:'+'f'.repeat(64);
   const release=digest=>({version:'0.1.0',file:{digest,file:digest.slice(7)+'.rtw',bytes:1}});
   const snapshot={platform:'linux-x86_64',rows:[
@@ -420,6 +420,18 @@ async function browseCached(){
   const expectRows=(...ids)=>eventually(()=>check(`[...document.querySelectorAll('[data-hub-id]')]
     .map(card=>card.dataset.hubId).sort().join(',')===${JSON.stringify(ids.sort().join(','))}`),'Hub rows '+ids.join(', '));
   await cdp.waitText('Unavailable',pm);
+  const checkCards=async()=>assert.ok(await check(`[...document.querySelectorAll('.hub-grid article')].every(card=>{
+    const icon=card.querySelector('.hub-avatar').getBoundingClientRect();
+    const text=card.querySelector('.hub-description p').getBoundingClientRect();
+    return text.top>=icon.bottom && Math.abs(text.left-icon.left)<1 && text.width>card.clientWidth*.75
+      && card.scrollWidth<=card.clientWidth+1;
+  })`));
+  await expectRows('fixture/actor','fixture/book','fixture/cast','fixture/director','fixture/epic');
+  await checkCards();
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});
+  await eventually(()=>check('innerWidth<=320'),'narrow Hub');
+  await checkCards();
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1360,height:860,deviceScaleFactor:1,mobile:false});
   assert.equal(await check('!!document.querySelector(".hub-search-modes").getClientRects().length'),false);
   await cdp.click('Search filters',pm);
   await cdp.waitViewportDialog(pm,1360,860);
@@ -548,6 +560,7 @@ async function browseCached(){
   assert.equal(await check('document.querySelectorAll(".hub-metadata").length'),1);
   assert.equal(await check('!!document.querySelector(".hub-release-check")'),false);
   assert.equal(await check('document.querySelector(".hub-release-history")?.open'),false);
+  assert.match(await check('document.querySelector(".hub-detail footer").innerText'),/Allow access/);
   await check('document.querySelector(".hub-release-history summary").click()');
   const worldsBefore=(await readdir(join(home,'worlds'))).sort();
   const historicalDownload='Download 0.1.0 to library · '+missingDigest.slice(7,19);
@@ -555,7 +568,7 @@ async function browseCached(){
     'manual historical download available');
   await capture('hub-template-history');
   await cdp.click(historicalDownload,pm);
-  await eventually(()=>check('document.querySelector(".hub-history-error")?.textContent.includes("could not be verified")'),
+  await eventually(()=>check('document.querySelector(".hub-release-error")?.textContent.includes("could not be verified")'),
     'cached history cannot authorize a download');
   assert.equal(await check('document.querySelectorAll("dialog:modal").length'),1);
   assert.equal(await check(`!!document.querySelector('dialog:modal .hub-release-history button[aria-label=${JSON.stringify(historicalDownload)}]')`),true);
@@ -610,10 +623,10 @@ async function browse(){
   await capture('hub');
   await cdp.setInput('.package-hub input[type=search]','martrtr/package-manager',pm);
   await check('document.querySelector("[data-hub-id] .hub-open").click()');
-  const picture='document.querySelector(".hub-detail .hub-picture img")?.src';
-  const first=await eventually(()=>check(picture),'first extension screenshot',45000);
-  await cdp.click('2',pm);
-  await eventually(async()=>{const next=await check(picture);return next&&next!==first;},'second extension screenshot',45000);
+  const picture=index=>check(`document.querySelector(".hub-strip .hub-picture:nth-child(${index}) img")?.naturalWidth>0`);
+  await eventually(()=>picture(1),'first extension screenshot',45000);
+  await check('document.querySelector(".hub-strip .hub-picture:nth-child(2)").scrollIntoView({inline:"center",block:"nearest"})');
+  await eventually(()=>picture(2),'second extension screenshot',45000);
   await capture('hub-extension-gallery');
   await cdp.click('Close dialog',pm);
   await cdp.setInput('.package-hub input[type=search]','afterglow',pm);
