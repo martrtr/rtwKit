@@ -81,6 +81,11 @@ export function useHub({api,client,library,selections,refresh,browse}:Input) {
         return;
       }
       let current=await poll();
+      // Library links can use the backend's signed catalog while the network
+      // refresh runs. Never promote a cached browser copy to a verified page.
+      if(!browse && !row && !verified.current && current.sequence!=='0'){
+        await syncCatalog(current).catch(()=>signal.throwIfAborted());
+      }
       const transferring=!!current.transfer || !!row;
       const started=!current.checking && !current.transfer;
       if(started){

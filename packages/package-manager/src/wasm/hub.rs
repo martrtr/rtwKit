@@ -71,13 +71,14 @@ impl Channel {
             {
                 continue;
             }
-            row.file = Blob {
-                file: format!("{}.rtw", &t.digest[7..]),
-                digest: t.digest.clone(),
-                bytes: t.bytes,
-            };
-            row.card.version = format!("{} · {}", self.channel, &kit.commit[..8]);
-            row.history.retain(|v| v.file.digest != row.file.digest);
+            row.use_channel_template(
+                Blob {
+                    file: format!("{}.rtw", &t.digest[7..]),
+                    digest: t.digest.clone(),
+                    bytes: t.bytes,
+                },
+                format!("{} · {}", self.channel, &kit.commit[..8]),
+            );
             sources.insert(id, (self.channel.clone(), t));
         }
         Ok(Some(sources))

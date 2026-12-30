@@ -594,11 +594,11 @@ async function browse(){
   await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages');
   await openHub();
   const check=expr=>cdp.evaluate(expr,pm);
-  const card='article[data-hub-id="martrtr/afterglow"]';
+  const card='article[data-hub-id="martrtr/memory"]';
   const find=selector=>'document.querySelector('+JSON.stringify(card+' '+selector)+')';
   await cdp.setInput('.package-hub input[type=search]','martrtr/chat',pm);
   await eventually(()=>check(`!!document.querySelector('[data-hub-id="martrtr/chat"] .hub-avatar img')`),'Hub avatar',30000);
-  await cdp.setInput('.package-hub input[type=search]','',pm);
+  await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);
   assert.ok(!(await cdp.body()).includes('Connect to WebSocket servers'));
   assert.ok(!(await cdp.body(pm)).includes('Nostr sync is paused'));
   assert.ok(!(await cdp.body(pm)).includes('public under one pseudonym'));
@@ -613,7 +613,7 @@ async function browse(){
   await eventually(()=>check('!'+heart+'.disabled'),'reaction persisted');
   assert.equal(await count(),initialCount+1);
   const liked=await readFile(profile,'utf8');
-  assert.ok(liked.includes('hub-likes') && liked.includes('martrtr/afterglow'));
+  assert.ok(liked.includes('hub-likes') && liked.includes('martrtr/memory'));
   assert.ok(!liked.includes('hub-receipts'));
   await check(heart+'.click()');
   await eventually(()=>check(heart+'.getAttribute("aria-pressed")==="false"'),'unlike without downloading');
@@ -629,35 +629,34 @@ async function browse(){
   await eventually(()=>picture(2),'second extension screenshot',45000);
   await capture('hub-extension-gallery');
   await cdp.click('Close dialog',pm);
-  await cdp.setInput('.package-hub input[type=search]','afterglow',pm);
+  await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);
   assert.equal(await check('document.querySelectorAll("[data-hub-id]").length'),1);
   await check(find('.hub-open')+'.click()');
   await cdp.waitText("What's New",pm);
   await eventually(()=>check('!!document.querySelector(".hub-detail .hub-picture img")'),'verified preview',45000);
   await capture('hub-detail');
-  await cdp.click('Download Afterglow',pm);
-  await eventually(()=>check('document.querySelector(".hub-detail footer")?.innerText.includes("Local library")'),'verified library download',45000);
-  assert.ok((await readFile(profile,'utf8')).includes('martrtr/afterglow'));
+  const digest=await check('document.querySelector(".hub-metadata > code").textContent');
+  assert.match(digest,/^sha256:[a-f0-9]{64}$/);
+  async function downloadToLibrary(){
+    await cdp.click('Download Psychology',pm);
+    await eventually(()=>check('!!document.querySelector("dialog:modal select") && !document.querySelector("dialog:modal .hub-detail")'),
+      'choose a destination after download',60000);
+    await cdp.click('Cancel',pm);
+    await eventually(()=>check('document.querySelector(".hub-detail footer")?.innerText.includes("Local library")'),
+      'downloaded extension is available without installation');
+  }
+  await downloadToLibrary();
+  assert.ok((await readFile(profile,'utf8')).includes('hub-receipts'));
   await cdp.click('Remove from library',pm);
   await cdp.waitText('Cancel',pm);
   await cdp.click('Remove from library',pm);
-  await eventually(()=>check('!!'+find('button[aria-label="Download Afterglow"]')),'delete exact archive');
-  await cdp.click('Download Afterglow',pm);
-  await cdp.waitText('Manage',pm);
-  await cdp.click('Manage',pm);
-  const themeDigest=await check('document.querySelector(".hub-detail details code")?.textContent');
-  assert.match(themeDigest,/^sha256:[a-f0-9]{64}$/);
-  await cdp.click('Local library',pm);
-  pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'Packages library');
-  await eventually(()=>check(`document.querySelector('.library-rows [aria-current="true"]')
-    ?.dataset.archiveDigests===${JSON.stringify(themeDigest)}`),'exact downloaded archive selected');
-  await openHub();
-  await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);
-  await cdp.click('Download Psychology',pm);
-  await eventually(()=>check('document.querySelector("[data-hub-id] footer")?.innerText.includes("Install")'),'verified extension download',60000);
-  await cdp.click('Manage',pm);
+  await eventually(()=>check('!!'+find('button[aria-label="Download Psychology"]')),'delete exact archive');
+  await check(find('.hub-open')+'.click()');
+  await downloadToLibrary();
   await cdp.click('Local library',pm);
   pm=await eventually(async()=>(await cdp.panelContexts('.package-browser'))[0],'downloaded extension in Packages');
+  await eventually(()=>cdp.evaluate(`document.querySelector('.library-rows [aria-current="true"]')
+    ?.dataset.archiveDigests===${JSON.stringify(digest)}`,pm),'exact downloaded archive selected');
   await eventually(()=>cdp.evaluate(`(()=>{
     const link=[...document.querySelectorAll('.package-details button')]
       .find(button=>button.textContent.trim().startsWith('Hub · martrtr/memory ·'));

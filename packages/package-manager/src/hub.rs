@@ -200,6 +200,16 @@ pub struct Listing {
     pub history: Vec<Previous>,
     pub previews: Vec<Blob>,
 }
+impl Listing {
+    pub fn use_channel_template(&mut self, file: Blob, version: String) {
+        // Membership is signed for the original archive, not for the listing ID.
+        self.world_extensions = None;
+        self.history
+            .retain(|entry| entry.file.digest != file.digest);
+        self.file = file;
+        self.card.version = version;
+    }
+}
 pub type Items = BTreeMap<String, Listing>;
 
 // An ordinary install must not silently become a rollback after a refresh.
@@ -360,6 +370,18 @@ mod tests {
             load(row.clone()).unwrap()["worldExtensions"],
             json!([exact])
         );
+        let mut template: Listing = serde_json::from_value(row.clone()).unwrap();
+        let next = "c".repeat(64);
+        template.use_channel_template(
+            Blob {
+                digest: format!("sha256:{next}"),
+                file: format!("{next}.rtw"),
+                bytes: 456,
+            },
+            "dev · 12345678".into(),
+        );
+        assert!(json!(template).get("worldExtensions").is_none());
+
         for invalid in [
             json!(null),
             json!([exact, exact]),
