@@ -78,10 +78,21 @@ An extension without published metadata may still implement a contract.
 
 Choose **Search filters → Worlds by extension** to find World templates by
 extension name or ID. **Worlds with this extension** on an extension page
-searches by its exact ID. Open **Extensions in this template** to see which
+searches by its exact ID. Open **Extensions** in a template to see which
 enabled builds match the current Hub listings. A different build can have
 the same version number. Following a link opens the current listing and
-leaves the template unchanged.
+leaves the template unchanged. Use **Back to** to return to the same view.
+
+**Connections** shows which enabled builds declare the selected contract
+and major version. Only exact matches with current listings are shown.
+The running World can select a different provider. In a verified catalog,
+**Similar** lists up to five other templates for your platform, ranked by
+the fraction of unique extension IDs shared across both templates. More
+identical builds break ties. Overlap does not guarantee compatibility.
+
+Scroll the gallery to browse screenshots. Select a screenshot to enlarge
+it or select a video to load it. Expand **Metadata** to see the listing ID,
+license and download size.
 
 This search covers templates whose enabled extensions the catalog could
 identify in full. Disabled slots, unused archives and Host requirements

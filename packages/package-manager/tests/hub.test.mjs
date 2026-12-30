@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {alternativeContracts,compareReleases,contractExamples,contractIndex,entries,readCatalog,matches,matchingWorlds,standardCandidate} from '../src/hub.ts';
+import {alternativeContracts,compareReleases,contractExamples,contractIndex,entries,readCatalog,matches,matchingWorlds,similarTemplates,standardCandidate} from '../src/hub.ts';
 
 import {contracts,prepare,resolve} from '../src/dependencies.ts';
 
@@ -34,6 +34,24 @@ test('World search finds distinct templates and keeps other builds separate from
     {...extension,id:'different/listing',file:{digest:digest('c'),bytes:11}});
   assert.equal(ambiguous.members[0].listing.id,extension.id);
   assert.equal(ambiguous.members[1].listing,null);
+});
+
+test('similar templates compare enabled subjects once, prefer exact builds and ignore duplicate archives',()=>{
+  const template=(id,digest,...members)=>({...row,id,content:'rintawa.world-template@1',subject:null,
+    file:release(digest).file,worldExtensions:members.map(([subject,letter])=>({subject,digest:release(letter).file.digest}))});
+  const first=template('source','0',['a','a'],['a','b'],['c','c']);
+  const items=entries({...snapshot,rows:[first,
+    template('more','1',['a','b'],['c','c'],['d','d']),
+    template('same','2',['a','e'],['c','f']),
+    template('exact','3',['a','b'],['c','c']),
+    template('unrelated','4',['other','a']),
+    template('empty','5'),{...first,id:'mirror'},{...first,id:'unknown',worldExtensions:undefined},
+    {...first,id:'other-os',file:release('6').file,platform:'windows-x86_64'},
+    template('one','7',['a','a'],['a','b']),
+  ]},new Map(),[]);
+  assert.deepEqual(similarTemplates(items[0],items).map(({row,shared,exact})=>[row.id,shared,exact]),
+    [['exact',2,2],['same',2,0],['more',2,2],['one',1,1]]);
+  assert.deepEqual(similarTemplates(items[5],items),[]);
 });
 
 test('only an exact receipt links a selected extension to Hub updates',()=>{

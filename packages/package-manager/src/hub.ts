@@ -116,10 +116,10 @@ type Examples={worlds:Map<Entry,Members>;providers:Set<Listing>};
 
 // A template shows a published combination, never which provider ran.
 // Resolve declarations only through exact current builds, never by name.
-export function contractExamples(items:Entry[]){
+export function contractExamples(items:Entry[],worlds=items){
   const declarations=new Map(items.map(item=>[item.row,item.declared]));
   const examples=new Map<string,Examples>();
-  for(const world of items){
+  for(const world of worlds){
     if(!world.members?.length)continue;
     const pairs=new Map<string,Record<ContractDirection,Members>>();
     for(const member of world.members){
@@ -170,6 +170,25 @@ function worldMembers(row:Listing,listings:Map<string,Listing|null>,byDigest:Map
     members.push({subject,digest,listing,exact:listing?.file.digest===digest});
   }
   return members;
+}
+
+// Compare extension sets, not slots or package titles. Prefer the greatest
+// overlap relative to both templates, then the most identical builds.
+export function similarTemplates(source:Entry,items:Entry[]){
+  const builds=new Map<string,string>();
+  for(const {subject,digest} of source.members??[])builds.set(digest,subject);
+  const subjects=new Set(builds.values());
+  if(!subjects.size)return [];
+  const matches=[];
+  for(const item of items){
+    if(!item.compatible||!item.members?.length||item.row.file.digest===source.row.file.digest)continue;
+    const ids=new Set(item.members.map(member=>member.subject));
+    const shared=[...ids].filter(id=>subjects.has(id)).length;
+    if(!shared)continue;
+    const exact=new Set(item.members.filter(m=>builds.get(m.digest)===m.subject).map(m=>m.subject)).size;
+    matches.push({row:item.row,shared,exact,score:shared/(subjects.size+ids.size-shared)});
+  }
+  return matches.sort((a,b)=>b.score-a.score||b.exact-a.exact||a.row.id.localeCompare(b.row.id,'en'));
 }
 
 // Use exact identifiers for links. A display name is only a search hint.

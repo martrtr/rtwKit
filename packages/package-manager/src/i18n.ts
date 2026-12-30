@@ -2,6 +2,13 @@ import { catalogFromRows, createTranslator } from '@rintawa/ui/i18n';
 export { useLocale } from '@rintawa/ui/i18n';
 
 export const messages = catalogFromRows([
+  ["Contents","Состав","Inhalt","Contenu","Contenido","Conteúdo","内容","構成"],
+  ["Connections","Связи","Verbindungen","Liens","Conexiones","Conexões","关联","つながり"],
+  ["Similar","Похожие","Ähnliche","Similaires","Similares","Semelhantes","相似","類似"],
+  ["Back to {name}","Назад к «{name}»","Zurück zu {name}","Retour à {name}","Volver a {name}","Voltar a {name}","返回{name}","{name}に戻る"],
+  ["Shared extensions · {shared}","Общие расширения · {shared}","Gemeinsame Erweiterungen · {shared}","Extensions communes · {shared}","Extensiones comunes · {shared}","Extensões em comum · {shared}","共同扩展 · {shared}","共通の拡張機能 · {shared}"],
+  ["Identical builds · {exact}","Совпадающие сборки · {exact}","Identische Builds · {exact}","Builds identiques · {exact}","Compilaciones idénticas · {exact}","Builds idênticos · {exact}","相同构建 · {exact}","同じビルド · {exact}"],
+  ["Based on declarations for these exact builds. Actual provider selection can vary.","Связи по описаниям сборок. В мире может быть выбран другой провайдер.","Laut Angaben dieser Builds. Im jeweiligen Weltkontext kann ein anderer Anbieter gewählt sein.","Selon les déclarations de ces builds. Le fournisseur choisi peut varier.","Según las declaraciones de estas compilaciones. El proveedor elegido puede variar.","Segundo as declarações destes builds. O provedor escolhido pode variar.","基于这些构建的声明。实际选择的提供方可能不同。","各ビルドの宣言に基づく表示です。実際のプロバイダーは異なる場合があります。"],
   ["Templates","Шаблоны","Vorlagen","Modèles","Plantillas","Modelos","模板","テンプレート"],
   ["Provides {contract}","Предоставляет {contract}","Stellt {contract} bereit","Fournit {contract}","Proporciona {contract}","Fornece {contract}","提供 {contract}","{contract} を提供"],
   ["Requires {contract}","Требует {contract}","Benötigt {contract}","Nécessite {contract}","Requiere {contract}","Requer {contract}","需要 {contract}","{contract} が必要"],
@@ -285,6 +292,8 @@ export const messages = catalogFromRows([
   ["World", "Мир", "Welt", "Monde", "Mundo", "Mundo", "世界", "ワールド"],
   ["World template", "Шаблон мира", "Weltvorlage", "Modèle de monde", "Plantilla de mundo", "Modelo de mundo", "世界模板", "ワールドテンプレート"],
   ["Loading media…","Загрузка медиа…","Medien werden geladen…","Chargement des médias…","Cargando contenido multimedia…","Carregando mídia…","正在加载媒体…","メディアを読み込み中…"],
+  ["Gallery","Галерея","Galerie","Galerie","Galería","Galeria","图库","ギャラリー"],
+  ["Video","Видео","Video","Vidéo","Vídeo","Vídeo","视频","動画"],
   ["Load video","Загрузить видео","Video laden","Charger la vidéo","Cargar vídeo","Carregar vídeo","加载视频","動画を読み込む"],
   ["Preview unavailable","Предпросмотр недоступен","Vorschau nicht verfügbar","Aperçu indisponible","Vista previa no disponible","Prévia indisponível","预览不可用","プレビューできません"],
   ["Local build","Локальная сборка","Lokaler Build","Build local","Compilación local","Compilação local","本地构建","ローカルビルド"],

@@ -462,6 +462,14 @@ async function browseCached(){
   assert.deepEqual(await check('[...document.querySelectorAll(".hub-members [data-match] b")].map(b=>b.textContent).sort()'),['actor','book']);
   assert.deepEqual(await check('[...document.querySelectorAll(".hub-members [data-match] small")].map(s=>s.textContent).sort()'),
     ['Provides actor@1','Requires actor@1']);
+  await cdp.click('Connections',pm);
+  assert.equal(await check('document.querySelector(".hub-edge").innerText'),'actor@1');
+  assert.deepEqual(await check('[...document.querySelectorAll(".hub-nodes button")].map(b=>b.textContent)'),['actor','book']);
+  await check('document.querySelector(".hub-nodes button").click()');
+  await eventually(()=>check('!!document.querySelector(".hub-detail .hub-platform")'),'provider from template');
+  await cdp.click('Back to epic',pm);
+  await eventually(()=>check('document.querySelector(".hub-edge")?.checkVisibility()'),'back to template connections');
+  assert.equal(await check('document.querySelectorAll("dialog:modal").length'),1);
   await cdp.click('Close dialog',pm);
   await check('document.querySelector(".hub-type-options button:first-child").click()');
   await expectRows('fixture/actor','fixture/cast');
@@ -520,7 +528,7 @@ async function browseCached(){
   await cdp.waitViewportDialog(pm,1360,860);
   await cdp.evaluate('document.querySelector(".hub-members summary").click()',pm,true);
   assert.match(await check('document.querySelector(".hub-members .orbit-row").innerText'),/^cast\s+Different build/);
-  await cdp.evaluate('document.querySelector(".hub-members button:last-child").click()',pm,true);
+  await cdp.evaluate('document.querySelector(".hub-members .orbit-group button:last-child").click()',pm,true);
   await eventually(()=>check('!!document.querySelector(".hub-world-link")'),'template links to extension');
   assert.equal(await check('document.querySelectorAll("dialog:modal").length'),1);
   await cdp.evaluate('document.querySelector(".hub-world-link").click()',pm,true);
@@ -644,7 +652,7 @@ async function browse(){
     return !!link;
   })()`,pm,true),'link to the downloaded listing');
   pm=await eventually(async()=>(await cdp.panelContexts('.package-hub'))[0],'Hub opened from Packages');
-  await eventually(()=>check('document.querySelector("dialog:modal .hub-identity")?.textContent.includes("martrtr/memory")'),
+  await eventually(()=>check('document.querySelector("dialog:modal .hub-metadata")?.textContent.includes("martrtr/memory")'),
     'linked listing open');
   await cdp.click('Close dialog',pm);
   await cdp.setInput('.package-hub input[type=search]','martrtr/memory',pm);

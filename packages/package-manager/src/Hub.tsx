@@ -4,7 +4,7 @@ import {observeResource,type DomainClient} from '@rintawa/domain';
 import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
 import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
-import {alternativeContracts,contractExamples,contractIndex,matches,matchingWorlds,standardCandidate,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
+import {alternativeContracts,contractExamples,contractIndex,matches,matchingWorlds,similarTemplates,standardCandidate,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
 import {offerHubAccess} from './hub-access';
 import type {Artifact} from './inventory';
 import type {World} from './scope';
@@ -93,14 +93,32 @@ function loadPreview(client:Client,api:DomainClient,id:string,digest:string){
   return read;
 }
 
-function Preview({client,api,row,position}:Connection & {row:Listing;position?:number}){
+function mediaSize(bytes:number,locale:string){
+  const large=bytes>=1_000_000;
+  return (bytes/(large?1_000_000:1_000)).toLocaleString(locale,{
+    style:'unit',unit:large?'megabyte':'kilobyte',maximumFractionDigits:1,
+  });
+}
+
+function Preview({client,api,row,position,strip=false}:Connection & {row:Listing;position?:number;strip?:boolean}){
+  const locale=useLocale();
   const ready=useContext(LiveCatalog);
   const [asset,setAsset]=useState<{blob:Blob;url:string}|null>();
   const avatar=position===undefined;
   const media=avatar?row.avatar?.image:row.previews[position];
   const digest=media?.digest;
   const video=media && /[.](mp4|webm)$/.test(media.file);
-  const [load,setLoad]=useState(!video);
+  const container=useRef<HTMLDivElement>(null);
+  const [load,setLoad]=useState(!video&&!strip);
+  useEffect(()=>{
+    const node=container.current;
+    if(!node||!strip||video||load)return;
+    const observer=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting))setLoad(true);
+    },{root:node.parentElement});
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[strip,video,load]);
   useEffect(()=>{
     if(!digest || !load)return;
     let live=true,url='';
@@ -118,10 +136,17 @@ function Preview({client,api,row,position}:Connection & {row:Listing;position?:n
   const unavailable=<Status error>{t('Preview unavailable')}</Status>;
   const loading=<MediaLoading/>;
   const fallback=avatar?<Icon name={row.subject?'grid':'diamond'} size={32}/>:unavailable;
-  return <div className={avatar?'hub-avatar':'hub-picture'}
+  return <div ref={container} className={avatar?'hub-avatar':'hub-picture'}
       style={{imageRendering:avatar&&row.avatar?.pixelated?'pixelated':'auto'}}>
-    {!load?<Button onClick={()=>setLoad(true)}>{t('Load video')} · {(media!.bytes/1048576).toFixed(1)} MiB</Button>:
-      video && asset?<video controls playsInline src={asset.url} onError={()=>setAsset(null)}/>:
+    {!load&&video?<Button onClick={()=>setLoad(true)} className="hub-video-load"
+      aria-label={t('Load video')+' · '+mediaSize(media!.bytes,locale)}>
+      {strip&&<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <rect x="2" y="4" width="20" height="16" rx="4"/><path fill="currentColor" stroke="none" d="M10 8l6 4-6 4Z"/>
+      </svg>}
+      <span>{t(strip?'Video':'Load video')}</span><small>{mediaSize(media!.bytes,locale)}</small>
+    </Button>:
+      video && asset?<video controls playsInline src={asset.url} onError={()=>setAsset(null)}
+        onLoadedMetadata={event=>{if(strip)event.currentTarget.scrollIntoView({block:'nearest',inline:'center'})}}/>:
       asset===undefined&&!avatar?loading:
       asset?<img {...avatar?{}:previewImageProps(client,{blob:asset.blob,name:row.card.name})}
         alt={avatar?'':row.card.name} src={asset.url}
@@ -138,12 +163,49 @@ function Avatar({item,client,api}:Connection & {item:Entry}) {
     :<Icon name={row.subject?'grid':'diamond'} size={34}/>}</div>;
 }
 
+function MediaStrip({row,position,client,api}:Connection & {row:Listing;position:number}){
+  const strip=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!position)return;
+    // The shared dialog calls showModal after mounting its children.
+    const frame=requestAnimationFrame(()=>{
+      strip.current?.children[position]?.scrollIntoView({block:'nearest',inline:'start'});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[position]);
+  return <div className="hub-strip" ref={strip} role="group" aria-label={t('Gallery')} tabIndex={row.previews.length>1?0:undefined}>
+    {row.previews.map((media,index)=><Preview key={media.digest+index} row={row} position={index} strip client={client} api={api}/>)}
+  </div>;
+}
+
 type WorldSearch={name:string;subject:string};
-function WorldLinks({entry,items,open,find,matched,contract}:{
-  entry:Entry;items:Entry[];open:(row:Listing)=>void;find:(direction:'worlds',value:WorldSearch)=>void;matched?:Entry['members'];
-  contract?:string;
+type TemplatePosition={row:Listing;panel:string;link:string};
+function WorldLinks({entry,items,open,find,matched,contract,verified,restore,client,api}:Connection & {
+  entry:Entry;items:Entry[];open:(row:Listing,from:TemplatePosition)=>void;
+  find:(direction:'worlds',value:WorldSearch)=>void;matched?:Entry['members'];
+  contract?:string;verified:boolean;restore?:TemplatePosition;
 }){
   const {row,members}=entry;
+  const ref=useRef<HTMLDetailsElement>(null);
+  const [panel,setPanel]=useState(restore?.panel??'list');
+  const [link,setLink]=useState(restore?.link??contract??'');
+  const [links,related]=useMemo(()=>[
+    contractExamples(members?.length?items:[],[entry]),
+    verified?similarTemplates(entry,items):[],
+  ] as const,[entry,items,verified]);
+  useLayoutEffect(()=>{
+    if(!restore||!ref.current)return;
+    ref.current.open=true;
+    const summary=ref.current.querySelector('summary');
+    summary?.focus();
+    summary?.scrollIntoView({block:'start'});
+  },[]);
+  function visit(target:Listing){
+    const dialog=ref.current?.closest('dialog');
+    dialog?.scrollTo({top:0});
+    dialog?.querySelector<HTMLButtonElement>('header button')?.focus();
+    open(target,{row,panel,link});
+  }
   const subject=row.subject;
   if(subject){
     const count=items.filter(item=>item.members?.some(build=>build.subject===subject)).length;
@@ -155,9 +217,48 @@ function WorldLinks({entry,items,open,find,matched,contract}:{
   const hits=new Set(matched);
   const sorted=[...members].sort((a,b)=>Number(hits.has(b))-Number(hits.has(a))||
     (a.listing?.card.name??a.subject).localeCompare(b.listing?.card.name??b.subject));
-  return <details className="hub-members">
-    <summary><Icon name="grid" size={19}/>{t('Extensions in this template')}<span>{members.length}</span><Icon name="chevron" size={18}/></summary>
-    <div className="orbit-group">
+  const views=[['list','Contents']];
+  if(links.size)views.push(['links','Connections']);
+  if(related.length)views.push(['similar','Similar']);
+  const active=views.some(([id])=>id===panel)?panel:'list';
+  const token=links.has(link)?link:links.keys().next().value;
+  const pair=token?links.get(token)?.worlds.get(entry):undefined;
+  function nodes(role:ContractDirection){
+    if(!pair||!token)return null;
+    return <div className="hub-nodes">
+      <small>{t(role==='provides'?'Provides':'Requires')}</small>
+      {pair.map(({listing,digest})=>listing?.contracts?.[role]?.includes(token)&&
+        <button type="button" key={digest} onClick={()=>visit(listing)} title={listing.id}>
+          {listing.avatar&&<Preview client={client} api={api} row={listing}/>}
+          <span>{listing.card.name}{pair.some(other=>other.digest!==digest&&other.listing?.card.name===listing.card.name)&&' · '+listing.id}</span>
+        </button>)}
+    </div>;
+  }
+  return <details className="hub-members" ref={ref}>
+    <summary><Icon name="grid" size={19}/>{t('Extensions')}<span>{members.length}</span><Icon name="chevron" size={18}/></summary>
+    {views.length>1&&<div className="hub-member-views" role="group" aria-label={t('Extensions in this template')}>
+      {views.map(([id,label])=><button type="button" key={id} aria-pressed={active===id} onClick={()=>setPanel(id)}>{t(label)}</button>)}
+    </div>}
+    {active==='links'&&pair?<div className="hub-connections">
+      {nodes('provides')}
+      <label className="hub-edge">
+        <span>{token}</span>{links.size>1&&<><Icon name="chevron" size={18}/>
+          <select aria-label={t('Contract ID and major version')} value={token} onChange={event=>setLink(event.target.value)}>
+            {[...links.keys()].sort().map(id=><option key={id}>{id}</option>)}
+          </select>
+        </>}
+      </label>
+      {nodes('requires')}
+      <small>{t('Based on declarations for these exact builds. Actual provider selection can vary.')}</small>
+    </div>:active==='similar'?<div className="orbit-group">
+      {related.slice(0,5).map(({row:other,shared,exact})=><button key={other.id} type="button" className="orbit-row" onClick={()=>visit(other)}>
+        <span className="orbit-tile"><Icon name="bookOpenText" size={20}/></span>
+        <span><b>{other.card.name}</b><small>{other.id}</small>
+          <small>{t('Shared extensions · {shared}',{shared})}</small>
+          <small>{t('Identical builds · {exact}',{exact})}</small></span>
+        <Icon name="chevronRight" size={18}/>
+      </button>)}
+    </div>:<div className="orbit-group">
       {sorted.map(build=>{
         const {subject,digest,listing,exact}=build;
         const label=listing?.card.name??subject;
@@ -173,15 +274,11 @@ function WorldLinks({entry,items,open,find,matched,contract}:{
               {(duplicate||!listing)&&<code> {digest.slice(7,19)}</code>}</small>
           </span>
         </>;
-        return listing?<button key={digest} type="button" {...props} onClick={event=>{
-          const dialog=event.currentTarget.closest('dialog');
-          dialog?.scrollTo({top:0});
-          dialog?.querySelector<HTMLButtonElement>('header button')?.focus();
-          open(listing);
-        }}>{description}<Icon name="arrowUpRight" size={18}/></button>
+        return listing?<button key={digest} type="button" {...props} onClick={()=>visit(listing)}>
+          {description}<Icon name="arrowUpRight" size={18}/></button>
           :<div key={digest} {...props}>{description}</div>;
       })}
-    </div>
+    </div>}
   </details>;
 }
 
@@ -466,7 +563,10 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     if(historyError&&!selected?.history.some(release=>release.file.digest===historyRequest?.digest)&&
       document.activeElement===document.body)historyNotice.current?.focus();
   },[historyError,historyRequest,selected]);
-  function openListing(row:Listing,slide=0){
+  const [origin,setOrigin]=useState<TemplatePosition>();
+  const parent=origin&&items.find(item=>item.row.id===origin.row.id&&item.row.file.digest===origin.row.file.digest);
+  function openListing(row:Listing,slide=0,from?:TemplatePosition){
+    setOrigin(from);
     setPosition(slide);
     setHistoryRequest(null);
     setCheckTarget(null);
@@ -742,23 +842,25 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
         </button>)}
       </div>
     </Dialog>
-    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''} onClose={()=>{setDetail(null);setHistoryRequest(null);setCheckTarget(null);}}>
+    <Dialog open={!!selected&&!destination} title={selected?.row.card.name??''}
+      titleContent={selected&&<span className="hub-identity">
+        <Avatar item={selected} client={client} api={api}/>
+        <span>{selected.row.card.name}<small>{selected.row.id.split('/')[0]} · {selected.row.card.version}</small></span>
+      </span>}
+      onClose={()=>{setDetail(null);setHistoryRequest(null);setCheckTarget(null);}}>
       {selected && !destination && <div className="hub-detail" key={selected.row.id}>
-        <div className="hub-identity"><Avatar item={selected} client={client} api={api}/>
-          <small>{selected.row.id} · {selected.row.card.version} · {selected.row.card.license} · {selected.row.file.bytes.toLocaleString(locale)} B</small>
-        </div>
+        {parent&&parent!==selected&&<button className="hub-return" type="button"
+          onClick={()=>openListing(parent.row,0,origin)}>{t('Back to {name}',{name:parent.row.card.name})}</button>}
         {selected.platformMismatch&&<PlatformNotice platforms={selected.platformMismatch}/>}
-        {selected.row.previews[position] && <Preview client={client} api={api} row={selected.row}
-          position={position} key={selected.row.previews[position].digest}/>}
-        {selected.row.previews.length>1 && <div className="hub-pager">{selected.row.previews.map((media,index)=>
-          <Button key={media.digest+index} aria-pressed={index===position} onClick={()=>setPosition(index)}>
-            {/\.(mp4|webm)$/.test(media.file)?'▶ ':''}{index+1}
-          </Button>)}</div>}
-        <p>{selected.row.card.summary}</p>
-        <WorldLinks entry={selected} items={items} open={openListing} find={findRelated} contract={showingExamples?query.trim():undefined}
+        <p className="hub-summary">{selected.row.card.summary}</p>
+        {!!selected.row.previews.length&&<MediaStrip row={selected.row} position={position} client={client} api={api}/>}
+        <WorldLinks client={client} api={api} entry={selected} items={hub.items} open={(row,from)=>openListing(row,0,from)} find={findRelated}
+          verified={hub.authenticated} restore={parent===selected?origin:undefined} contract={showingExamples?query.trim():undefined}
           matched={showingExamples?example?.worlds.get(selected):query.trim()?worldResults?.get(selected):undefined}/>
-        {!!selected.row.card.changes.length && <><h3>{t("What's New")}</h3>
-          <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul></>}
+        {!!selected.row.card.changes.length && <details className="hub-changes">
+          <summary><Icon name="notes" size={18}/>{t("What's New")}<Icon name="chevron" size={18}/></summary>
+          <ul>{selected.row.card.changes.map((change,i)=><li key={i}>{change}</li>)}</ul>
+        </details>}
         <details className="hub-metadata">
           <summary><Icon name={selected.row.subject?'network':'package'} size={18}/>
             {t(selected.row.subject?'Contracts and metadata':'Metadata')}<Icon name="chevron" size={18}/>
@@ -766,6 +868,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           {selected.row.subject && <DeclaredContracts entry={selected} items={items} find={findRelated}/>}
           {selected.row.content==='rintawa.world-template@1'&&!selected.members?.length&&
             <p>{t(selected.members?'No enabled extensions':'Extension list unavailable')}</p>}
+          <p>{selected.row.id} · {selected.row.card.license} · {mediaSize(selected.row.file.bytes,locale)}</p>
           <p>{selected.row.content} · {selected.row.platform}</p><code>{selected.row.file.digest}</code>
         </details>
         {checkRow&&<section className="hub-release-check">
