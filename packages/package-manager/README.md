@@ -125,8 +125,9 @@ for a combination that covers their requirements and keeps contracts used by
 other enabled copies available. When installing from the local library, Packages
 first looks for a complete set there. If each requirement has one match, all
 the builds appear together in the final confirmation. If anything is missing,
-Packages also searches the Hub. You can allow network access from the same
-dialog. When there are alternatives, you can change the suggested builds
+Packages also searches the Hub. Local imports still prefer suitable builds
+already in your library. You can allow network access from the same dialog.
+When there are alternatives, you can change the suggested builds
 before downloading or installing them.
 New providers use the default slot. An installed named copy can coexist with a
 new default copy in a World. Packages preserves the named copy and leaves

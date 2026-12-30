@@ -8,7 +8,7 @@ export type Provider={artifact:Artifact;contracts:Contracts;listing?:Listing;cac
 type Read=(digest:string)=>Promise<Contracts>;
 type Mode='install'|'separate'|'preview';
 type Requirements={provided:Set<string>;missing:Map<string,Set<string>>};
-export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean;automatic?:Provider[]};
+export type Plan=Requirements & {roots:Choice[];providers:Provider[];occupied:Map<string,string>;offline:boolean;separate:boolean;preferCached?:boolean;automatic?:Provider[]};
 type Step={contract:string;options:Provider[];selected?:Provider;problem?:'missing'|'offline'|'conflict'|'size'|'limit'};
 
 export function parseContracts(input?:Partial<Contracts>):Contracts|null {
@@ -34,9 +34,12 @@ export function currentSelection(previous:Selection,installed:Selection[]){
 }
 
 export function resolve(plan:Plan,picks:Map<string,string>):Step[] {
-  const ranked=[...plan.providers].sort((a,b)=>
-    (b.listing?.downloads??-1)-(a.listing?.downloads??-1)||Number(b.cached)-Number(a.cached)||
-    (a.listing?.id??a.artifact.digest).localeCompare(b.listing?.id??b.artifact.digest,'en'));
+  const ranked=[...plan.providers].sort((a,b)=>{
+    const cached=Number(b.cached)-Number(a.cached);
+    const popular=(b.listing?.downloads??-1)-(a.listing?.downloads??-1);
+    return (plan.preferCached?cached||popular:popular||cached)||
+      (a.listing?.id??a.artifact.digest).localeCompare(b.listing?.id??b.artifact.digest,'en');
+  });
   const offers=new Map<string,Provider[]>();
   for(const provider of ranked)for(const id of provider.contracts.provides){
     const rows=offers.get(id)??[];
@@ -44,8 +47,8 @@ export function resolve(plan:Plan,picks:Map<string,string>):Step[] {
     offers.set(id,rows);
   }
 
-  // Popularity orders alternatives. Two implicit installs cannot occupy the
-  // same subject's default slot. Bound the search even for a hostile catalog.
+  // Two implicit installs cannot occupy the same subject's default slot.
+  // Bound the search even for a hostile catalog.
   const reserved=new Set<string>(),path:Step[]=[];
   let budget=4096;
   function search(needs:Set<string>,provided:Set<string>):Step[] {
@@ -164,7 +167,8 @@ export async function prepare(roots:Choice[],installed:Selection[],library:Map<s
     if(info?.provides.length)providers.set(artifact.digest,{artifact,contracts:info,cached:true});
   }
   // A library install only needs the Hub if the local dependency chain is incomplete.
-  const plan:Plan={...scope,roots,separate:mode==='separate',offline:false,providers:[...providers.values()],occupied};
+  const plan:Plan={...scope,roots,separate:mode==='separate',preferCached:mode==='local',
+    offline:false,providers:[...providers.values()],occupied};
   if(mode==='local'){
     const steps=resolve(plan,new Map());
     if(steps.every(step=>step.selected)){

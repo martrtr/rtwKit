@@ -35,6 +35,38 @@ test('a library install sends one complete local chain directly to review, keepi
   assert.deepEqual(resolve(mixed,new Map()).map(step=>step.selected.cached),[true,false]);
 });
 
+test('a partial local chain prefers cached alternatives but retains remote fallback and explicit picks',async()=>{
+  const inspect=read({
+    app:{requires:['actor@1','scene@2']},
+    localActor:{provides:['actor@1']},
+    blockedActor:{provides:['actor@1'],requires:['unavailable@1']},
+  });
+  const listing=(name,contract,downloads)=>({
+    id:'hub/'+name,subject:name,content:root.artifact.content,
+    file:{digest:name},card:{name,version:'1'},downloads,contracts:{provides:[contract]},
+  });
+  const catalog=async()=>[
+    listing('popularActor','actor@1',1000),listing('remoteScene','scene@2',10),
+  ];
+  const cached=library(build('localActor'),build('blockedActor'));
+  const local=await prepare([root],[],cached,inspect,catalog,'local');
+  const suggested=resolve(local,new Map());
+  assert.deepEqual(suggested.map(step=>step.selected.artifact.digest),['localActor','remoteScene']);
+  assert.deepEqual(suggested[0].options.map(option=>option.artifact.digest),
+    ['blockedActor','localActor','popularActor']);
+  assert.deepEqual(resolve(local,new Map([['actor@1','popularActor']]))
+    .map(step=>step.selected.artifact.digest),['popularActor','remoteScene']);
+  const fallback=await prepare([root],[],library(build('blockedActor')),inspect,catalog,'local');
+  assert.deepEqual(resolve(fallback,new Map()).map(step=>step.selected.artifact.digest),
+    ['popularActor','remoteScene']);
+  const hub=await prepare([root],[],cached,inspect,catalog,'install');
+  assert.deepEqual(resolve(hub,new Map()).map(step=>step.selected.artifact.digest),
+    ['popularActor','remoteScene']);
+  const preview=await prepare([root],[],cached,inspect,catalog,'preview');
+  assert.deepEqual(resolve(preview,new Map()).map(step=>step.selected.artifact.digest),
+    ['popularActor','remoteScene']);
+});
+
 test('an upgrade protects retained consumers without repairing unrelated gaps or changing other scopes',async()=>{
   const local=library(build('other'));
   const plan=await prepare([upgrade],[old,consumer],local,metadata,offline);
