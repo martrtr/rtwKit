@@ -100,6 +100,17 @@ export function entries(snapshot:Snapshot,library:Map<string,Artifact>,selection
 }
 export type Entry=ReturnType<typeof entries>[number];
 
+// Count current listings, including other platforms. History and possible
+// providers do not establish what the current build declares.
+export function contractIndex(items:Entry[],direction:ContractDirection){
+  const counts=new Map<string,number>();
+  for(const {declared} of items){
+    for(const id of declared?.[direction]??[])counts.set(id,(counts.get(id)??0)+1);
+  }
+  const order=new Intl.Collator('en',{numeric:true});
+  return [...counts].sort(([a],[b])=>order.compare(a,b));
+}
+
 function worldMembers(row:Listing,listings:Map<string,Listing|null>,byDigest:Map<string,Listing|null>){
   const builds=row.worldExtensions;
   if(row.content!=='rintawa.world-template@1'||!Array.isArray(builds)||builds.length>128)return;

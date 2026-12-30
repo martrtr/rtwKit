@@ -49,8 +49,11 @@ see the required platform. Select it to see why the build cannot be installed
 on your system.
 
 Open **Search filters** in the search bar, choose **Provided contracts**
-or **Required contracts** and enter an exact
-identifier such as `rintawa.character@2`. In an extension's details, expand
+or **Required contracts**. Open **Contract catalog** or type part of a
+name to find a versioned identifier such as `rintawa.character@2`.
+The count shows current listings declaring that exact contract in the
+selected direction, including other platforms. Choose an identifier to
+see those packages. In an extension's details, expand
 **Contracts and metadata** and select a contract to find its consumers or
 providers. When another extension declares the same contract
 and major version, **Compare providers** shows the matching listings and their

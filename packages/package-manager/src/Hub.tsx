@@ -4,7 +4,7 @@ import {observeResource,type DomainClient} from '@rintawa/domain';
 import {cacheRead,cacheWrite,readChunks} from '@rintawa/ui/cache';
 import {previewImageProps,Button,Dialog,Icon,Status} from '@rintawa/ui';
 import {PackageIcon} from '@rintawa/ui/package-icon';
-import {alternativeContracts,matches,matchingWorlds,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
+import {alternativeContracts,contractIndex,matches,matchingWorlds,type ContractDirection,type Entry,type Listing,type ReleaseCheck} from './hub';
 import {offerHubAccess} from './hub-access';
 import type {Artifact} from './inventory';
 import type {World} from './scope';
@@ -181,6 +181,19 @@ function WorldLinks({entry,items,open,find,matched}:{
   </details>;
 }
 
+function ContractIndex({rows,expanded,choose}:{rows:[string,number][];expanded:boolean;choose:(id:string)=>void}){
+  const [limit,setLimit]=useState(pageSize);
+  return <details className="hub-members hub-contract-index" open={expanded}>
+    <summary><Icon name="grid" size={19}/>{t('Contract catalog')}<span>{rows.length}</span><Icon name="chevron" size={18}/></summary>
+    <div className="orbit-group">
+      {rows.slice(0,limit).map(([id,count])=><button className="orbit-row" key={id} onClick={()=>choose(id)}>
+        <span><b>{id}</b></span><small>{t('Packages')} · {count}</small><Icon name="chevronRight" size={18}/>
+      </button>)}
+      {rows.length>limit&&<button className="orbit-row" onClick={()=>setLimit(limit+pageSize)}>{t('Show more')}</button>}
+    </div>
+  </details>;
+}
+
 function DeclaredContracts({entry,items,find}: {entry:Entry;items:Entry[];find:(direction:ContractDirection,id:string)=>void}){
   const declaration=entry.declared;
   const alternatives=alternativeContracts(entry,items);
@@ -309,7 +322,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
     if(focusSearch.current==='filter')activeFilter.current?.focus({preventScroll:true});
     else searchInput.current?.focus({preventScroll:true});
     focusSearch.current=null;
-  },[detail,filtersOpen]);
+  },[detail,filtersOpen,search]);
   useEffect(()=>{
     if((!query&&!searchDirection)||detail||destination)return;
     const clear=(event:Event)=>{
@@ -358,6 +371,10 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
   const byWorld=searchDirection==='worlds';
   const worldResults=byWorld?matchingWorlds(items,typeof search==='string'?query:search.subject):null;
   const results=byWorld?[...worldResults!.keys()]:items.filter(item=>matches(item,query,searchDirection));
+  const direction=byWorld?'':searchDirection;
+  const contracts=useMemo(()=>direction?contractIndex(hub.items,direction):[],[hub.items,direction]);
+  const part=query.trim().toLowerCase();
+  const suggestions=!part?contracts:results.length?[]:contracts.filter(([id])=>id.toLowerCase().includes(part));
   const filtered=filter?results.filter(item=>filter==='updates'?item.update:item.row.content===filter):results;
   const offset=Math.min(page,Math.max(0,Math.ceil(filtered.length/pageSize)-1))*pageSize;
   const visible=filtered.slice(offset,offset+pageSize);
@@ -588,7 +605,7 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
           {byWorld&&<Icon name="bookOpenText" size={18}/>}
           {t(byWorld?'Worlds by extension':searchDirection==='provides'?'Provides':'Requires')}{byWorld&&<span>{results.length}</span>}<Icon name="close" size={16}/>
         </button>}
-        {!byWorld&&['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
+        {!byWorld&&!(part&&suggestions.length)&&['',...types,...(count || filter==='updates'?['updates']:[])].map(type=>
           <button key={type} aria-pressed={type===filter} onClick={()=>{setPage(0);setFilter(type);}}>
             {type==='updates'?t('Update available'):type?kind(type):t('All types')}
             <span>{type?results.filter(i=>type==='updates'?i.update:i.row.content===type).length:results.length}</span>
@@ -596,7 +613,9 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
       </nav>
       {problem}
       {hub.busy && !refreshing && !state?.transfer && <Status>{t('Checking for updates…')}</Status>}
-      {!visible.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3>
+      {direction && !!suggestions.length && <ContractIndex key={direction+part} rows={suggestions} expanded={!!part}
+        choose={id=>findRelated(direction,id)}/>}
+      {!visible.length && !suggestions.length && !busy && !error && <div className="packages-empty"><Icon name="search" size={28}/><h3>{t('No matching packages')}</h3>
         <p>{t(byWorld?'Only templates with known extensions appear here.':searchDirection?'Use the exact contract ID and major version.':'Try a different name, version or type.')}</p></div>}
       {!compact&&featured&&<section className="hub-showcase" aria-label={featured.row.card.name}>
         <div className="hub-reels" ref={rail} onScroll={({currentTarget:el})=>{
@@ -674,7 +693,9 @@ export function Hub({client,api,hub,scope,worlds,disabled,install,createWorld,li
             setFiltersOpen(false);
             if(direction==='worlds')setFilter('');
             if(query && direction!==searchDirection && (byWorld||direction==='worlds'||!direction||!searchDirection)){
-              const keep=direction==='worlds'?matchingWorlds(items,query).size:items.some(item=>matches(item,query,direction));
+              const keep=direction==='worlds'?matchingWorlds(items,query).size:direction
+                ?items.some(item=>item.declared?.[direction].some(id=>id.toLowerCase().includes(part)))
+                :items.some(item=>matches(item,query));
               setQuery(keep?query:'');
             }
             setSearchDirection(direction);

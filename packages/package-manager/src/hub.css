@@ -42,6 +42,9 @@
 .hub-members .orbit-tile{background:var(--orbit-soft);color:var(--rtw-accent);width:40px;height:40px;border-radius:15px}
 .hub-members .orbit-row :is(b,small){white-space:normal}
 .hub-members .orbit-row small{font-size:13px}
+.hub-contract-index{max-width:580px}
+.hub-contract-index b{overflow-wrap:anywhere}
+.hub-contract-index small,.hub-contract-index .icon{flex:none}
 .hub-metadata{margin-block-start:10px}
 .hub-metadata summary{width:fit-content;max-width:100%;min-height:44px;padding:6px 12px;color:var(--orbit-secondary)}
 .hub-metadata summary:hover,.hub-metadata[open] summary{background:var(--rtw-hover)}

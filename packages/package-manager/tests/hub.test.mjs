@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {alternativeContracts,compareReleases,entries,readCatalog,matches,matchingWorlds} from '../src/hub.ts';
+import {alternativeContracts,compareReleases,contractIndex,entries,readCatalog,matches,matchingWorlds} from '../src/hub.ts';
 
 import {contracts,prepare,resolve} from '../src/dependencies.ts';
 
@@ -328,6 +328,22 @@ test('contract search matches exact declarations in the selected direction',()=>
   assert.deepEqual(find('actor','provides'),[]);
   assert.deepEqual(find('','provides'),['team/actor','team/fork','team/next']);
   assert.deepEqual(find('','requires'),['team/consumer']);
+  assert.deepEqual(contractIndex(result,'provides'),[['actor@2',2],['actor@20',1]]);
+  assert.deepEqual(contractIndex(result,'requires'),[['actor@2',1]]);
+});
+
+test('contract catalog counts only current valid extension declarations and sorts majors numerically',()=>{
+  const rows=[
+    {...provider('team/current',0,['actor@10','actor@2']),history:[{...release('1'),contracts:{provides:['actor@1']}}]},
+    {...provider('team/foreign',0,['actor@2']),platform:'windows-x86_64'},
+    provider('team/duplicate',0,['actor@2','actor@2']),
+    provider('team/malformed',0,['actor@2','actor']),
+    {...provider('team/template',0,['actor@1']),content:'rintawa.world-template@1',subject:null},
+    row,
+  ];
+  const result=entries({...snapshot,rows},new Map(),[]);
+  assert.deepEqual(contractIndex(result,'provides'),[['actor@2',2],['actor@10',1]]);
+  assert.deepEqual(contractIndex(result,'requires'),[]);
 });
 
 test('comparison requires another extension with a valid exact declaration',()=>{

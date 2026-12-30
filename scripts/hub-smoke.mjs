@@ -424,7 +424,22 @@ async function browseCached(){
   await cdp.waitViewportDialog(pm,1360,860);
   await cdp.click('Provided contracts',pm);
   await eventually(()=>check('document.activeElement.matches("input[type=search]")'),'contract input focus');
-  await cdp.setInput('.package-hub input[type=search]','actor@1',pm);
+  await expectRows('fixture/actor','fixture/cast','fixture/director');
+  assert.equal(await check('document.querySelector(".hub-contract-index").open'),false);
+  await cdp.setInput('.package-hub input[type=search]','Act',pm);
+  await eventually(()=>check('document.querySelector(".hub-contract-index")?.open'),'contract suggestions');
+  await expectRows();
+  assert.deepEqual(await check(`[...document.querySelectorAll('.hub-contract-index .orbit-row')]
+    .map(row=>[row.querySelector('b').textContent,row.querySelector('small').textContent])`),
+    [['actor@1','Packages · 2'],['actor@2','Packages · 1']]);
+  await capture('hub-contract-index');
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:360,height:680,deviceScaleFactor:1,mobile:false});
+  await pause(250);
+  await capture('hub-contract-index-mobile');
+  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1360,height:860,deviceScaleFactor:1,mobile:false});
+  await check('document.querySelector(".hub-contract-index .orbit-row").click()');
+  await expectRows('fixture/actor','fixture/cast');
+  await eventually(()=>check('document.activeElement.matches(".hub-active-filter")'),'contract selection focus');
   await cdp.click('Unavailable · actor',pm);
   await cdp.waitViewportDialog(pm,1360,860);
   assert.match(await check('document.querySelector(".hub-detail .hub-platform").innerText'),/Windows x64.*Linux x64/);
