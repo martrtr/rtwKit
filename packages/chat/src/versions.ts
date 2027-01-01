@@ -8,6 +8,18 @@ export type Conversation = {
 };
 export type ConversationRow = { id: string; conversation: Conversation };
 
+export function restoreSelection(rows: ConversationRow[], candidates: (string | null | undefined)[]) {
+  const byId = new Map(rows.map(row => [row.id, row.conversation]));
+  for (const id of candidates) {
+    if (!id) continue;
+    const conversation = byId.get(id);
+    if (!conversation) continue;
+    const root = byId.get(conversation.version?.root ?? id);
+    if (root && !root.trash?.trashed) return id;
+  }
+  return null;
+}
+
 export function splitTrash(rows: ConversationRow[], selected: string|null) {
   const groups=groupChats(rows,selected);
   const trash:ConversationRow[]=[];

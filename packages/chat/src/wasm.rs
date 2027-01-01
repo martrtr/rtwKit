@@ -5,7 +5,7 @@ use crate::{
     opening, source,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rintawa::engine::{registration, runtime_tasks};
+use rintawa::engine::{preferences, registration, runtime_tasks};
 use rintawa_domain_operations::guest_reply as replies;
 use rintawa_domain_operations::{Caller, Operations, Outcome, caller};
 use rintawa_guest_sdk::domain::{exports, rintawa};
@@ -13,9 +13,9 @@ use rintawa_guest_sdk::queries;
 use rintawa_guest_sdk::{
     host, runtime_context, transport, world_data, world_registration, world_system_snapshot,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
 use uuid::Uuid;
 #[path = "execution_runtime.rs"]
 mod execution_service;
@@ -27,6 +27,56 @@ const CONVERSATION: &str = model::CONVERSATION;
 const MESSAGE: &str = model::MESSAGE;
 const ENTRY: &str = model::ENTRY;
 const MAX_REPLY: usize = source::MAX_REPLY;
+const SELECTION: &str = "rintawa.chat.selection.v1";
+
+#[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Selection {
+    conversation_id: Option<Uuid>,
+    branches: BTreeMap<Uuid, Uuid>,
+}
+
+fn read_selection() -> Result<Selection, &'static str> {
+    match preferences::get(SELECTION).map_err(|_| "unavailable")? {
+        None => Ok(Selection::default()),
+        Some(raw) => serde_json::from_str(&raw).map_err(|_| "invalid-stored-data"),
+    }
+}
+
+fn select_conversation(id: Option<Uuid>) -> Result<Value, &'static str> {
+    let root = if let Some(id) = id {
+        let conversation = read_chat(id)?;
+        let (root, metadata) = if let Some(version) = conversation.version {
+            (version.root, read_chat(version.root)?)
+        } else {
+            (id, conversation)
+        };
+        if metadata.trash.is_some_and(|trash| trash.trashed) {
+            return Err("not-found");
+        }
+        Some(root)
+    } else {
+        None
+    };
+    let mut selection = read_selection()?;
+    if selection.conversation_id != id {
+        selection.conversation_id = id;
+        if let (Some(root), Some(id)) = (root, id) {
+            if root == id {
+                selection.branches.remove(&root);
+            } else {
+                selection.branches.insert(root, id);
+            }
+        }
+        let raw = serde_json::to_string(&selection).map_err(|_| "invalid-stored-data")?;
+        // Leave room for the transport reply envelope within the Host limit.
+        if raw.len() > MAX_REPLY - 128 {
+            return Err("message-too-large");
+        }
+        preferences::set(SELECTION, &raw).map_err(|_| "unavailable")?;
+    }
+    Ok(json!({"root":root}))
+}
 struct Pending {
     ticket: Option<u64>,
     conversation_id: Uuid,
@@ -60,6 +110,10 @@ struct Chat;
 )]
 enum Call {
     Describe,
+    GetSelection,
+    SelectConversation {
+        conversation_id: Option<Uuid>,
+    },
     MediaChunk {
         operation: String,
         offset: usize,
@@ -507,6 +561,11 @@ impl State {
         let own_ui = principal.instance_id == context.principal.instance_id
             && principal.component_id == "ui";
         match call {
+            Call::GetSelection if own_ui => Ok(json!(read_selection()?)),
+            Call::SelectConversation { conversation_id } if own_ui => {
+                select_conversation(conversation_id)
+            }
+            Call::GetSelection | Call::SelectConversation { .. } => Err("access-denied"),
             Call::MediaChunk { operation, offset } if own_ui => {
                 self.media.chunk(who, &operation, offset)
             }

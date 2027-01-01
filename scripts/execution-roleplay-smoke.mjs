@@ -181,7 +181,7 @@ try{
  install('ai-provider',{backend:['background-task','http-request','published-preference-read','published-preference-write','shared-credential-read'],settings:['background-task']});
  if(process.env.RTWKIT_TEMPLATE_FILE==='MessageViewAcceptance.rtw')install('message-view-fixture',{inspector:['background-task']});
  world=await freshWorld();
- const singleWorld=!!process.env.RTWKIT_IMPORT_UI||['RTWKIT_CLASSIC_ONLY','RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
+ const singleWorld=!!process.env.RTWKIT_IMPORT_UI||['RTWKIT_BRANCH_SELECTION_ONLY','RTWKIT_CLASSIC_ONLY','RTWKIT_EXPRESSIONS_ONLY','RTWKIT_EVENTS_ONLY','RTWKIT_ATTACHMENTS_ONLY','RTWKIT_GREETINGS_ONLY','RTWKIT_PRESET_WINDOW_ONLY'].some(key=>process.env[key]==='1');
  const initialWorld=world,tavernWorld=singleWorld?null:await freshWorld(),wizardWorld=singleWorld?null:await freshWorld();
  const composition=await readFile(join(home,'worlds',world,'composition.toml'),'utf8');
  const ai=/instance-id = "([^"]+)"/.exec(composition.split('[[activations]]').find(row=>row.includes('subject = "rintawa.rtwkit.ai-provider"')))[1];
@@ -333,7 +333,45 @@ try{
  assert.equal(recent.items[0].attribution.actorId,roles.narratorId);
  assert.equal(recent.conversation.participants,undefined);
  checks.push('Custom setup creates exactly Narrator and player Character, one editable Scene and attributed opening');
- if(process.env.RTWKIT_CLASSIC_ONLY==='1'){
+ if(process.env.RTWKIT_BRANCH_SELECTION_ONLY==='1'){
+  const [messageId, entryId] = await cc('allocate', {count:2});
+  await mutate(chat,cp,'begin-attributed-append',{
+    conversationId,messageId,entryId,expectedConversationRevision:recent.conversation.revision,
+    expectedLastEntryId:recent.conversation.lastEntryId,text:'Original message.',attachments:[],
+    attribution:{kind:'player',actorId:roles.playerId,name:'Morgan',generatedBy:null},
+  });
+  const parent = await cc('recent', {conversationId});
+  const target = parent.items.at(-1);
+  const [branchId, alternativeMessageId] = await cc('allocate', {count:2});
+  await mutate(chat,np,'begin-fork',{
+    sourceConversationId:conversationId, conversationId:branchId, title:parent.conversation.title,
+    expectedConversationRevision:parent.conversation.revision, expectedLastEntryId:parent.conversation.lastEntryId,
+    targetEntryId:target.entryId, targetMessageId:target.messageId, expectedMessageRevision:target.message.revision,
+    action:'edit', replacement:{messageId:alternativeMessageId,text:'Restored alternative text.',attachments:[]},
+  });
+  const shows = (id, frame) => cdp.evaluate(`document.querySelector('.chat')?.dataset.conversationId === ${JSON.stringify(id)}`, frame);
+  await cdp.openWorld('Text Roleplay');
+  const initialChat = await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'initial Chat',30000);
+  const workspace = await eventually(async()=>(await cdp.panelContexts('.world-stage'))[0],'World layout');
+  await cdp.waitText('Original message.',initialChat);
+  await cdp.click('Next version',initialChat);
+  await eventually(()=>shows(branchId,initialChat),'selected alternate branch');
+  await cdp.waitText('Restored alternative text.',initialChat);
+  // Layout storage is intentionally cleared while the selected conversation is durable.
+  await rpc(chat,'ui.state.set',{state:{}});
+  await cdp.click('Worlds',workspace);
+  await cdp.waitShell();
+  await cdp.openWorld('Text Roleplay');
+  const remounted = await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'Chat after opening the world again',30000);
+  await eventually(()=>shows(branchId,remounted),'alternate branch restored after reopening');
+  await cdp.waitText('Restored alternative text.',remounted);
+  await cdp.call('Page.reload');
+  await cdp.waitShell();
+  const reloaded = await eventually(async()=>(await cdp.panelContexts('.chat'))[0],'Chat after Web UI reload',30000);
+  await eventually(()=>shows(branchId,reloaded),'alternate branch restored after reload');
+  await cdp.waitText('Restored alternative text.',reloaded);
+  checks.push('Selected message branch survives clearing layout, reopening the world and reloading the Web UI');
+ }else if(process.env.RTWKIT_CLASSIC_ONLY==='1'){
   assert.equal(roles.narration,'classic');
   const [actor]=await ac('allocate',{count:1});
   await mutate(character,ap,'begin-ensure-profile',{itemId:actor,profile:{revision:'0',name:'Ada',description:null,personality:await document('Guards the garden.'),portrait:null}});

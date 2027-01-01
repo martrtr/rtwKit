@@ -118,14 +118,14 @@ function App(){
     durable.current = d;
     setDraft(d); setTexts(t); setLoreTexts(loadedLore);
   };
-  const openChat=async(id:string)=>{const c=new DomainClient(client.current!,'rintawa/chat/v1');const target=await c.request<{instanceId:string;componentId:string}>('describe');await client.current!.openView(target,{state:{conversationId:id}});};
+  const openChat=async(state:{conversationId:string}|{defaultConversationId:string})=>{const c=new DomainClient(client.current!,'rintawa/chat/v1');const target=await c.request<{instanceId:string;componentId:string}>('describe');await client.current!.openView(target,{state});};
   const readSetup = () => domain.current!.request<{setup:Setup;world:{initialContextId:string}|null}>('get-setup');
   const applySetup = (value: Setup) => { setupRef.current = value; setSetup(value); };
   const refresh = async () => { const result = await readSetup(); applySetup(result.setup); return result; };
   const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');setNotice('');setImported(false);try{await fn();}catch(e){if(live())setError(e instanceof Error?e.message:String(e));}finally{if(live())setBusy(false);}};
   useEffect(()=>{void connectPanel().then(async c=>{if(!live()){c.dispose();return;}client.current=c;domain.current=new DomainClient(c,'rintawa/narrator/v1');const characters=new DomainClient(c,'rintawa/character/v2');const r=await refresh();
     if(r.setup.phase==='ready'){
-      const state=await c.getState();if(!state.editor&&!c.initialState.editor&&r.world){await openChat(r.world.initialContextId);return;}
+      const state=await c.getState();if(!state.editor&&!c.initialState.editor&&r.world){await openChat({defaultConversationId:r.world.initialContextId});return;}
       const n=await domain.current.request<Native>('get-narrator');const character=await characters.request<{profile:Profile}>('get',{itemId:n.world.narratorId});const p=await characters.request<{profile:Profile}>('get',{itemId:n.world.playerId});const d=blank();d.story.narrator={name:character.profile.name,description:character.profile.description,personality:character.profile.personality,portrait:character.profile.portrait,promptName:n.profile.promptName,instructions:n.profile.instructions,postHistoryInstructions:n.profile.postHistoryInstructions,dialogueExamples:n.profile.dialogueExamples};d.player=p.profile;d.story.scenario=n.world.scenario;d.narration=n.world.narration;applyDraft(d,await readTexts(d));setNative(n);setNarratorCharacter(character.profile);setStep(1);
     }else if(r.setup.draftRef){const d=JSON.parse(await readDocument(c,r.setup.frozenSnapshotRef??r.setup.draftRef))as Draft;applyDraft(d,await readTexts(d));if(d.story.source)setStep(1);}
     else {
@@ -242,7 +242,7 @@ function App(){
     if (current.phase === 'finalizing') {
       const result = await execute(domain.current!, 'begin-finalize', {}, abort.current.signal);
       await refresh();
-      await openChat(result.conversationId as string);
+      await openChat({conversationId:result.conversationId as string});
     }
   };
   const [selection,setSelection]=useState<TextSelection|null>(null);
@@ -477,7 +477,7 @@ function App(){
         <Button className="primary" aria-describedby="start-story-requirements" disabled={busy||requirements.length>0} onClick={()=>void run(start)}>{t('Start story')}</Button>
         <p className="setup-note">{t('A story title and both names are required. Descriptions, instructions and an opening are optional.')}</p>
       </section></>}
-    </section><div className="setup-actions">{ready?<><Button disabled={busy} className="primary" onClick={()=>void run(saveNative)}>{t('Save changes')}</Button><Button disabled={busy} onClick={()=>void run(()=>openChat(native!.world.initialContextId))}>{t('Return to chat')}</Button></>:<>
+    </section><div className="setup-actions">{ready?<><Button disabled={busy} className="primary" onClick={()=>void run(saveNative)}>{t('Save changes')}</Button><Button disabled={busy} onClick={()=>void run(()=>openChat({defaultConversationId:native!.world.initialContextId}))}>{t('Return to chat')}</Button></>:<>
       {saveState === 'saving' && <Status>{t('Saving draft…')}</Status>}
       {saveState === 'failed' && <Status error>{t('Draft could not be saved. Edits are still here.')}</Status>}
       {step!==0 && <Button data-rtw-back="" className="story-back" disabled={busy} onClick={()=>setStep(tabs[tabs.indexOf(step)-1])}><Icon name="arrowLeft"/>{t('Back')}</Button>}

@@ -5,7 +5,7 @@ import { useChatTools } from './useChatTools';
 import { useScenePreview, ScenePanel } from './SceneTools';
 import { contributionLabel } from '@rintawa/ui/contributions';
 import { VersionControls } from './VersionControls';
-import { splitTrash, messageVersions, type Conversation, type ConversationRow, type VersionAction } from './versions';
+import { splitTrash, messageVersions, restoreSelection, type Conversation, type ConversationRow, type VersionAction } from './versions';
 import { MessageRow } from './MessageRow';
 import { t, useLocale } from './i18n.ts';
 import { branchTitle } from './branch-title';
@@ -74,6 +74,9 @@ function Chat() {
   const [ready, setReady] = useState(false);
   const [rows, setRows] = useState<ConversationRow[]>([]);
   const remembered = useRef(new Map<string, string>());
+  const availableRows = useRef<ConversationRow[]>([]);
+  const selectionPending = useRef(false);
+  const [selecting, setSelecting] = useState(false);
   const focusMessage = useRef<string | null>(null);
   const viewState = useRef<Record<string, string>>({});
   const stateWrite = useRef<Promise<void>>(Promise.resolve());
@@ -146,7 +149,6 @@ function Chat() {
   const timeline = useRenderer(catalog.timelines);
   const timelineView = selected && timeline.current;
   const messageViews = useMessageViews(catalog.messages, selected, conversation?.revision);
-  selectedRef.current = selected;
   const selectedConversation = conversation ?? rows.find(row => row.id === selected)?.conversation ?? null;
   const saveState = (patch: Record<string, string>) => {
     viewState.current = { ...viewState.current, ...patch };
@@ -154,12 +156,44 @@ function Chat() {
     stateWrite.current = stateWrite.current.catch(() => {}).then(async () => { await bridge.current?.setState(next); });
     void stateWrite.current.catch(failure => setError(reason(failure)));
   };
-  const choose = (id: string|null, message?: string) => {
-    if (selectedRef.current === id) return;
-    if (selected && selectedConversation) remembered.current.set(selectedConversation.version?.root ?? selected, selected);
-    setSpeaker('');
-    focusMessage.current = message ?? null;
-    followTranscript.current = !message; selectedRef.current = id; const restored=(id&&drafts.current.get(id))??''; draft.current.select(id, restored); setText(restored); setAttachments((id&&attachmentDrafts.current.get(id))||[]); replyEpoch.current++; setReplyProgress(null); setSpeakerNames({}); setSelected(id); setConversation(null); setEntries([]); setCursor(null); setThreadError(''); setThreadPages(1); saveState({ conversationId: id??'' }); };
+  const choose = async (id: string | null, message?: string) => {
+    if (selectedRef.current === id) return true;
+    if (selectionPending.current || !chat.current) return false;
+    selectionPending.current = true;
+    setSelecting(true);
+    try {
+      const { root } = await chat.current.request<{ root: string | null }>('select-conversation', { conversationId: id });
+      if (!mounted.current) return false;
+      if (id && root) {
+        if (id === root) remembered.current.delete(root);
+        else remembered.current.set(root, id);
+      }
+      setSpeaker('');
+      focusMessage.current = message ?? null;
+      followTranscript.current = !message;
+      selectedRef.current = id;
+      const restored = id ? drafts.current.get(id) ?? '' : '';
+      draft.current.select(id, restored);
+      setText(restored);
+      setAttachments((id && attachmentDrafts.current.get(id)) || []);
+      replyEpoch.current++;
+      setReplyProgress(null);
+      setSpeakerNames({});
+      setSelected(id);
+      setConversation(null);
+      setEntries([]);
+      setCursor(null);
+      setThreadError('');
+      setThreadPages(1);
+      return true;
+    } catch (failure) {
+      if (mounted.current) setError(reason(failure));
+      return false;
+    } finally {
+      selectionPending.current = false;
+      if (mounted.current) setSelecting(false);
+    }
+  };
   // Reconcile a committed reply by retrying only the authoritative read, never
   // spending another provider request. Keep the current observer identity so a
   // delayed read cannot apply to a conversation selected in the meantime.
@@ -208,8 +242,8 @@ function Chat() {
           after = page.next;
         } while (after);
         return items;
-      }, apply: setRows, failed: failure => setError(reason(failure)) });
-      const startup = async (read: () => Promise<unknown>) => {
+      }, apply: items => { availableRows.current = items; setRows(items); }, failed: failure => setError(reason(failure)) });
+      const startup = async <T,>(read: () => Promise<T>) => {
         for (let attempt = 0; ; attempt++) {
           try { return await read(); }
           catch (failure) {
@@ -227,9 +261,18 @@ function Chat() {
         setMarks(pins);
         if([14,16,18,22].includes(Number(font)))setFont(Number(font));
         showBackground(background!=='off');showQuick(quick!=='off');
-        viewState.current = {conversationId:client.initialState.conversationId??conversationId??'',font:font??'16',
+        viewState.current = {font:font??'16',
           background:background??'on',quick:quick??'on',pins0:pins0??'',pins1:pins1??'',pins2:pins2??''};
-        if (viewState.current.conversationId) choose(viewState.current.conversationId);
+        const stored = await startup(() => chat.current!.request<{
+          conversationId: string | null; branches: Record<string, string>;
+        }>('get-selection'));
+        if (!mounted.current) return;
+        remembered.current = new Map(Object.entries(stored.branches));
+        const initial = restoreSelection(availableRows.current, [
+          client.initialState.conversationId, stored.conversationId, conversationId, client.initialState.defaultConversationId,
+        ]);
+        if (initial) await choose(initial);
+
       } catch (failure) { if (mounted.current) setError(reason(failure)); }
       finally { if (mounted.current) setReady(true); }
     }).catch(failure => { if (mounted.current) { setReady(true); setError(reason(failure)); } });
@@ -359,7 +402,7 @@ function Chat() {
     try{
       const ids=await chat.current.allocate(1);
       const result=await mutate(workflow.current,'begin-create',{conversationId:ids[0],title:title.trim(),members,includeNarrator},ids);
-      if(result?.status==='committed'){setCreateOpen(false);setTitle('');setMembers([]);choose(ids[0]);}
+      if(result?.status==='committed'){setCreateOpen(false);setTitle('');setMembers([]);await choose(ids[0]);}
       if(result?.status==='unknown')setCreateOpen(false);
     }catch(failure){setError(reason(failure))}
     finally{creating.current=false;setBusy(false)}
@@ -369,7 +412,7 @@ function Chat() {
     if (version && conversation?.revision === '1' && ['regenerate', 'resume'].includes(version.action)) {
       const page = await chat.current!.request<Recent>('recent', { conversationId: id });
       if (page.conversation.revision === '1' && selectedRef.current === id) {
-        choose(version.parent, version.target);
+        await choose(version.parent, version.target);
         return;
       }
       await listWatch.current?.refresh();
@@ -477,10 +520,10 @@ function Chat() {
   const silent=speaker==='silent';
   const unavailableSpeaker=!!speaker&&!silent&&!nextSpeaker;
   const sendTurn=(id:string,messageId?:string)=>generate(id,messageId,undefined,undefined,nextSpeaker?.actorId);
-  const canSend = !unavailableSpeaker && !!selectedConversation && !queuedReply && !busy && !aiBusy && !unknown && upload === null &&
+  const canSend = !selecting && !unavailableSpeaker && !!selectedConversation && !queuedReply && !busy && !aiBusy && !unknown && upload === null &&
     (!!text.trim() || attachments.length > 0 || (aiAvailable&&!silent));
   const send = async () => {
-    if (!canSend || !selected || !selectedConversation || uploading.current || !workflow.current || !chat.current || sending.current || generating.current || unknown) return;
+    if (selectionPending.current || !canSend || !selected || !selectedConversation || uploading.current || !workflow.current || !chat.current || sending.current || generating.current || unknown) return;
     if (!text.trim() && !attachments.length) {
       setSpeaker('');
       if (aiAvailable) await sendTurn(selected);
@@ -515,7 +558,7 @@ function Chat() {
     if (result?.status !== 'committed') return;
     setChoice(null);
     if (selectedRef.current !== item.sourceId) return;
-    choose(ids[0]);
+    if (!await choose(ids[0])) return;
     if (action === 'regenerate' || action === 'resume') {
       const resume = action === 'resume' && item.entry.attribution
         ? { subject: item.entry.attribution.actorId, prefix: item.entry.message.text } : undefined;
@@ -542,11 +585,11 @@ function Chat() {
   const versions = root ? groups.get(root) : undefined;
   useEffect(()=>{
     if(ready&&rootRow?.conversation.trash?.trashed){
-      choose(groups.values().next().value?.at(-1)?.id??null);
+      void choose(groups.values().next().value?.at(-1)?.id??null);
     }
   },[rootRow,ready,groups]);
   const alternatives = useMemo(() => messageVersions(versions ?? []), [versions]);
-  const locked = busy || aiBusy || !!queuedReply || !!unknown || upload !== null;
+  const locked = selecting || busy || aiBusy || !!queuedReply || !!unknown || upload !== null;
   const visible = [...groups].map(([key, group]) => {
     const active = key === root ? selected : remembered.current.get(key);
     return group.find(row => row.id === active) ?? group.at(-1)!;
@@ -619,7 +662,7 @@ function Chat() {
     if(!mounted.current)return;
     confirmTrash(null);
     if(page===':trash')closeDrawer();
-    if(result?.status==='committed'&&!trashed&&selectedRef.current===selected)choose(remembered.current.get(row.id)??row.id);
+    if(result?.status==='committed'&&!trashed&&selectedRef.current===selected)await choose(restoreSelection(availableRows.current, [remembered.current.get(row.id), row.id]));
     if(result?.status==='failed')void listWatch.current?.refresh().catch(failure=>setError(reason(failure)));
   }
   return <><section className="chat thread" data-conversation-id={selected??undefined} style={{fontSize:font}} aria-label={t('Conversation')}>
@@ -641,7 +684,7 @@ function Chat() {
       <div className="chat-preferences">
         <RendererPicker selection={timeline} label={t('Message display')} original={t('Standard')}/>
         {conversation?.version&&!conversation.version.alternative&&<Button disabled={locked} onClick={()=>{
-          choose(conversation.version!.parent);closeDrawer();
+          void choose(conversation.version!.parent).then(saved=>{if(saved)closeDrawer()});
         }}>{t('Restore previous messages')}</Button>}
         {aiAvailable&&<label>{t('Next turn')}
           <select disabled={locked} value={speaker} onChange={event=>setSpeaker(event.target.value)}>
@@ -698,7 +741,7 @@ function Chat() {
       <label className="manage-search"><Icon name="search" size={18}/><input type="search" aria-label={t('Find a conversation')} value={search} onChange={event=>setSearch(event.target.value)} placeholder={t('Find a conversation')}/></label>
       <nav className="channel-list orbit-group" aria-label={t('Conversations')}>
         {visible.map(row=><button key={row.id} aria-current={row.id===selected?'page':undefined}
-          className={row.id===selected?'orbit-row conversation selected':'orbit-row conversation'} onClick={()=>{choose(row.id);closeDrawer()}}>
+          className={row.id===selected?'orbit-row conversation selected':'orbit-row conversation'} disabled={selecting} onClick={()=>void choose(row.id).then(saved=>{if(saved)closeDrawer()})}>
           <span className="orbit-tile">{row.id===selected&&preview?.art&&bridge.current?<AssetImage client={bridge.current} reference={preview.art} alt="" viewable={false}/>:<Icon name="chat"/>}</span>
           <span><b>{row.conversation.title}</b><small>{row.id===selected?entries.at(-1)?.message.text||t('Empty chat'):row.conversation.lastEntryId?t('Conversation'):t('Empty chat')}</small></span>
           <Icon name={row.id===selected?'check':'chevronRight'} size={18}/>
@@ -722,7 +765,7 @@ function Chat() {
         {messageActions.items.map(action => <Button key={action.key} disabled={messageActions.busy} onClick={() => void messageActions.invoke(action,{conversationId:selected!,entryId:entry.entryId,messageId:entry.messageId,expectedRevision:entry.message.revision,conversationRevision:selectedConversation!.revision,sourceFormat:'rintawa.chat.source@4',sourceHeadEntryId:selectedConversation!.lastEntryId!})}>{action.label}</Button>)}
         <Button disabled={locked} onClick={() => history('delete',entry)}>{t('Delete')}</Button>
       </>}><div className={`message-avatar ${entry.message.role}`}><AssetImage client={bridge.current!} reference={entry.attribution ? portraits[entry.attribution.actorId] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&entry.attribution?.actorId===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{entry.attribution?.name ?? (entry.message.role === 'user' ? t('You') : t('Assistant'))}</strong>{index===0 && entries.length===1 && !cursor && !aiBusy && conversation?.lastEntryId===entry.entryId && selected && bridge.current && entry.message.role==='assistant' && <OpeningControls client={bridge.current} conversationId={selected} revision={conversation.revision} entryId={entry.entryId} messageId={entry.messageId} disabled={busy||aiBusy||!!unknown||upload!==null} onSelect={id=>{if(workflow.current)void mutate(workflow.current,'begin-select-opening',{conversationId:selected,expectedConversationRevision:conversation.revision,expectedLastEntryId:entry.entryId,openingId:id},[selected]);}}/>}<VersionControls options={alternatives.get(entry.messageId)} message={entry.messageId} disabled={locked}
-        onSelect={option => choose(option.chat, option.message)}/>
+        onSelect={option => void choose(option.chat, option.message)}/>
       <MessageMarkdown key={JSON.stringify([entry.messageId,entry.message.revision])} text={entry.message.text} client={bridge.current!} attachments={entry.message.attachments}/>{bridge.current && messageViews.expanded.filter(value => value.context.entryId === entry.entryId).map(value => <MessageView key={value.key} client={bridge.current!} expansion={value} onClose={() => messageViews.close(value.key)}/>)}</div></MessageRow>)}{aiBusy && replyProgress && <div className="reply-live" data-testid="reply-live">{!previews.length&&<div className="reply-live-status" role="status"><span className="signal" aria-hidden="true"><i/><i/><i/><i/><i/></span>{replyStatus}</div>}{previews.map(preview => { const label = preview.subject && speakerNames[preview.subject] || preview.label; const text = (resuming?.prefix ?? '') + replyText(preview.text, label); return <article className="message reply-preview" key={preview.callId} data-testid="reply-preview" aria-label={t('Live reply from {name}', {name:label || t('Scene')})}><div className="message-avatar assistant"><AssetImage client={bridge.current!} reference={preview.subject ? portraits[preview.subject] : null} alt="" className="message-portrait" fallback={<Icon name={narrator&&preview.subject===narrator?"feather":"user"} size={19}/>} /></div><div className="message-body"><strong>{label || t('Scene')}</strong>{text ? <MessageMarkdown text={text} streaming client={bridge.current!}/> : <div className="reply-typing" aria-label={t('Waiting for text')}><i/><i/><i/></div>}</div></article>; })}</div>}</div> : <div className="chat-empty">
         {ready&&<Button className="primary" disabled={busy||!!unknown} onClick={groups.size?()=>toggleMenu(':chats'):newChat}>
           <Icon name={groups.size?'chat':'plus'}/>{t(groups.size?'Choose chat':'New scene')}

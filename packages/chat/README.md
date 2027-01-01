@@ -8,6 +8,8 @@ Chat history to the same item. A generic Chat may also exist without a Scene.
 
 Send an empty message to advance the scene. For a saved interrupted reply,
 choose **Continue** in its menu. Arrows switch between message variants.
+Chat remembers the selected variant for each conversation in the World and
+restores the last open conversation after reopening or resetting the layout.
 Select the conversation title to open the chat picker. After deleting a message
 or truncating the chat, choose **Restore previous messages** in chat settings
 to return to the conversation before the change.

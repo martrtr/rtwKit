@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitTrash, groupChats, messageVersions } from '../src/versions.ts';
+import { splitTrash, groupChats, messageVersions, restoreSelection } from '../src/versions.ts';
 
 function row(id, action, parent, target, alternative) {
   const version = action && { root: 'a', parent, target, alternative, action };
@@ -37,4 +37,16 @@ test('trash hides all implicit variants regardless of row order and leaves expli
   const restored=splitTrash(rows,'c');
   assert.equal(restored.trash.length,0);
   assert.deepEqual(restored.groups.get('a'),[version,root]);
+});
+
+test('startup restores the exact version and skips unavailable or trashed conversations', () => {
+  const root = row('a');
+  const alternative = row('b', 'edit', 'a', 'm1', 'm2');
+  const other = row('c');
+  assert.equal(restoreSelection([root, alternative, other], [undefined, 'b', 'a']), 'b');
+  assert.equal(restoreSelection([root, alternative, other], ['c', 'b', 'a']), 'c');
+  assert.equal(restoreSelection([root, other], ['b', 'a']), 'a');
+  root.conversation.trash = { trashed: true, revision: '1' };
+  assert.equal(restoreSelection([root, alternative, other], ['b', 'a', 'c']), 'c');
+  assert.equal(restoreSelection([alternative], ['b']), null);
 });
