@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BridgeError} from '@rintawa/bridge';
+import {creationAccess} from '../src/creation-access.ts';
 import {claimTemplateOutcome,createWorldOnce,findCreatedWorld,templateCatalogReader,templateChoices} from '../src/world-creation.ts';
 const intended={worldId:'intended',title:'Story'};
 test('lost acknowledgement is recovered by exact ID without replay or name matching',async()=>{
@@ -76,4 +77,50 @@ test('a download result supersedes the initial read and retry replaces an invali
   requests[3].reject(Error('late failure'));
   await closing;
   assert.deepEqual(catalog,[ready,alternative]);
+});
+
+test('one creation review binds local access and profile inspection to the approved General artifact',async()=>{
+  const component={slot:'library',artifact:'template',enabled:true,defaultSlot:true,version:'1.0',packageId:'example'};
+  const info={
+    components:[component,{...component,slot:'disabled',enabled:false,artifact:'general'}],
+    requestedGrants:[{slot:'library',componentId:'backend',permission:'shared-credential-read'}],
+    sharedBuilds:[{slot:'library',name:'Library',artifact:'general'},{slot:'disabled',name:'Disabled',artifact:'another'}],
+  };
+  const origin='http://localhost:5000';
+  const bridge={client:{
+    querySourced:async()=>[{
+      provider:{componentId:'backend',instanceId:'owner',activation:'1'},
+      payload:new TextEncoder().encode(JSON.stringify({componentId:'backend',label:'Library',httpOrigins:[origin],secretRead:[]})),
+    }],
+    request:async()=>({target:{artifact:'general',activation:'1'},reusable:{httpOrigins:[]}}),
+  }};
+  const {review,permissions}=await creationAccess(bridge,info);
+  assert.deepEqual(review.replacements,[{slot:'library',name:'Library'}]);
+  assert.deepEqual(review.unavailable,[]);
+  assert.equal(review.components[0].artifact,'general');
+  assert.equal(component.artifact,'template');
+  assert.deepEqual(permissions,[{slot:'library',artifact:'general',componentId:'backend',label:'Library',httpOrigins:[origin],secretRead:[]}]);
+  bridge.client.request=async()=>({target:{artifact:'general',activation:'1'},reusable:{httpOrigins:[origin]}});
+  assert.deepEqual((await creationAccess(bridge,info)).permissions,[]);
+  const legacy={...info,sharedBuilds:undefined,components:review.components};
+  assert.deepEqual((await creationAccess(bridge,legacy)).review.unavailable,[]);
+  legacy.requestedGrants=[{slot:'library',componentId:'sibling',permission:'published-preference-read'}];
+  assert.deepEqual((await creationAccess(bridge,legacy)).review.unavailable,['library']);
+  bridge.client.request=async()=>({target:{artifact:'general',activation:'2'},reusable:{httpOrigins:[]}});
+  await assert.rejects(creationAccess(bridge,info),/provider changed/);
+});
+
+test('missing and incompatible builds retain the template and never inherit another build’s access',async()=>{
+  const bridge={client:{querySourced:async()=>[]}};
+  const info={components:[{slot:'reader',enabled:true,artifact:'original'},{slot:'peer',enabled:true,artifact:'other'}],
+    requestedGrants:[{slot:'reader',permission:'shared-credential-read'},{slot:'peer',permission:'published-preference-read'},{slot:'peer',permission:'world-session-read'}]};
+  for(const [sharedBuilds,warning] of [
+    [undefined,['reader']],
+    [[{slot:'reader',name:'Library',artifact:null}],['Library']],
+    [[{slot:'reader',name:'Library',artifact:'original'}],[]],
+  ]){
+    const {review,permissions}=await creationAccess(bridge,{...info,sharedBuilds});
+    assert.deepEqual(review,{components:info.components,unavailable:warning,replacements:[]});
+    assert.deepEqual(permissions,[]);
+  }
 });

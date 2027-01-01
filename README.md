@@ -103,6 +103,12 @@ It installs Web UI, Settings and Packages. After setup, drag the star down
 to **+** in Worlds, or select **Create a world**. Choose Text Roleplay to
 download the template from Hub, or import a local RTW file. Drag the star
 onto a world to open it.
+
+When a template uses shared settings, any use of an extension build from
+General appears in the permission list. One checkbox approves the whole list.
+If the form warns about missing shared settings, check the builds in
+**Manage → Packages** before starting.
+
 CI builds changed RTWs, checks the Core interface, starts an isolated Home
 and signs a separate index for each platform. Desktop Web UI includes a
 platform-specific browser launcher. Android ARM64 and x86-64 share a portable
