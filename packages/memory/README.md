@@ -85,6 +85,58 @@ For relationship updates, an already-known axis receives a signed delta
 −20…20; a previously unknown axis can receive a grounded initial value; null
 leaves it unchanged. Rust clamps the resulting values.
 
+## Observations without Chat
+
+A World with Characters and Psychology can record a character's experiences
+directly. The source extension decides what the character perceived and when.
+For example, a game integration might report the loss of a tool once, instead
+of forwarding every simulation tick. No conversation, Scenes, Narrator or
+subscription is needed. The Event sources controls appear when Chat is available.
+
+Use `rintawa/memory/v1`. Admit `allocate` and the desired method for the
+source component in the World's Memory admission policy. Reserve a unique
+`recordId` via `allocate {count:1}` for each character and event. Use the
+normal `status` and `release` lifecycle. A component with its own appraisal
+logic can commit a reaction without an AI provider.
+
+```json
+{
+  "method": "begin-observe",
+  "characterId": "00780310-c320-40d9-b467-4a37b51074d6",
+  "recordId": "0a3a7b75-356e-4932-bfff-a9297e3065e1",
+  "elapsedSeconds": 12,
+  "reaction": {
+    "body": "I found my missing tool.",
+    "deltas": {"valence": 8, "activation": 3, "dominance": 2, "stress": -5},
+    "focus": "Repair the bridge",
+    "tension": null
+  }
+}
+```
+
+Use integer deltas from −20 to 20 and 0–86400 elapsed simulation seconds.
+The recollection must be nonblank and fit 4096 UTF-8 bytes. Supply both
+focus and tension, using null to retain either field. Each fits 512 bytes.
+
+For model interpretation, separately admit `begin-interpret`. Pass the same
+IDs and elapsed time, replacing `reaction` with `event` (nonblank text up to
+16384 UTF-8 bytes). This requests one background analysis from the configured
+inference provider. Allow Psychology to generate in the provider policy.
+It sends the event, observer name, affect projection and enabled focus,
+tension and active goal. The resulting recollection is stored as a character
+memory. The raw event is not archived by Psychology.
+
+Both paths commit the memory, appraisal and character state together.
+Missing affect starts at baseline. Disabled affect rejects the event and
+disabled cognition remains untouched. Existing goals, beliefs and links
+are preserved. A duplicate record ID or conflicting state revision rejects
+the commit. Serialize events per observer and check `get-record` before
+retrying an uncertain outcome, since inference may already have been billed.
+Read back via `list-records`, `get-affect` and `get-cognition` with separate
+admission. The usual authored-memory disclosure rules apply if a conversation
+is later enabled. Chatless use requires a Host where absent optional roles
+return an empty provider list.
+
 ## Event sources and disclosure
 
 Source subscriptions identify an observer and a Chat conversation. They own

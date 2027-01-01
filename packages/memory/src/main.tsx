@@ -69,6 +69,7 @@ function App() {
   const [notice, setNotice] = useState('');
   const [unknown, setUnknown] = useState<Unknown | null>(null);
   const [character, setCharacter] = useState<Character | null>(null);
+  const [hasChat,setHasChat] = useState(false);
   const [chats, setChats] = useState<Page<Conversation>>(empty);
 
   const boundCharacter = useRef('');
@@ -312,6 +313,7 @@ function App() {
       if(section==='relationships')await loadIncoming(boundCharacter.current,worldGraph);
       return;
     }
+    if(!hasChat) return openPair('',boundCharacter.current);
     await loadEnrollmentPolicy().catch(() => {}); await loadChats();
     if (selected) { await loadSubscription(selected.id); await loadRecords(selected.id); }
     else await openPair(conversationId, observerId);
@@ -347,6 +349,15 @@ function App() {
       setReady(true);
       return;
     }
+    const providers = await bridge.request('runtime-context.selected-providers',{id:'rintawa.chat',version:1}) as import('@rintawa/bridge').Caller[];
+    check();
+    if (providers.length !== 1) {
+      await openPair('', bound);
+      setReady(true);
+      return;
+    }
+    client.current!.chats = DomainClient.forPeer(bridge,'rintawa/chat/v1',providers[0]);
+    setHasChat(true);
     await loadEnrollmentPolicy().catch(() => {});
     const chatPage = await loadChats();
     let after: string | undefined, firstChat: string | undefined;
@@ -552,7 +563,7 @@ function App() {
           {record && <div className="memory-source"><h3>{t('Selected record')}</h3><p className="memory-body">{record.body}</p><small>{record.id} {t('· revision')} {record.revision} · {record.status}</small>{record.evidence && <pre>{JSON.stringify(record.evidence, null, 2)}</pre>}{record.provenance && <pre>{JSON.stringify(record.provenance, null, 2)}</pre>}{record.status === 'suppressed' && <Button disabled={locked} onClick={() => updateRecord('active', record.body)}>{t('Restore memory')}</Button>}{record.kind !== 'extracted' && <AppraisalControls relationships={cognition?.value.relationships??[]} label={name} key={record.id} state={affect} appraisal={appraisal} recordRevision={record.revision} disabled={locked || record.status !== 'active'} onAppraise={(seconds, deltas: Deltas) => affectAction('begin-appraise', { recordId: record.id, expectedRecordRevision: record.revision, expectedStateRevision: affect!.revision, elapsedSeconds: seconds, deltas })}/>}</div>}
         </section></details>
 </>}
-    {ready&&section==='memory'&&<details className="memory-source-settings"><summary>{t('Event sources')}</summary>
+    {ready&&hasChat&&section==='memory'&&<details className="memory-source-settings"><summary>{t('Event sources')}</summary>
     <nav className="memory-path" aria-label={t('Memory context')}>
       <label><small>{t('Event source')}</small><select aria-label={t('Conversation')} disabled={pairLocked} value={conversationId} onChange={e => {
         const chat = e.target.value;

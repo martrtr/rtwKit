@@ -1,6 +1,7 @@
 use crate::model::{
     self, COMMAND, Graph, Mutation, RECORD, Result, SUBSCRIPTION, SourceState, Subscription, Window,
 };
+use crate::observation;
 use crate::{affect, automatic, cognition, cycles, enrollment, extraction, setup};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rintawa::engine::{asset_store, registration, runtime_tasks};
@@ -157,6 +158,18 @@ enum Call {
         subscription_id: Uuid,
         expected_revision: String,
     },
+    BeginObserve {
+        character_id: Uuid,
+        record_id: Uuid,
+        elapsed_seconds: u32,
+        reaction: observation::Reaction,
+    },
+    BeginInterpret {
+        character_id: Uuid,
+        record_id: Uuid,
+        elapsed_seconds: u32,
+        event: String,
+    },
     BeginCreateAuthored {
         character_id: Uuid,
         record_id: Uuid,
@@ -180,6 +193,10 @@ enum AutoPhase {
     Recent(Uuid),
     Window(Uuid),
     Claim { head: Uuid, revision: String },
+}
+enum ObservationInput {
+    Ready(observation::Reaction),
+    Event(String),
 }
 struct Work {
     auto_phase: Option<AutoPhase>,
@@ -585,6 +602,11 @@ impl exports::rintawa::engine::guest::Guest for Memory {
                 crate::extraction_schemas::AFFECT_APPRAISAL,
             ),
             (
+                observation::COMMAND,
+                world_registration::SchemaKind::Command,
+                crate::extraction_schemas::OBSERVE,
+            ),
+            (
                 affect::COMMAND,
                 world_registration::SchemaKind::Command,
                 crate::extraction_schemas::AFFECT_COMMAND,
@@ -703,6 +725,12 @@ impl exports::rintawa::engine::world_system::Guest for Memory {
             }
             if e["schema"] == cycles::PROCESS {
                 return cycles::process(
+                    &Snapshot,
+                    model::decode(e["payload"].clone(), "invalid-command")?,
+                );
+            }
+            if e["schema"] == observation::COMMAND {
+                return observation::changes(
                     &Snapshot,
                     model::decode(e["payload"].clone(), "invalid-command")?,
                 );
@@ -873,7 +901,9 @@ impl State {
                 );
             }
             Call::Describe => {
-                return Ok(json!({"contract":"rintawa.memory@1","authorInspector":true}));
+                return Ok(
+                    json!({"contract":"rintawa.memory@1","authorInspector":true,"observations":true}),
+                );
             }
             Call::Allocate { count } => {
                 if !(1..=3).contains(count) {
@@ -950,19 +980,23 @@ impl State {
             | Call::BeginProcess {
                 subscription_id, ..
             } => vec![subscription_id.to_string()],
-            Call::BeginCreateAuthored { record_id, .. }
+            Call::BeginObserve { record_id, .. }
+            | Call::BeginInterpret { record_id, .. }
+            | Call::BeginCreateAuthored { record_id, .. }
             | Call::BeginUpdateRecord { record_id, .. } => vec![record_id.to_string()],
             _ => vec![],
         };
         let token = URL_SAFE_NO_PAD.encode(host::random_bytes(32).map_err(|_| "unavailable")?);
         let deadline = host::monotonic_millis()
             .map_err(|_| "unavailable")?
-            .saturating_add(if matches!(c, Call::BeginProcess { .. }) {
-                u64::from(rintawa_inference_contracts::execution::MAX_REQUEST_TIMEOUT_MILLIS)
-                    + 40_000
-            } else {
-                150_000
-            });
+            .saturating_add(
+                if matches!(c, Call::BeginProcess { .. } | Call::BeginInterpret { .. }) {
+                    u64::from(rintawa_inference_contracts::execution::MAX_REQUEST_TIMEOUT_MILLIS)
+                        + 40_000
+                } else {
+                    150_000
+                },
+            );
         self.operations
             .admit(
                 token.clone(),
@@ -1681,6 +1715,7 @@ impl Work {
         if v["id"] != json!(character_id) || !v["profile"].is_object() {
             return Err("invalid-observer");
         }
+        self.observer_evidence = Some(v);
         Ok(true)
     }
     fn submit_affect(&mut self, c: affect::Command) -> Result<Option<Value>> {
@@ -1711,6 +1746,98 @@ impl Work {
                     COMMAND
                 },
                 &serde_json::to_string(&m).map_err(|_| "invalid-request")?,
+            )
+            .map_err(err)?,
+        );
+        Ok(None)
+    }
+    fn observe(
+        &mut self,
+        character_id: Uuid,
+        record_id: Uuid,
+        elapsed_seconds: u32,
+        input: ObservationInput,
+    ) -> Result<Option<Value>> {
+        if self.abandoned {
+            if let Some(ai) = self.inference.as_mut()
+                && ai.poll(true).is_none()
+            {
+                return Ok(None);
+            }
+            return Err("cancelled");
+        }
+        if elapsed_seconds > 86400 {
+            return Err("invalid-elapsed-time");
+        }
+        if self.inference.is_none() {
+            if !self.validate_character(character_id)? {
+                return Ok(None);
+            }
+            if Live.item(record_id)?.is_some() {
+                return Err("item-exists");
+            }
+            self.cycle_state = affect::character_state(&Live, character_id)?;
+            if self.cycle_state.as_ref().is_some_and(|s| !s.enabled) {
+                return Err("affect-disabled");
+            }
+            self.cognitive = cognition::character_state(&Live, character_id)?;
+        }
+        let reaction = match input {
+            ObservationInput::Ready(reaction) => reaction,
+            ObservationInput::Event(event) => {
+                if event.trim().is_empty() || event.len() > 16384 {
+                    return Err("invalid-event");
+                }
+                let Some(ai) = self.inference.as_mut() else {
+                    let name = self
+                        .observer_evidence
+                        .as_ref()
+                        .and_then(|actor| actor["profile"]["name"].as_str())
+                        .filter(|s| s.len() <= 512)
+                        .ok_or("invalid-observer")?;
+                    self.inference = Some(Inference::with_limit(
+                        observation::prompt(
+                            &event,
+                            name,
+                            self.cycle_state.as_ref(),
+                            self.cognitive.as_ref(),
+                        ),
+                        8192,
+                        None,
+                        Some(observation::reaction_schema()),
+                        rintawa_inference_contracts::execution::GenerationClass::Background,
+                    )?);
+                    return Ok(None);
+                };
+                let Some(result) = ai.poll(false) else {
+                    return Ok(None);
+                };
+                self.inference = None;
+                let text = match result {
+                    Ok(text) => text,
+                    Err(failure)
+                        if failure.outcome == rintawa_execution_contracts::Outcome::Unknown =>
+                    {
+                        return Ok(Some(json!({"status":"unknown","reason":failure.code})));
+                    }
+                    Err(_) => return Err("inference-failed"),
+                };
+                rintawa_execution_contracts::decode(text.as_bytes())
+                    .map_err(|_| "invalid-analysis")?
+            }
+        };
+        let event = observation::Observation {
+            character_id,
+            record_id,
+            elapsed_seconds,
+            expected_affect: self.cycle_state.as_ref().map(|s| s.revision.clone()),
+            expected_cognition: self.cognitive.as_ref().map(|s| s.revision.clone()),
+            reaction,
+        };
+        self.ticket = Some(
+            world_data::submit(
+                observation::COMMAND,
+                &serde_json::to_string(&event).map_err(|_| "invalid-request")?,
             )
             .map_err(err)?,
         );
@@ -2128,6 +2255,28 @@ impl Work {
                 expected_revision,
                 enabled,
             }),
+            Call::BeginObserve {
+                character_id,
+                record_id,
+                elapsed_seconds,
+                reaction,
+            } => self.observe(
+                character_id,
+                record_id,
+                elapsed_seconds,
+                ObservationInput::Ready(reaction),
+            ),
+            Call::BeginInterpret {
+                character_id,
+                record_id,
+                elapsed_seconds,
+                event,
+            } => self.observe(
+                character_id,
+                record_id,
+                elapsed_seconds,
+                ObservationInput::Event(event),
+            ),
             Call::BeginCreateAuthored {
                 character_id,
                 record_id,

@@ -243,7 +243,7 @@ pub fn inspect(g: &impl Graph, character_id: Uuid) -> Result<Value> {
 fn set(id: Uuid, key: &str, data: impl Serialize) -> Value {
     model::set(id, key, data)
 }
-fn active(g: &impl Graph, id: Uuid, expected: &str) -> Result<State> {
+pub(crate) fn active(g: &impl Graph, id: Uuid, expected: &str) -> Result<State> {
     let mut s = character_state(g, id)?.ok_or("affect-disabled")?;
     if !s.enabled {
         return Err("affect-disabled");
@@ -310,27 +310,46 @@ pub fn changes(g: &impl Graph, c: Command) -> Result<Value> {
             if appraisal(g, record_id)?.is_some() {
                 return Err("already-appraised");
             }
-            let mut s = active(g, character_id, &expected_state_revision)?;
-            s.advance(elapsed_seconds)?;
-            s.apply_deltas(&deltas)?;
-            s.sample();
-            s.applied_count = count(&s.applied_count)
-                .unwrap()
-                .checked_add(1)
-                .ok_or("counter-exhausted")?
-                .to_string();
-            s.last_record_id = Some(record_id);
-            let a = Appraisal {
-                model: MODEL.into(),
-                record_revision: r.revision,
+            appraise(
+                active(g, character_id, &expected_state_revision)?,
+                character_id,
+                record_id,
+                r.revision,
                 elapsed_seconds,
                 deltas,
-                resulting_state_revision: s.revision.clone(),
-            };
-            vec![set(record_id, APPRAISAL, a), set(character_id, STATE, s)]
+            )?
         }
     };
     Ok(json!({"changes":tx}))
+}
+pub(crate) fn appraise(
+    mut s: State,
+    character_id: Uuid,
+    record_id: Uuid,
+    record_revision: String,
+    elapsed_seconds: u32,
+    deltas: Deltas,
+) -> Result<Vec<Value>> {
+    s.advance(elapsed_seconds)?;
+    s.apply_deltas(&deltas)?;
+    s.sample();
+    s.applied_count = count(&s.applied_count)
+        .unwrap()
+        .checked_add(1)
+        .ok_or("counter-exhausted")?
+        .to_string();
+    s.last_record_id = Some(record_id);
+    let a = Appraisal {
+        model: MODEL.into(),
+        record_revision,
+        elapsed_seconds,
+        deltas,
+        resulting_state_revision: s.revision.clone(),
+    };
+    Ok(vec![
+        set(record_id, APPRAISAL, a),
+        set(character_id, STATE, s),
+    ])
 }
 fn obj(props: Value) -> Value {
     let required: Vec<_> = props.as_object().unwrap().keys().cloned().collect();
@@ -351,7 +370,7 @@ fn seconds() -> Value {
 fn axis(min: i32, max: i32) -> Value {
     json!({"type":"integer","minimum":min,"maximum":max})
 }
-fn delta_schema() -> Value {
+pub(crate) fn delta_schema() -> Value {
     obj(
         json!({"valence":axis(-20,20),"activation":axis(-20,20),"dominance":axis(-20,20),"stress":axis(-20,20)}),
     )
@@ -403,6 +422,93 @@ mod tests {
     }
     fn idn(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+    fn event() -> crate::observation::Observation {
+        crate::observation::Observation {
+            character_id: idn(2),
+            record_id: idn(5),
+            elapsed_seconds: 12,
+            expected_affect: None,
+            expected_cognition: None,
+            reaction: crate::observation::Reaction {
+                body: "I found the missing key.".into(),
+                deltas: Deltas {
+                    valence: 8,
+                    activation: 4,
+                    dominance: 2,
+                    stress: -3,
+                },
+                focus: Some("key".into()),
+                tension: None,
+            },
+        }
+    }
+    #[test]
+    fn observation_needs_only_a_character_and_cannot_replay() {
+        let mut g = Store::default();
+        g.0.insert((idn(2), "profile".into()), json!({}));
+        let tx = crate::observation::changes(&g, event()).unwrap();
+        for change in tx["changes"].as_array().unwrap().iter().skip(1) {
+            let key = &change["key"];
+            g.0.insert(
+                (
+                    serde_json::from_value(change["item"].clone()).unwrap(),
+                    format!("{}@{}", key["id"].as_str().unwrap(), key["version"]),
+                ),
+                change["data"].clone(),
+            );
+        }
+        let memory = model::record(&g, idn(5)).unwrap();
+        assert_eq!(memory.subscription_id, None);
+        assert_eq!(memory.body, "I found the missing key.");
+        assert_eq!(appraisal(&g, idn(5)).unwrap().unwrap().record_revision, "1");
+        let state = character_state(&g, idn(2)).unwrap().unwrap();
+        assert_eq!(
+            (state.valence, state.stress, state.elapsed_seconds.as_str()),
+            (8, 0, "12")
+        );
+        assert_eq!(
+            crate::cognition::character_state(&g, idn(2))
+                .unwrap()
+                .unwrap()
+                .value
+                .focus,
+            "key"
+        );
+        assert_eq!(crate::observation::changes(&g, event()), Err("item-exists"));
+        let mut next = event();
+        next.record_id = idn(6);
+        assert_eq!(
+            crate::observation::changes(&g, next.clone()),
+            Err("revision-conflict")
+        );
+        next.expected_affect = Some("1".into());
+        assert_eq!(
+            crate::observation::changes(&g, next.clone()),
+            Err("revision-conflict")
+        );
+        next.expected_cognition = Some("1".into());
+        next.reaction.focus = None;
+        let tx = crate::observation::changes(&g, next).unwrap();
+        assert_eq!(tx["changes"].as_array().unwrap().len(), 4);
+        assert_eq!(tx["changes"][3]["data"]["valence"], 16);
+    }
+    #[test]
+    fn invalid_reaction_or_disabled_affect_rejects_whole_event() {
+        let mut g = store();
+        let mut next = event();
+        next.expected_affect = Some("1".into());
+        next.reaction.deltas.stress = 21;
+        assert_eq!(
+            crate::observation::changes(&g, next.clone()),
+            Err("invalid-appraisal")
+        );
+        g.0.insert((idn(2), STATE.into()), json!(State::new(false)));
+        next.reaction.deltas.stress = 0;
+        assert_eq!(
+            crate::observation::changes(&g, next),
+            Err("affect-disabled")
+        );
     }
     fn store() -> Store {
         let mut g = Store::default();

@@ -9,6 +9,7 @@ pub mod extraction;
 #[cfg(any(target_arch = "wasm32", test))]
 mod extraction_schemas;
 pub mod model;
+pub mod observation;
 #[cfg(any(target_arch = "wasm32", test))]
 mod recall;
 pub mod setup;

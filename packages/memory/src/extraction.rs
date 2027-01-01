@@ -2086,6 +2086,10 @@ mod tests {
                 crate::affect::appraisal_schema(),
             ),
             (
+                crate::extraction_schemas::OBSERVE,
+                crate::observation::command_schema(),
+            ),
+            (
                 crate::extraction_schemas::AFFECT_COMMAND,
                 crate::affect::command_schema(),
             ),
